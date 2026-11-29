@@ -246,15 +246,25 @@ impl AstSmellDetector {
                 }
             }
 
-            // (c2) Speculative Abstraction Detection (internal trait/interface with <=1 impl/ref in CodeGraph)
+            // (c2) Speculative Abstraction Detection (internal behavioral trait/interface with <=1 ref)
             if let Some(cg) = graph {
+                let is_ts_file = file_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e, "ts" | "tsx" | "mts" | "cts"));
+                let is_data_only_ts_interface = is_ts_file
+                    && sym.kind == "interface"
+                    && !Self::ts_interface_has_behavioral_contract(
+                        &lines[sym.line_number.saturating_sub(1)..sym.end_line.min(lines.len())],
+                    );
                 if matches!(sym.kind.as_str(), "trait" | "interface")
+                    && !is_data_only_ts_interface
                     && !sym.signature.starts_with("pub ")
                     && !sym.signature.starts_with("export ")
                     && !path_display.contains("test")
                 {
                     if let Some(indices) = cg.name_to_nodes().get(&sym.name) {
-                        let ref_count: usize = indices
+                        let graph_refs: usize = indices
                             .iter()
                             .map(|&idx| {
                                 cg.graph()
@@ -267,6 +277,10 @@ impl AstSmellDetector {
                                     .count()
                             })
                             .sum();
+                        let intra_file_refs =
+                            Self::count_identifier_occurrences(content, &sym.name)
+                                .saturating_sub(1);
+                        let ref_count = graph_refs.max(intra_file_refs);
                         if ref_count <= 1 {
                             smells.push(CodeSmell {
                                 id: format!("spec-abs-{}", uuid::Uuid::new_v4().simple()),
@@ -629,6 +643,103 @@ impl AstSmellDetector {
         }
 
         items
+    }
+
+    /// Returns `true` when a TypeScript `interface` body declares at least one behavioral
+    /// method/call/construct contract (e.g. `run(...): void` or `handler: (...) => ...`),
+    /// distinguishing behavioral polymorphic interfaces from pure data-record / props shapes.
+    fn ts_interface_has_behavioral_contract(body_lines: &[&str]) -> bool {
+        let mut inside_body = false;
+        let mut in_block_comment = false;
+
+        for raw in body_lines {
+            let mut s = raw.trim();
+            if s.is_empty() {
+                continue;
+            }
+            if !inside_body {
+                if let Some(brace) = s.find('{') {
+                    inside_body = true;
+                    s = s[brace + 1..].trim();
+                } else {
+                    continue;
+                }
+            }
+            // Strip simple block/line comments before structural inspection
+            if in_block_comment {
+                if let Some(end) = s.find("*/") {
+                    in_block_comment = false;
+                    s = s[end + 2..].trim();
+                } else {
+                    continue;
+                }
+            }
+            if let Some(start) = s.find("/*") {
+                if let Some(end) = s[start + 2..].find("*/") {
+                    let combined = format!("{}{}", &s[..start], &s[start + 2 + end + 2..]);
+                    if combined.trim().is_empty() {
+                        continue;
+                    }
+                    // Continue inspecting stripped single-line comment below
+                    let trimmed = combined.trim().trim_end_matches('}').trim();
+                    if Self::ts_member_declares_callable(trimmed) {
+                        return true;
+                    }
+                    continue;
+                } else {
+                    in_block_comment = true;
+                    s = s[..start].trim();
+                }
+            }
+            if let Some(line_comment) = s.find("//") {
+                s = s[..line_comment].trim();
+            }
+            let member = s.trim_end_matches('}').trim();
+            if !member.is_empty() && Self::ts_member_declares_callable(member) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn ts_member_declares_callable(member: &str) -> bool {
+        // Arrow-typed function field: `onClick?: (e: Event) => void;`
+        if member.contains("=>") {
+            return true;
+        }
+        // Method / call / construct signature: `foo(...): R`, `foo?<T>(...): R`, `(...): R`, `new (...): R`
+        if let Some(paren_idx) = member.find('(') {
+            let prefix = member[..paren_idx].trim();
+            // Exclude parenthesized union/array property types like `items: (string | number)[]`
+            if !prefix.contains(':') {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Counts whole-identifier word-boundary occurrences of `ident` in `content`.
+    fn count_identifier_occurrences(content: &str, ident: &str) -> usize {
+        if ident.is_empty() {
+            return 0;
+        }
+        let bytes = content.as_bytes();
+        let needle = ident.as_bytes();
+        let nlen = needle.len();
+        let is_ident_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+        let mut count = 0usize;
+        let mut offset = 0usize;
+        while let Some(pos) = content[offset..].find(ident) {
+            let start = offset + pos;
+            let end = start + nlen;
+            let left_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+            let right_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+            if left_ok && right_ok {
+                count += 1;
+            }
+            offset = end;
+        }
+        count
     }
 
     fn count_parameters(signature: &str) -> usize {
@@ -1491,6 +1602,81 @@ export function evaluate(a: boolean, b: boolean, c: boolean, d: boolean, e: bool
                 .any(|s| s.category == SmellCategory::SwallowedError),
             "ast-grep structural rule must detect empty `catch (err) {{}}`; got: {:?}",
             smells
+        );
+    }
+
+    #[test]
+    fn test_minitest88_ts_data_interfaces_not_flagged_as_speculative_abstraction() {
+        let ts_code = r#"
+interface SectionProps {
+  id: string;
+  title: string;
+  items: (string | number)[];
+}
+
+interface DagNode {
+  id: string;
+  x: number;
+  y: number;
+}
+
+interface PaymentGateway {
+  charge(amount: number): Promise<void>;
+}
+
+export function render(p: SectionProps, n: DagNode) {
+  return p.title + n.id;
+}
+"#;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let file_path = tmp.path().join("src/Section.tsx");
+        std::fs::create_dir_all(file_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&file_path, ts_code).expect("write tsx");
+
+        let mut cg = crate::context::graph::CodeGraph::new();
+        cg.build_graph(tmp.path()).expect("build graph");
+        let symbols = vec![
+            crate::context::ast::repomap::SymbolDef {
+                name: "SectionProps".to_string(),
+                kind: "interface".to_string(),
+                signature: "interface SectionProps".to_string(),
+                line_number: 2,
+                end_line: 6,
+                doc_comment: None,
+            },
+            crate::context::ast::repomap::SymbolDef {
+                name: "DagNode".to_string(),
+                kind: "interface".to_string(),
+                signature: "interface DagNode".to_string(),
+                line_number: 8,
+                end_line: 12,
+                doc_comment: None,
+            },
+            crate::context::ast::repomap::SymbolDef {
+                name: "PaymentGateway".to_string(),
+                kind: "interface".to_string(),
+                signature: "interface PaymentGateway".to_string(),
+                line_number: 14,
+                end_line: 16,
+                doc_comment: None,
+            },
+        ];
+
+        let smells = AstSmellDetector::scan_code(&file_path, ts_code, &symbols, Some(&cg));
+        let spec_abs: Vec<_> = smells
+            .iter()
+            .filter(|s| s.category == SmellCategory::SpeculativeAbstraction)
+            .filter_map(|s| s.symbol_name.as_deref())
+            .collect();
+        assert!(
+            !spec_abs.contains(&"SectionProps") && !spec_abs.contains(&"DagNode"),
+            "Pure TypeScript data/props interfaces must NOT be flagged as SpeculativeAbstraction: {:?}",
+            spec_abs
+        );
+        assert!(
+            spec_abs.contains(&"PaymentGateway"),
+            "Behavioral TS interface with <=1 ref should still be detected: {:?}",
+            spec_abs
         );
     }
 }

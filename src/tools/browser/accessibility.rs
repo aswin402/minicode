@@ -17,12 +17,18 @@ pub struct AccessibilityManager {
     current_elements: Vec<AriaElement>,
     prev_elements: Vec<AriaElement>,
     prev_identities: HashMap<String, (String, String)>,
+    last_url_base: Option<String>,
 }
 
 impl Default for AccessibilityManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub(crate) fn normalize_navigation_url_base(url: &str) -> String {
+    let without_frag = url.split('#').next().unwrap_or(url).trim();
+    without_frag.trim_end_matches('/').to_ascii_lowercase()
 }
 
 pub(crate) fn element_stable_identity(el: &AriaElement) -> (String, String) {
@@ -43,7 +49,20 @@ impl AccessibilityManager {
             current_elements: Vec::new(),
             prev_elements: Vec::new(),
             prev_identities: HashMap::new(),
+            last_url_base: None,
         }
+    }
+
+    /// Updates the tracked navigation base URL (origin + path + query, ignoring `#fragment`)
+    /// and returns `true` when navigating within or reloading the same page base.
+    pub fn update_navigation_url_base(&mut self, url: &str) -> bool {
+        let base = normalize_navigation_url_base(url);
+        let same = self
+            .last_url_base
+            .as_deref()
+            .is_some_and(|prev| prev == base);
+        self.last_url_base = Some(base);
+        same
     }
 
     pub fn revision(&self) -> u32 {

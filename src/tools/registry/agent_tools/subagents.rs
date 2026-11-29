@@ -925,7 +925,13 @@ pub async fn dispatch(
                     Ok(summary)
                 }
                 "status" => {
-                    let id = param::require_str(args, "subagent_id", "manage_subagents")?;
+                    let Some(id) = param::opt_str(args, "subagent_id")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        let summary = pool.format_swarm_summary().await;
+                        return Ok(summary);
+                    };
                     if let Some(info) = pool.get_subagent(id).await {
                         let todos_section = if info.todos.is_empty() {
                             String::new()

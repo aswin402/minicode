@@ -4735,3 +4735,98 @@ fn test_minitest87_single_page_shared_files_subplan_todo_progression() {
 
     fs::remove_dir_all(temp_dir).ok();
 }
+
+#[test]
+fn test_minitest88_auto_promoted_milestone_blocks_immediate_active_double_advance() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "minicode_minitest88_double_advance_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(temp_dir.join("src/components/landing")).unwrap();
+    let wm = WorkingMemory::new(&temp_dir);
+
+    let steps = vec![
+        "Design system + brand shell: Replace src/index.css and Navbar.tsx".to_string(),
+        "Build Hero with interactive terminal preview in src/components/landing/Hero.tsx"
+            .to_string(),
+        "Product capability sections".to_string(),
+        "Trust + conversion sections".to_string(),
+        "Responsive + visual verification".to_string(),
+    ];
+    let substeps = vec![
+        vec!["Write src/index.css".to_string()],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ];
+    wm.init_two_tier_plan_with_substeps("minicode landing page", &steps, &substeps, None, None)
+        .unwrap();
+
+    // Complete Step 1 -> Step 2 (Hero) becomes active [>]
+    fs::write(temp_dir.join("src/index.css"), ":root { --bg: #07080a; }\n").unwrap();
+    let _ = wm.update_progress("1", "completed").unwrap();
+
+    // Write Hero.tsx and run `bun run build` -> auto-reconciles Step 2 [x] and promotes Step 3 (`Product capability sections`) to [>]
+    fs::write(
+        temp_dir.join("src/components/landing/Hero.tsx"),
+        "export function Hero() { return <section id=\"hero\">Hero</section>; }\n",
+    )
+    .unwrap();
+    let build_args = serde_json::json!({"command": "bun run build"});
+    let _ = wm.reconcile_verification_substep_on_tool_output(
+        "exec_cmd",
+        &build_args,
+        true,
+        "built in 250ms",
+    );
+    // Simulate exact `tool_finalize.rs` call immediately after reconciliation on the SAME tool call!
+    wm.record_verification_tool_activity_with_output(
+        "exec_cmd",
+        &build_args,
+        true,
+        "built in 250ms",
+    );
+
+    // Confirm Step 2 is completed and Step 3 is now active [>]
+    let mid = wm.read_roadmap_milestones();
+    assert_eq!(mid[0].completed_tasks, 2);
+    assert_eq!(mid[0].tasks[2].status, TaskItemStatus::InProgress);
+
+    // Model calls `update_progress(step="active", status="completed")` intending to close Step 2!
+    // Must be treated as AlreadyInStatus for Step 2 and MUST NOT prematurely mark Step 3 [x]!
+    let (modified, matched) = wm.update_progress_detailed("active", "completed").unwrap();
+    assert!(
+        !modified,
+        "Immediate active double-advance must be blocked (auto-reconciled), matched={matched}"
+    );
+    assert!(
+        matched.contains("Hero"),
+        "Must report just-completed Step 2 (Hero), got: {matched}"
+    );
+    let after_guard = wm.read_roadmap_milestones();
+    assert_eq!(
+        after_guard[0].completed_tasks, 2,
+        "Step 3 (`Product capability sections`) must remain InProgress until worked on!"
+    );
+    assert_eq!(after_guard[0].tasks[2].status, TaskItemStatus::InProgress);
+
+    // Once real source work for Step 3 lands on disk, `update_progress(step="active", status="completed")` completes Step 3 cleanly.
+    fs::write(
+        temp_dir.join("src/components/landing/Swarm.tsx"),
+        "export function Swarm() { return <section id=\"swarm\">Swarm</section>; }\n",
+    )
+    .unwrap();
+    wm.invalidate_verification_evidence_on_code_mutation(&[
+        "src/components/landing/Swarm.tsx".to_string()
+    ]);
+    let (modified3, matched3) = wm.update_progress_detailed("active", "completed").unwrap();
+    assert!(
+        modified3,
+        "After real Step 3 work, completing active must succeed"
+    );
+    assert_eq!(matched3, "Product capability sections");
+    assert_eq!(wm.read_roadmap_milestones()[0].completed_tasks, 3);
+
+    fs::remove_dir_all(temp_dir).ok();
+}

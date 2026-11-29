@@ -94,6 +94,120 @@ pub const fn hamming_distance64(a: u64, b: u64) -> u32 {
     (a ^ b).count_ones()
 }
 
+/// Flattens any transparent or semi-transparent pixels (`alpha < 255`) in a Cairo `ARGB32`
+/// (`[B, G, R, A]` premultiplied) buffer onto an opaque background sampled from the median
+/// opaque neighbors bordering the transparent region, eliminating WebKitGTK offscreen-compositor
+/// transparent corner tiles (such as `(0, 0, 28, 28)` cutouts on `scrollY == 0` pages).
+///
+/// Returns `true` if any pixel was modified.
+pub fn flatten_transparent_bgra_pixels(
+    bgra: &mut [u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+) -> bool {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || stride < w * 4 || bgra.len() < h.saturating_mul(stride) {
+        return false;
+    }
+
+    // Fast path: check whether any pixel has alpha < 255.
+    let mut has_transparent = false;
+    'scan: for y in 0..h {
+        let row_off = y * stride;
+        for x in 0..w {
+            if bgra[row_off + x * 4 + 3] < 255 {
+                has_transparent = true;
+                break 'scan;
+            }
+        }
+    }
+    if !has_transparent {
+        return false;
+    }
+
+    // Sample opaque 4-connected neighbors bordering transparent pixels so dark pages composite
+    // onto dark ground and light pages composite onto light ground.
+    const MAX_SAMPLES: usize = 256;
+    let mut bs = Vec::with_capacity(MAX_SAMPLES);
+    let mut gs = Vec::with_capacity(MAX_SAMPLES);
+    let mut rs = Vec::with_capacity(MAX_SAMPLES);
+
+    'neighbors: for y in 0..h {
+        let row_off = y * stride;
+        for x in 0..w {
+            if bgra[row_off + x * 4 + 3] == 255 {
+                let adj_transparent = (x > 0 && bgra[row_off + (x - 1) * 4 + 3] < 255)
+                    || (x + 1 < w && bgra[row_off + (x + 1) * 4 + 3] < 255)
+                    || (y > 0 && bgra[(y - 1) * stride + x * 4 + 3] < 255)
+                    || (y + 1 < h && bgra[(y + 1) * stride + x * 4 + 3] < 255);
+                if adj_transparent {
+                    let off = row_off + x * 4;
+                    bs.push(bgra[off]);
+                    gs.push(bgra[off + 1]);
+                    rs.push(bgra[off + 2]);
+                    if bs.len() >= MAX_SAMPLES {
+                        break 'neighbors;
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: sample any opaque pixels across the frame if no boundary neighbor existed.
+    if bs.is_empty() {
+        let step_y = (h / 16).max(1);
+        let step_x = (w / 16).max(1);
+        let mut y = 0;
+        while y < h && bs.len() < MAX_SAMPLES {
+            let row_off = y * stride;
+            let mut x = 0;
+            while x < w && bs.len() < MAX_SAMPLES {
+                let off = row_off + x * 4;
+                if bgra[off + 3] == 255 {
+                    bs.push(bgra[off]);
+                    gs.push(bgra[off + 1]);
+                    rs.push(bgra[off + 2]);
+                }
+                x += step_x;
+            }
+            y += step_y;
+        }
+    }
+
+    let (bg_b, bg_g, bg_r) = if bs.is_empty() {
+        (255u8, 255u8, 255u8)
+    } else {
+        bs.sort_unstable();
+        gs.sort_unstable();
+        rs.sort_unstable();
+        let mid = bs.len() / 2;
+        (bs[mid], gs[mid], rs[mid])
+    };
+
+    // Premultiplied BGRA Porter-Duff OVER onto opaque `(bg_b, bg_g, bg_r)`.
+    for y in 0..h {
+        let row_off = y * stride;
+        for x in 0..w {
+            let off = row_off + x * 4;
+            let a = bgra[off + 3];
+            if a < 255 {
+                let inv = u16::from(255 - a);
+                bgra[off] =
+                    (u16::from(bgra[off]) + (u16::from(bg_b) * inv + 127) / 255).min(255) as u8;
+                bgra[off + 1] =
+                    (u16::from(bgra[off + 1]) + (u16::from(bg_g) * inv + 127) / 255).min(255) as u8;
+                bgra[off + 2] =
+                    (u16::from(bgra[off + 2]) + (u16::from(bg_r) * inv + 127) / 255).min(255) as u8;
+                bgra[off + 3] = 255;
+            }
+        }
+    }
+
+    true
+}
+
 /// Copies a strided Cairo `ARGB32` buffer into a tightly packed `RawFrame`.
 #[must_use]
 pub fn pack_bgra_frame(src: &[u8], width: u32, height: u32, stride: usize) -> RawFrame {
@@ -947,5 +1061,38 @@ mod tests {
         ];
         draw_annotations_bgra(&mut frame.bgra, frame.width, frame.height, stride, &boxes);
         assert_eq!(frame.bgra.len(), stride * (frame.height as usize));
+    }
+
+    #[test]
+    fn test_flatten_transparent_bgra_pixels_repairs_top_left_corner_hole_on_dark_and_light_pages() {
+        for &(bg_b, bg_g, bg_r) in &[(10u8, 8u8, 7u8), (255u8, 255u8, 255u8)] {
+            let (w, h) = (64u32, 64u32);
+            let stride = (w as usize) * 4;
+            let mut buf = vec![0u8; stride * (h as usize)];
+            for y in 0..h {
+                for x in 0..w {
+                    let off = (y as usize) * stride + (x as usize) * 4;
+                    if x < 28 && y < 28 {
+                        // Simulate WebKitGTK uncomposited transparent corner tile (0,0,0,0)
+                        buf[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+                    } else {
+                        buf[off..off + 4].copy_from_slice(&[bg_b, bg_g, bg_r, 255]);
+                    }
+                }
+            }
+
+            assert!(flatten_transparent_bgra_pixels(&mut buf, w, h, stride));
+            // Second pass must be a fast no-op
+            assert!(!flatten_transparent_bgra_pixels(&mut buf, w, h, stride));
+            // Every pixel (including `(0, 0)` and `(27, 27)`) must now be opaque and match surrounding page bg
+            for &(x, y) in &[(0usize, 0usize), (14, 14), (27, 27), (28, 28)] {
+                let off = y * stride + x * 4;
+                assert_eq!(
+                    &buf[off..off + 4],
+                    &[bg_b, bg_g, bg_r, 255],
+                    "pixel ({x}, {y}) must seamlessly match page background"
+                );
+            }
+        }
     }
 }

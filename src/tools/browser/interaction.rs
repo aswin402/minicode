@@ -422,10 +422,16 @@ impl BrowserInteractor {
             .map(|e| e.name.as_str())
             .unwrap_or(target_ref);
         let tag = el_opt.as_ref().map(|e| e.tag.as_str()).unwrap_or("element");
+        let looks_like_css_selector = el_opt.is_none()
+            && !target_ref.starts_with("@v")
+            && target_ref
+                .bytes()
+                .any(|b| matches!(b, b'[' | b'.' | b'#' | b'>' | b':' | b' '));
         let selector_hint = el_opt
             .as_ref()
             .and_then(|e| e.attributes.get("selector"))
-            .map(|s| s.as_str());
+            .map(|s| s.as_str())
+            .or_else(|| looks_like_css_selector.then_some(target_ref));
 
         tracing::info!(
             target_ref = %target_ref,
@@ -2000,7 +2006,7 @@ fn format_single_aria_line(prefix: &str, el: &AriaElement) -> String {
     )
 }
 
-fn format_updated_tree(
+pub(crate) fn format_updated_tree(
     revision: u32,
     prev_elements: &[AriaElement],
     elements: &[AriaElement],

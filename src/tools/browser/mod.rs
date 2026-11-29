@@ -58,6 +58,8 @@ pub struct PageSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport_summary: Option<String>,
     pub interactive_elements: Vec<AriaElement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aria_delta_summary: Option<String>,
     pub text_summary: String,
 }
 
@@ -247,15 +249,34 @@ impl BrowserController {
 
                             match cdp_res {
                                 Ok(html) => {
-                                    let (elements, metrics) = {
+                                    let (elements, metrics, aria_delta_summary) = {
                                         let mut acc_mgr = acc_arc.lock().await;
-                                        let (_, els, m) =
+                                        let same_page_base =
+                                            acc_mgr.update_navigation_url_base(target_url);
+                                        let had_prev = acc_mgr.has_elements();
+                                        if same_page_base && had_prev {
+                                            acc_mgr.next_revision();
+                                        }
+                                        let (rev, els, m) =
                                             BrowserInteractor::refresh_accessibility_tree(
                                                 &cdp,
                                                 &mut acc_mgr,
                                             )
                                             .await;
-                                        (els, m)
+                                        let delta = if same_page_base && had_prev {
+                                            let rendered = interaction::format_updated_tree(
+                                                rev,
+                                                acc_mgr.prev_elements(),
+                                                &els,
+                                                None,
+                                            );
+                                            rendered
+                                                .contains("Interactive Accessibility Delta")
+                                                .then_some(rendered)
+                                        } else {
+                                            None
+                                        };
+                                        (els, m, delta)
                                     };
                                     if space_opt.is_none() && engine.is_aura_enabled() {
                                         let _ = PageAgent::inject_simulator_aura(
@@ -274,6 +295,7 @@ impl BrowserController {
                                         Self::build_aria_snapshot(target_url, &html, elements);
                                     snapshot.engine_used = engine_used;
                                     snapshot.viewport_summary = metrics.map(|m| m.format_summary());
+                                    snapshot.aria_delta_summary = aria_delta_summary;
                                     Self::attach_domain_skill_hints(&mut snapshot, workspace_root);
                                     Self::record_engine_telemetry(&engine, &space_opt, "nav").await;
                                     Self::maybe_record_replay_frame(
@@ -4437,6 +4459,7 @@ always_apply: false\n\
             engine_used: "Parser".to_string(),
             viewport_summary: None,
             interactive_elements,
+            aria_delta_summary: None,
             text_summary,
         }
     }
@@ -4452,7 +4475,10 @@ always_apply: false\n\
         }
         out.push('\n');
 
-        if !snapshot.interactive_elements.is_empty() {
+        if let Some(ref delta) = snapshot.aria_delta_summary {
+            out.push_str(delta);
+            out.push('\n');
+        } else if !snapshot.interactive_elements.is_empty() {
             out.push_str("Interactive Accessibility Tree (ARIA References):\n");
             for el in &snapshot.interactive_elements {
                 let mut pairs: Vec<String> = el

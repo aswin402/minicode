@@ -2257,10 +2257,16 @@ impl WorkingMemory {
         }
 
         if let Some(promoted) = ev.auto_promoted_step.clone() {
-            if self.is_verification_step_evidence_satisfied(&promoted, &ev)
-                && (!Self::task_declares_verifiable_deliverables(&promoted)
-                    || self.active_step_readiness() != ActiveStepReadiness::InProgress)
-            {
+            let promoted_is_verify = Self::step_requires_runtime_verification(&promoted);
+            let promoted_has_deliverables = Self::task_declares_verifiable_deliverables(&promoted);
+            let cleared_by_verify = promoted_is_verify
+                && changed
+                && self.is_verification_step_evidence_satisfied(&promoted, &ev);
+            let cleared_by_deliverables = promoted_has_deliverables
+                && self.active_step_readiness() != ActiveStepReadiness::InProgress
+                && (!promoted_is_verify
+                    || self.is_verification_step_evidence_satisfied(&promoted, &ev));
+            if cleared_by_verify || cleared_by_deliverables {
                 ev.auto_promoted_step = None;
                 changed = true;
             }
@@ -2355,6 +2361,10 @@ impl WorkingMemory {
         self.clear_stale_sdd_review_packages();
         let mut ev = self.load_verification_evidence();
         let mut changed = false;
+        if ev.auto_promoted_step.is_some() {
+            ev.auto_promoted_step = None;
+            changed = true;
+        }
         if ev.static_build_verified {
             ev.static_build_verified = false;
             changed = true;

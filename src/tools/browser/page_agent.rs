@@ -343,6 +343,12 @@ pub const PAGE_PROBE_JS: &str = r###"(function() {
                     var byAttr = document.querySelector('[name="' + CSS.escape(clean) + '"], [data-testid="' + CSS.escape(clean) + '"], [aria-label="' + CSS.escape(clean) + '"]');
                     if (byAttr) return byAttr;
                 } catch (_) {}
+
+                // Direct CSS selector passed via `ref` (e.g. `button[aria-label="Open menu"]`, `.submit-btn`)
+                try {
+                    var byDirectSelector = document.querySelector(clean);
+                    if (byDirectSelector) return byDirectSelector;
+                } catch (_) {}
             }
 
             // 4. Intelligent fuzzy match by targetName among interactive elements
@@ -373,6 +379,11 @@ pub const PAGE_PROBE_JS: &str = r###"(function() {
                         if (e.getAttribute('data-minicode-ref') === clean && matchesTargetName(e)) return e;
                         if (shadowIdx && e.getAttribute('data-minicode-idx') === shadowIdx && matchesTargetName(e)) return e;
                         if (!isVersionedRef && (e.id === clean || e.getAttribute('data-testid') === clean)) return e;
+                        if (!isVersionedRef && e.matches) {
+                            try {
+                                if (e.matches(clean)) return e;
+                            } catch (_) {}
+                        }
                     } else if (selector && e.matches) {
                         try {
                             if (e.matches(selector)) return e;

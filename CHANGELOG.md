@@ -5,6 +5,103 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.7] — 2026-11-29
+
+### `minitest88` Hardening: `todo.md` Double-Advance Guard, TS Data-Interface Smell Accuracy, `browser_click` CSS Selector Fallback, Delta `browser_navigate` ARIA Compaction, `manage_subagents` Status Ergonomics & `minibrowse` Opaque Screenshot Flattening
+
+#### 📋 `todo.md` Milestone Double-Advance Guard (`src/context/memory/working_memory_impl/{reconcile,progress,tests}.rs`, `src/agent/loop_impl/tool_finalize.rs`)
+- **Eliminated Premature Skipping of Newly Auto-Promoted Milestone Steps**:
+  - Prevented `record_verification_tool_activity_with_output()` from immediately wiping `auto_promoted_step` on the same verification/build call that just promoted a non-verification milestone; cleared `auto_promoted_step` only once subsequent source/config mutations occur (`invalidate_verification_evidence_on_code_mutation`).
+  - Extended the `step="active"` double-step guard in `update_progress_detailed()` to protect freshly auto-promoted milestone steps without explicit filenames until actual code work occurs, returning `AlreadyInStatus` for the just-completed previous step instead of prematurely closing the new milestone.
+  - Updated `build_step_grounding_suffix()` to explicitly state `Step #N already auto-completed [x] (do NOT call update_progress(step="active") for it)`.
+
+#### 🔍 Accurate TypeScript `Speculative Abstraction` Detection (`src/context/governance/smell_detector.rs`)
+- **Zero False Positives on TypeScript Data/Props `interface` Shapes**:
+  - Added structural callable-member inspection (`ts_interface_has_behavioral_contract`) so property-only TypeScript `interface` definitions (e.g. `SectionProps`, `DagNode`, `RepoStats`) are treated as compile-time data records rather than OOP polymorphic abstractions, eliminating contradictory `power_review` vs. `minidoctor` (`dead/unused-export`) pressure.
+  - Counted whole-identifier intra-file occurrences (`count_identifier_occurrences`) alongside cross-file `CodeGraph` edges before flagging low-reference traits/interfaces.
+
+#### 🌐 Browser Selector Fallback, Delta Navigation ARIA Trees & Opaque `minibrowse` Screenshots (`src/tools/browser/{accessibility,interaction,mod,page_agent}.rs`, `crates/minibrowse/src/{vision,webview}.rs`)
+- **CSS Selectors Accepted Directly in `browser_click(ref=...)`**:
+  - Routed non-`@v` CSS selector strings passed in `ref` (e.g. `button[aria-label="Open menu"]`) to `selector_hint` and added `document.querySelector(clean)` + Shadow DOM `e.matches(clean)` fallback in `PageAgent::resolveElement`.
+- **Incremental ARIA Delta Compaction Across Repeated `browser_navigate` Calls**:
+  - Tracked normalized navigation base URLs (ignoring `#fragment`) in `AccessibilityManager::update_navigation_url_base()` so reloads and same-page hash jumps reuse `format_updated_tree()` delta output instead of re-dumping the full ARIA tree on every navigation.
+- **Eliminated `(0, 0, 28, 28)` Transparent Corner Cutouts in Headless Screenshots**:
+  - Added `flatten_transparent_bgra_pixels()` (median opaque-neighbor background sampling + premultiplied BGRA Porter-Duff OVER) and applied it in both `on_webkit_frame_capture_ready` and `on_webkit_snapshot_ready` (`minibrowse v0.5.67`), ensuring 100% opaque PNG captures on dark and light pages alike.
+
+#### 🤖 Subagent Status Ergonomics (`src/tools/registry/agent_tools/subagents.rs`)
+- **Graceful Swarm Summary on `manage_subagents(action="status")`**:
+  - Calling `manage_subagents(action="status")` without `subagent_id` now falls back to `pool.format_swarm_summary().await` instead of returning a missing-argument error.
+
+## [0.6.6] — 2026-11-28
+
+### Zero-Regex Core Refactor & `minitest87` Fixes: Single-Page `todo.md` Progression, Monotonic Milestone Reconciliation, Global Vision Pruning, JSON `webfetch` IPv4 Fallback & Conflict-Banner Accuracy
+
+#### 📋 Single-Page `todo.md` Progression, Monotonic Milestones & Batch `update_progress` (`src/context/memory/{working_memory_impl/reconcile.rs,task_dag.rs}`, `src/tools/registry/context_tools/memory.rs`)
+- **Unblocked Shared-File Single-Page Plan Progression**:
+  - Added `task_dag.json` `target_files` fallback, morphological root substep matching, semantic `class` / `data-ui` / `aria-label` HTML landmark extraction, unified Stage-0 subplan + direct progression, and dynamic cascade bounds so multi-section single-page HTML/CSS/JS builds progress smoothly through all steps to `archive_plan`.
+  - Fixed `reconcile_steps_with_milestones()` with verification-modality equivalence and monotonic suffix alignment (`mi > last_covered`) so pre-plan milestones are never inverted onto the tail after terminal verification steps, and wired synthetically appended DAG nodes after prior build nodes instead of orphaned Wave 0.
+  - Allowed plural `update_progress(steps=[...])` calls omitting `status` to infer `"completed"` and honored status verbs in `action`.
+
+#### 🌐 Vision Pruning, `webfetch` JSON API Speed & Browser Batch Ergonomics (`src/agent/loop_impl/tool_finalize.rs`, `src/tools/browser/{markdown,interaction}.rs`, `src/tools/registry/fs_tools.rs`)
+- **Global Active Screenshot Cap (`MAX_ACTIVE_TOOL_IMAGES = 4`)**:
+  - Pruned excess tool screenshots across all `self.messages` (not only past `kv_watermark_idx`) and clamped `kv_watermark_idx`, preventing >200K multimodal context blowups.
+- **Fast `webfetch` JSON API Ingestion & IPv4 Fallback**:
+  - Added an 8s `connect_timeout` with automatic IPv4 fallback (`send_request_with_ipv4_fallback`) and direct `application/json` / `+json` fenced pretty-printing in `negotiate_or_fetch()`.
+- **Exact Conflict Markers & `browser_batch` Delay Aliases**:
+  - Anchored Git merge-conflict checks in `fs_tools.rs` to column-0 `<<<<<<<` / `>>>>>>>` markers, eliminating false positives on `/* ==================== */` comment banners.
+  - Added `wait_for_delay`, `sleep`, and `pause` aliases to `BatchStep::WaitDelay`.
+
+#### 🧹 Algorithmic Refactoring & Elimination of Internal Regexes (`crates/minidoctor/`, `src/sandbox/redact.rs`, `src/context/doc_convert/`, `src/tools/rtk_filter.rs`, `src/agent/complexity.rs`)
+- Removed the `regex` dependency from `minidoctor` and eliminated all 4 internal regex modules (replacing them with Tree-sitter AST traversal, UTF-8-safe deterministic FSMs, `IpAddr` RFC 1918 classification, and Shannon entropy).
+- Replaced hardcoded keyword/branch heuristics with structural statistical CSV discrimination, real JSON/XML MIME sniffing, adaptive `median + MAD` PDF heading/paragraph segmentation, trait-based `OutputFilter` registry in `rtk_filter.rs`, exact CacheBlend breakeven cost modeling, and continuous logarithmic CodeGraph complexity scoring.
+
+## [0.6.5] — 2026-11-27
+
+### Pure-Rust MarkItDown Document Conversion Engine (`src/context/doc_convert/`, `src/tools/{fs,browser/markdown,crawler}/`)
+- Built a zero-dependency pure-Rust document conversion pipeline (RFC 1951 Inflate/ZIP reader, XML pull-parser, `StreamInfo` content sniffer, and priority `DocumentConverterRegistry`) supporting DOCX, XLSX, PPTX, EPUB, PDF, IPYNB, RSS/Atom, CSV/TSV, HTML, ZIP archives, and `data:` URIs.
+- Wired seamlessly into `read_file`, `look_at`, `webfetch`, and `crawl_documentation` without adding external runtimes or `/commands`.
+
+## [0.6.4] — 2026-11-27
+
+### KV Prefix Ledger & CacheBlend, Adaptive Quantized Vector Search & OKF Provenance Attestation
+- Added a KV prefix ledger and CacheBlend selective line-delta reuse for live-prefix reads (`src/context/budget/prefix_cache.rs`).
+- Upgraded semantic search with finite-d Beta Lloyd-Max quantization, adaptive QJL, 4-way FastScan, and a zero-rewrite LSM vector overlay.
+- Added OKF provenance trust decay and Tree-sitter AST code attestation.
+
+## [0.6.3] — 2026-11-27
+
+### Unified `WorkspaceIndexBus`, AST-Diff Formatting Noise Filtering & Tree-Sitter Complexity/Swallowed-Error Rules
+- Introduced `WorkspaceIndexBus` incremental caching across all 5 workspace indexes.
+- Added `AstDiffEngine` formatting-noise filtering in `DiffProjector` and `GitReviewer`.
+- Upgraded `smell_detector.rs` to true Tree-sitter AST control-flow depth, multi-line boolean complexity, and `ast-grep` swallowed-error rules alongside unified post-edit diagnostics.
+
+## [0.6.2] — 2026-11-27
+
+### Zero-Regex DP Glob & Tokenizer Unification, Live `models.dev` Pricing & Tool Schema Consolidation
+- Unified zero-regex dynamic-programming glob matching and tokenization across search/context subsystems.
+- Wired live `models.dev` model pricing, replaced `if/else` chains with declarative language/tool rules, and consolidated 8 duplicate tool schemas (`216 -> 208`).
+
+## [0.6.1] — 2026-11-27
+
+### `DirtyPathCoalescer`, Bounded Dijkstra AST Diff, Extended `ast-grep` & Byte-Level FSM LOC Stats
+- Added `DirtyPathCoalescer` and incremental `TrigramIndex` delta overlay for sub-millisecond post-edit indexing and trigram-accelerated `replace_in_files`.
+- Added bounded Dijkstra structural AST diffing, `ast-grep` `not_has`/`follows`/`precedes` relational combinators with shared `MetaVarEnv`, and tokei-style byte-level FSM LOC statistics.
+
+## [0.6.0] — 2026-11-26
+
+### Pre-Tool Economic Admission Control, AST-BM25 Bulk Reader & Monorepo Briefings
+- Added `ToolMiddleware::before` and `ReadAdmissionMiddleware` for pre-tool economic admission control.
+- Added AST-BM25 query-guided bulk reading in `read_file` / `batch_read`, automatic Fast-tier `Scout` routing, and `CODEOWNERS` + 30-day git churn monorepo briefings.
+
+## [0.5.65 — 0.5.100] — 2026-11-21 to 2026-11-26
+
+### Major Platform Milestones Catch-Up
+- **Security & Patching (`v0.5.100`)**: Kernel-enforced `ConfinedRoot` (`openat`/`O_NOFOLLOW`/`renameat`), O(diff) `unified_diff` mode in `patch_file`, and AST/CodeGraph YAGNI bloat detectors in `code_smells`.
+- **Durable Memory & Compact Serialization (`v0.5.98` – `v0.5.99`)**: Native Rust `ProjectBrain` engine (BM25F search, atomic `compiled_truth` + timelines), arg-aware tool concurrency, native TOON v3 recursive codec & `minicode toon` CLI.
+- **MiniEconomy & `RtkFilter` (`v0.5.92` – `v0.5.97`)**: Cross-session token cost control (`minicode economy`), thread-safe subagent telemetry, structural SimHash loop guards & Dice micro-skills, and upgraded `RtkFilter` with `.minicode/rtk_filters.toml` and failure-tee recovery.
+- **Hybrid Code Review & Core Docs (`v0.5.86` – `v0.5.91`)**: Native Rust `mini-review` engine, BM25F skill auto-promotion, Secret-Path Guard, bounded `power_review` loops, and automatic `minikit_docs/core/` hydration on `create_plan`.
+- **MiniDoctor & TUI Overhaul (`v0.5.67` – `v0.5.85`)**: Native Rust `minidoctor` universal stack health crate + animated `/doctor` modal & inline timeline cards, cross-platform release installers, 20 output frame/badge/status-bar styles, Nerd Font auto-detection with Unicode fallback, modal navigation stack, and accurate prompt-cache / KV telemetry (`v0.5.65` – `v0.5.66`).
+
 ## [0.5.64] — 2026-11-21
 
 ### `power_review` Active-Reviewer Gate & 0-Commit Untracked File Scope, Instant Syntax-Check Classification, & `minitask` Browser Labeling (`minitest79`)

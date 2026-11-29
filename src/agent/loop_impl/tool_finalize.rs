@@ -1158,31 +1158,42 @@ impl AgentLoop {
             if let Some(summary) = wm.read_active_plan_summary() {
                 if let Some(ref next_active) = summary.active_task {
                     let next_step_num = summary.completed_tasks.saturating_add(1);
+                    let prev_auto_note = if summary.completed_tasks > 0 {
+                        format!(
+                            "Step #{} already auto-completed [x] (do NOT call `update_progress(step=\"active\")` for it) · ",
+                            summary.completed_tasks
+                        )
+                    } else {
+                        String::new()
+                    };
                     return match readiness {
                         ActiveStepReadiness::DeliverablesReady => format!(
-                            "\n\n{}\n[Plan {}/{} · Step #{} \"{}\" deliverables on disk — finish wiring or call `update_progress(step=\"active\", status=\"completed\")` before starting step #{}.{}]",
+                            "\n\n{}\n[Plan {}/{} · {}Step #{} \"{}\" deliverables on disk — finish wiring or call `update_progress(step=\"active\", status=\"completed\")` before starting step #{}.{}]",
                             rem_hint,
                             summary.completed_tasks,
                             summary.total_tasks,
+                            prev_auto_note,
                             next_step_num,
                             next_active,
                             next_step_num.saturating_add(1),
                             miniblocks_hint
                         ),
                         ActiveStepReadiness::AwaitingVerification => format!(
-                            "\n\n{}\n[Plan {}/{} · Active [>] #{}: \"{}\" — run its build/lint/browser verification, then call `update_progress(step=\"active\", status=\"completed\")`.{}]",
+                            "\n\n{}\n[Plan {}/{} · {}Active [>] #{}: \"{}\" — run its build/lint/browser verification, then call `update_progress(step=\"active\", status=\"completed\")`.{}]",
                             rem_hint,
                             summary.completed_tasks,
                             summary.total_tasks,
+                            prev_auto_note,
                             next_step_num,
                             next_active,
                             miniblocks_hint
                         ),
                         ActiveStepReadiness::InProgress => format!(
-                            "\n\n{}\n[Plan {}/{} · Active [>] #{}: \"{}\" — complete this step and call `update_progress(step=\"active\", status=\"completed\")` when done.{}]",
+                            "\n\n{}\n[Plan {}/{} · {}Active [>] #{}: \"{}\" — complete this step first, then call `update_progress(step=\"active\", status=\"completed\")` when done.{}]",
                             rem_hint,
                             summary.completed_tasks,
                             summary.total_tasks,
+                            prev_auto_note,
                             next_step_num,
                             next_active,
                             miniblocks_hint

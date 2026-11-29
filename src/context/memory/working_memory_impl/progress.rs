@@ -320,7 +320,17 @@ impl WorkingMemory {
                             && !self.are_task_deliverables_verified_on_disk(target_pos, &all_items);
                     let verification_unsatisfied =
                         !self.is_verification_step_evidence_satisfied(curr_title, &ev);
-                    if deliverables_unsatisfied || verification_unsatisfied {
+                    // Milestone steps without explicit filenames or verification keywords cannot
+                    // be proven on disk, so an immediate `step="active"` right after auto-promotion
+                    // (before any new code mutation cleared `auto_promoted_step`) was meant for
+                    // `prev_title` and must never prematurely complete `curr_title`.
+                    let milestone_without_work =
+                        !Self::task_declares_verifiable_deliverables(curr_title)
+                            && !Self::step_requires_runtime_verification(curr_title);
+                    if deliverables_unsatisfied
+                        || verification_unsatisfied
+                        || milestone_without_work
+                    {
                         ev.auto_promoted_step = None;
                         self.save_verification_evidence(&ev);
                         return (UpdateFileOutcome::AlreadyInStatus, Some(prev_title.clone()));

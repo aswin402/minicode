@@ -24,7 +24,7 @@ use crate::net_policy::{
 };
 use crate::vision::{
     compare_frames, draw_annotations_bgra, draw_pointer_indicator_bgra, encode_bgra_frame_png,
-    hamming_distance64, pack_bgra_frame, AnnotationBox, RawFrame,
+    flatten_transparent_bgra_pixels, hamming_distance64, pack_bgra_frame, AnnotationBox, RawFrame,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -4971,13 +4971,14 @@ unsafe extern "C" fn on_webkit_frame_capture_ready(
             let total_len = stride.saturating_mul(h as usize);
             if !data_ptr.is_null() && total_len > 0 {
                 let slice = std::slice::from_raw_parts_mut(data_ptr, total_len);
+                let flattened = flatten_transparent_bgra_pixels(slice, w as u32, h as u32, stride);
                 if !ctx.boxes.is_empty() {
                     draw_annotations_bgra(slice, w as u32, h as u32, stride, &ctx.boxes);
                 }
                 if let Some((px, py, clicked)) = ctx.pointer {
                     draw_pointer_indicator_bgra(slice, w as u32, h as u32, stride, px, py, clicked);
                 }
-                if !ctx.boxes.is_empty() || ctx.pointer.is_some() {
+                if flattened || !ctx.boxes.is_empty() || ctx.pointer.is_some() {
                     if let Some(mark_dirty) = state.api.cairo_surface_mark_dirty {
                         mark_dirty(img_surf);
                     }
@@ -5062,12 +5063,66 @@ unsafe extern "C" fn on_webkit_snapshot_ready(
 
     let mut png_bytes = Vec::with_capacity(32 * 1024);
     if !surface.is_null() {
-        (state.api.cairo_surface_flush)(surface);
-        let _ = (state.api.cairo_surface_write_to_png_stream)(
-            surface,
-            cairo_vec_writer,
-            (&mut png_bytes as *mut Vec<u8>).cast::<c_void>(),
-        );
+        let w = state
+            .api
+            .cairo_image_surface_get_width
+            .map(|f| f(surface))
+            .filter(|&v| v > 0)
+            .unwrap_or(state.width as c_int);
+        let h = state
+            .api
+            .cairo_image_surface_get_height
+            .map(|f| f(surface))
+            .filter(|&v| v > 0)
+            .unwrap_or(state.height as c_int);
+        let img_surf = (state.api.cairo_image_surface_create)(CAIRO_FORMAT_ARGB32, w, h);
+        if !img_surf.is_null() {
+            let cr = (state.api.cairo_create)(img_surf);
+            if !cr.is_null() {
+                if let (Some(set_src), Some(paint)) =
+                    (state.api.cairo_set_source_surface, state.api.cairo_paint)
+                {
+                    set_src(cr, surface, 0.0, 0.0);
+                    paint(cr);
+                }
+                (state.api.cairo_destroy)(cr);
+            }
+            (state.api.cairo_surface_flush)(img_surf);
+            if let (Some(get_data), Some(get_stride)) = (
+                state.api.cairo_image_surface_get_data,
+                state.api.cairo_image_surface_get_stride,
+            ) {
+                let data_ptr = get_data(img_surf);
+                let stride = get_stride(img_surf) as usize;
+                let total_len = stride.saturating_mul(h as usize);
+                if !data_ptr.is_null()
+                    && total_len > 0
+                    && flatten_transparent_bgra_pixels(
+                        std::slice::from_raw_parts_mut(data_ptr, total_len),
+                        w as u32,
+                        h as u32,
+                        stride,
+                    )
+                {
+                    if let Some(mark_dirty) = state.api.cairo_surface_mark_dirty {
+                        mark_dirty(img_surf);
+                    }
+                }
+            }
+            let _ = (state.api.cairo_surface_write_to_png_stream)(
+                img_surf,
+                cairo_vec_writer,
+                (&mut png_bytes as *mut Vec<u8>).cast::<c_void>(),
+            );
+            (state.api.cairo_surface_destroy)(img_surf);
+        } else {
+            (state.api.cairo_surface_flush)(surface);
+            let _ = (state.api.cairo_surface_write_to_png_stream)(
+                surface,
+                cairo_vec_writer,
+                (&mut png_bytes as *mut Vec<u8>).cast::<c_void>(),
+            );
+        }
         (state.api.cairo_surface_destroy)(surface);
     }
 
