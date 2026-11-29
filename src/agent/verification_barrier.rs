@@ -1054,6 +1054,54 @@ impl VerificationBarrier {
         is_js_ts && Self::is_test_file_path(&lower)
     }
 
+    /// Resolves the Gate 2 test runner timeout in milliseconds (`MINICODE_VERIFY_TIMEOUT_MS` override or default 45s).
+    fn gate2_timeout_ms() -> u64 {
+        std::env::var("MINICODE_VERIFY_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|ms| ms.clamp(1_000, 300_000))
+            .unwrap_or(VERIFICATION_TEST_TIMEOUT_MS)
+    }
+
+    /// Returns true when `package.json` declares no dependencies/devDependencies and every chained
+    /// command in `test_script` invokes a standalone host runtime (`node`, `bun`, `deno`, `python`, `sh`),
+    /// so Gate 2 can run zero-dependency test suites without requiring a `node_modules/` directory.
+    fn is_zero_dep_builtin_js_test_script(parsed: &serde_json::Value, test_script: &str) -> bool {
+        let has_declared_deps = ["dependencies", "devDependencies"].iter().any(|field| {
+            parsed
+                .get(*field)
+                .and_then(|v| v.as_object())
+                .is_some_and(|obj| !obj.is_empty())
+        });
+        if has_declared_deps {
+            return false;
+        }
+        let mut saw_segment = false;
+        for raw_seg in test_script.split([';', '\n']) {
+            for seg in raw_seg.split("&&").flat_map(|s| s.split("||")) {
+                let Some(first_cmd) = seg
+                    .split_whitespace()
+                    .find(|tok| !(tok.contains('=') && !tok.starts_with('-')) && *tok != "env")
+                else {
+                    continue;
+                };
+                saw_segment = true;
+                let bin = first_cmd
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(first_cmd)
+                    .to_ascii_lowercase();
+                if !matches!(
+                    bin.as_str(),
+                    "node" | "nodejs" | "bun" | "deno" | "python" | "python3" | "sh" | "bash"
+                ) {
+                    return false;
+                }
+            }
+        }
+        saw_segment
+    }
+
     fn detect_js_test_command(
         workspace_root: &Path,
     ) -> Option<(&'static str, Vec<&'static str>, &'static str)> {
@@ -1072,9 +1120,12 @@ impl VerificationBarrier {
         {
             return None;
         }
-        // Only run JS/TS tests automatically when dependencies are installed on disk so bare
-        // scaffolding or offline temp fixtures without `node_modules` don't spuriously fail.
-        if !workspace_root.join("node_modules").is_dir() {
+        // Only run JS/TS tests automatically when dependencies are installed on disk — OR when
+        // the package has zero declared dependencies and invokes a standalone host runtime directly
+        // (e.g. `"test": "node --test"` / `"node tests/landing.test.js"`).
+        if !workspace_root.join("node_modules").is_dir()
+            && !Self::is_zero_dep_builtin_js_test_script(&parsed, test_script)
+        {
             return None;
         }
         if workspace_root.join("bun.lock").is_file() || workspace_root.join("bun.lockb").is_file() {
@@ -1150,7 +1201,8 @@ impl VerificationBarrier {
             let _ = tx.send(child.wait_with_output());
         });
 
-        match rx.recv_timeout(Duration::from_millis(VERIFICATION_TEST_TIMEOUT_MS)) {
+        let timeout_ms = Self::gate2_timeout_ms();
+        match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
             Ok(Ok(output)) => {
                 if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1199,15 +1251,12 @@ impl VerificationBarrier {
                 tracing::warn!(
                     "Gate 2 test execution `{}` timed out ({}ms); killed process group for pid {}",
                     label,
-                    VERIFICATION_TEST_TIMEOUT_MS,
+                    timeout_ms,
                     child_pid
                 );
                 Err(GateStatus::Failed {
                     gate_name: "Gate 2: Reproducer & Test Execution",
-                    reason: format!(
-                        "Test runner `{}` timed out after {}ms.",
-                        label, VERIFICATION_TEST_TIMEOUT_MS
-                    ),
+                    reason: format!("Test runner `{}` timed out after {}ms.", label, timeout_ms),
                     actionable_remediation: remediation,
                 })
             }
@@ -2455,5 +2504,26 @@ mod tests {
         )
         .unwrap();
         assert!(VerificationBarrier::detect_js_test_command(ws).is_none());
+
+        // minitest89 regression: zero-dependency standalone `node` test scripts must run in Gate 2
+        // even without `node_modules/`, while projects with declared uninstalled dependencies still skip.
+        let zero_dep = tempfile::tempdir().unwrap();
+        std::fs::write(
+            zero_dep.path().join("package.json"),
+            r#"{"name":"static-site","scripts":{"test":"node tests/landing.test.js"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            VerificationBarrier::detect_js_test_command(zero_dep.path()).map(|(p, _, l)| (p, l)),
+            Some(("npm", "npm test"))
+        );
+
+        std::fs::write(
+            zero_dep.path().join("package.json"),
+            r#"{"name":"app","dependencies":{"express":"^4.19.0"},"scripts":{"test":"node tests/landing.test.js"}}"#,
+        )
+        .unwrap();
+        assert!(VerificationBarrier::detect_js_test_command(zero_dep.path()).is_none());
+        assert!(VERIFICATION_TEST_TIMEOUT_MS >= 30_000);
     }
 }

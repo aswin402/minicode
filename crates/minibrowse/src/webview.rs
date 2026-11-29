@@ -642,6 +642,12 @@ impl SupervisorState {
         }
     }
 
+    fn active_tab(&self) -> Option<&Gear0Tab> {
+        self.tabs
+            .get(&self.active_target_id)
+            .or_else(|| self.tabs.values().next())
+    }
+
     fn active_tab_mut(&mut self) -> &mut Gear0Tab {
         let active_id = self.active_target_id.clone();
         if !self.tabs.contains_key(&active_id) {
@@ -1470,14 +1476,31 @@ async fn handle_supervisor_cmd(sup: &mut SupervisorState, cmd: BrowserBackendCmd
         BrowserBackendCmd::EvaluateJs { expression, reply } => {
             let eval_started = std::time::Instant::now();
             // Keep lightweight probes ("1 + 1", "document.title", "outerHTML", PageAgent read probes)
-            // in Gear 0 when WebKit is asleep, AND answer pure liveness probes directly in Gear 0
-            // when the active tab is hibernated (`suspended`) so pool health-checks never trigger
-            // a WebKit reload that times out the 2-second liveness probe.
+            // in Gear 0 when WebKit is asleep, AND answer pure liveness probes directly without mutating
+            // tab state when the active tab is hibernated (`suspended`) so pool health-checks never
+            // clear `suspended` or trigger a WebKit reload that times out the 2-second liveness probe.
             let is_liveness_probe = matches!(expression.trim(), "1 + 1" | "true" | "false");
-            let active_suspended = sup.active_tab_mut().suspended;
-            if (sup.webkit.is_none()
-                && (!sup.can_use_webkit || is_lightweight_probe_expr(&expression)))
-                || (active_suspended && is_liveness_probe)
+            let active_suspended = sup.active_tab().is_some_and(|t| t.suspended);
+            if active_suspended && is_liveness_probe {
+                let (rtype, val) = match expression.trim() {
+                    "1 + 1" => ("number", json!(2)),
+                    "true" => ("boolean", json!(true)),
+                    _ => ("boolean", json!(false)),
+                };
+                let ms = eval_started.elapsed().as_millis() as u64;
+                sup.telemetry
+                    .eval_count
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                sup.telemetry
+                    .last_eval_ms
+                    .store(ms, std::sync::atomic::Ordering::Relaxed);
+                let _ = reply.send(Ok(json!({
+                    "result": { "type": rtype, "value": val }
+                })));
+                return;
+            }
+            if sup.webkit.is_none()
+                && (!sup.can_use_webkit || is_lightweight_probe_expr(&expression))
             {
                 let val = sup.active_tab_mut().page.evaluate_expression(&expression);
                 let rtype = match &val {
@@ -2675,6 +2698,11 @@ async fn handle_supervisor_cmd(sup: &mut SupervisorState, cmd: BrowserBackendCmd
                 .telemetry
                 .gui_frozen
                 .load(std::sync::atomic::Ordering::Relaxed);
+            let active_meta_fallback = || {
+                sup.active_tab()
+                    .map(|tab| (tab.page.current_url.clone(), tab.page.title.clone()))
+                    .unwrap_or_else(|| ("about:blank".to_string(), String::new()))
+            };
             let (url, title, actor_frozen) = if let Some(ref wk) = sup.webkit {
                 let (mtx, mrx) = oneshot::channel();
                 if wk
@@ -2689,24 +2717,16 @@ async fn handle_supervisor_cmd(sup: &mut SupervisorState, cmd: BrowserBackendCmd
                     {
                         (u, t, frz)
                     } else {
-                        let tab = sup.active_tab_mut();
-                        (
-                            tab.page.current_url.clone(),
-                            tab.page.title.clone(),
-                            fallback_frz,
-                        )
+                        let (u, t) = active_meta_fallback();
+                        (u, t, fallback_frz)
                     }
                 } else {
-                    let tab = sup.active_tab_mut();
-                    (
-                        tab.page.current_url.clone(),
-                        tab.page.title.clone(),
-                        fallback_frz,
-                    )
+                    let (u, t) = active_meta_fallback();
+                    (u, t, fallback_frz)
                 }
             } else {
-                let tab = sup.active_tab_mut();
-                (tab.page.current_url.clone(), tab.page.title.clone(), false)
+                let (u, t) = active_meta_fallback();
+                (u, t, false)
             };
             sup.telemetry
                 .gui_frozen
@@ -2746,6 +2766,7 @@ async fn handle_supervisor_cmd(sup: &mut SupervisorState, cmd: BrowserBackendCmd
             let mem = sample_process_tree_memory();
             let _ = reply.send(json!({
                 "engine": engine_name,
+                "webkit_available": sup.can_use_webkit,
                 "gear": gear,
                 "render_pipeline": render_pipeline,
                 "webgl_enabled": sup.opts.webgl,
@@ -5452,5 +5473,81 @@ mod tests {
         assert!(js.contains("setEmulatedMedia(\"screen\""));
         assert!(js.contains("prefers-reduced-motion"));
         assert!(js.contains("reduce"));
+    }
+
+    #[tokio::test]
+    async fn test_minitest89_hibernated_liveness_probe_does_not_clear_suspended() {
+        let (events_tx, _) = broadcast::channel(16);
+        let mut tabs = BTreeMap::new();
+        tabs.insert(
+            "main".to_string(),
+            Gear0Tab {
+                context_id: None,
+                page: PureRustPageState::new(1440, 900, false),
+                webkit_synced_url: None,
+                last_webkit_origin: None,
+                last_screenshot_dhash: None,
+                last_active: std::time::Instant::now(),
+                suspended: true,
+                init_scripts: Vec::new(),
+                emulated_media: EmulatedMediaState::default(),
+            },
+        );
+        let mut sup = SupervisorState {
+            viewport_width: 1440,
+            viewport_height: 900,
+            viewport_overridden: false,
+            adblock: false,
+            opts: LaunchOptions {
+                headless: true,
+                width: 1440,
+                height: 900,
+                initial_url: None,
+                adblock: false,
+                webgl: false,
+            },
+            can_use_webkit: false,
+            webkit: None,
+            backend_kind: Arc::new(Mutex::new("pure-rust-dom".to_string())),
+            events_tx,
+            tabs,
+            contexts: BTreeSet::new(),
+            context_proxies: HashMap::new(),
+            active_target_id: "main".to_string(),
+            main_target_claimed: true,
+            next_tab_seq: 2,
+            next_ctx_seq: 1,
+            resource_profile: ResourceProfile::Full,
+            mock_routes: Vec::new(),
+            blocked_patterns: Vec::new(),
+            next_init_script_id: 1,
+            visual_baselines: HashMap::new(),
+            last_pointer: None,
+            telemetry: Arc::new(EngineTelemetry::default()),
+        };
+
+        let (tx, rx) = oneshot::channel();
+        handle_supervisor_cmd(
+            &mut sup,
+            BrowserBackendCmd::EvaluateJs {
+                expression: "1 + 1".to_string(),
+                reply: tx,
+            },
+        )
+        .await;
+        let res = rx.await.expect("channel ok").expect("eval ok");
+        assert_eq!(res["result"]["value"], json!(2));
+        assert!(
+            sup.active_tab().is_some_and(|t| t.suspended),
+            "liveness probe on a hibernated tab must preserve suspended=true without waking WebKit"
+        );
+
+        let (stx, srx) = oneshot::channel();
+        handle_supervisor_cmd(&mut sup, BrowserBackendCmd::GetStatus { reply: stx }).await;
+        let _ = srx.await.expect("status ok");
+        assert!(
+            sup.active_tab().is_some_and(|t| t.suspended),
+            "GetStatus must not clear suspended=true"
+        );
     }
 }

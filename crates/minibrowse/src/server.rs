@@ -128,6 +128,20 @@ async fn handle_connection(
         .get("engine")
         .and_then(Value::as_str)
         .unwrap_or("minibrowse");
+    let webkit_available = status_val
+        .get("webkit_available")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let reported_engine = if backend_name == "pure-rust-dom" && webkit_available {
+        "webkit2gtk-offscreen"
+    } else {
+        backend_name
+    };
+    let js_engine = if reported_engine.starts_with("webkit2gtk") || webkit_available {
+        "JavaScriptCore"
+    } else {
+        "pure-rust-dom"
+    };
 
     let (status_line, body_val) = match path {
         "/json/version" => (
@@ -135,9 +149,9 @@ async fn handle_connection(
             json!({
                 "Browser": format!("MiniBrowse/{}", env!("CARGO_PKG_VERSION")),
                 "Protocol-Version": "1.3",
-                "User-Agent": format!("MiniBrowse/{} ({backend_name})", env!("CARGO_PKG_VERSION")),
-                "V8-Version": "JSC-MiniVM",
-                "WebKit-Version": backend_name,
+                "User-Agent": format!("MiniBrowse/{} ({reported_engine})", env!("CARGO_PKG_VERSION")),
+                "V8-Version": js_engine,
+                "WebKit-Version": reported_engine,
                 "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/browser/minibrowse")
             }),
         ),

@@ -2291,6 +2291,31 @@ impl WorkingMemory {
             {
                 return None;
             }
+            let file_name = Path::new(rel)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(
+                file_name.as_str(),
+                "package-lock.json"
+                    | "npm-shrinkwrap.json"
+                    | "pnpm-lock.yaml"
+                    | "pnpm-lock.yml"
+                    | "bun.lockb"
+                    | "go.sum"
+                    | "package.resolved"
+                    | ".gitignore"
+                    | ".gitattributes"
+                    | ".dockerignore"
+                    | ".eslintignore"
+                    | ".prettierignore"
+                    | ".npmignore"
+                    | ".minicodeignore"
+                    | ".editorconfig"
+            ) {
+                return None;
+            }
             let ext = Path::new(rel)
                 .extension()
                 .and_then(|e| e.to_str())

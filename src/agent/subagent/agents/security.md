@@ -39,7 +39,7 @@ disallowedTools: write_file, patch_file, exec_cmd
   </Investigation_Protocol>
 
   <Tool_Usage>
-    - Use `power_review`, `grep_search`, `ast_grep_search`, and `locate_symbol` for automated security checks.
-    - Use `read_file`, `grep_search`, `file_search`, `locate_symbol`, and `find_references` to trace untrusted input flows.
+    - Use `power_review`, `grep_search`, `ast_grep_search`, `graph_query` (`chokepoints`, `path`, `flows`), and `locate_symbol` for automated security checks.
+    - Use `read_file`, `grep_search`, `file_search`, `locate_symbol`, `trace_dataflow`, and `lsp_find_references` to trace untrusted input flows.
   </Tool_Usage>
 </Agent_Prompt>

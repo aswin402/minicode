@@ -53,6 +53,11 @@ pub fn build_sanitized_command(program: &str, workspace: &Path) -> Command {
     // 3. Set workspace and sandbox indicator variables
     cmd.env("MINICODE_WORKSPACE", workspace);
     cmd.env("MINICODE_SANDBOX", "1");
+    if std::env::var_os("GSETTINGS_BACKEND").is_none() {
+        // Prevent GTK/WebKit/GLib tools spawned inside Landlock from spamming `dconf-CRITICAL`
+        // when `/run/user/<uid>/dconf/user` is outside the sandbox write allowlist.
+        cmd.env("GSETTINGS_BACKEND", "memory");
+    }
 
     // 4. Ensure package managers like Bun have consistent temp and install paths on the same mount
     if let Some(home) = dirs::home_dir() {

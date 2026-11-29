@@ -3144,13 +3144,25 @@ impl AgentLoop {
                 crate::context::temporal_memory::TemporalMemoryStore::load_or_default(
                     &self.workspace_root,
                 );
-            let mut invalidated_any = false;
+            let mut temporal_changed = false;
             for f in &turn_files_modified {
-                if mem_store.invalidate_facts_for_file(f) > 0 {
-                    invalidated_any = true;
+                if mem_store.invalidate_manual_facts_for_file(f) > 0 {
+                    temporal_changed = true;
                 }
             }
-            if invalidated_any {
+            if let Ok(graph) =
+                crate::context::graph::CodeGraph::get_or_build_cached(&self.workspace_root)
+            {
+                let reconcile = mem_store.reconcile_ast_facts(
+                    &graph,
+                    &self.workspace_root,
+                    Some(&turn_files_modified),
+                );
+                if reconcile.added > 0 || reconcile.invalidated > 0 {
+                    temporal_changed = true;
+                }
+            }
+            if temporal_changed {
                 let _ = mem_store.save(&self.workspace_root);
             }
 

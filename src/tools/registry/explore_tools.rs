@@ -1,8 +1,10 @@
 use crate::agent::provider::ToolSchema;
 use crate::context::explorer::{CodeExploreEngine, SymbolCallInfo};
-use crate::context::graph::CodeGraph;
+use crate::context::graph::{
+    CodeGraph, EdgeConfidence, GraphAnalytics, GraphExportFormat, GraphExporter, SymbolFilterQuery,
+};
 use crate::context::layers::LayerClassifier;
-use crate::error::Result;
+use crate::error::{Result, ToolError};
 use crate::tools::param;
 use serde_json::json;
 use std::collections::HashSet;
@@ -111,6 +113,79 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     }
                 },
                 "required": ["target"]
+            }),
+        },
+        ToolSchema {
+            name: "graph_query".to_string(),
+            description: "Run structural, polyglot & bi-temporal knowledge graph analytics over CodeGraph with zero LLM overhead: 'communities' (Louvain clusters + cycle DAG), 'flows' (auto-traced critical execution flows across code & HTTP routes), 'path' (shortest/top-K directed call paths from -> to), 'chokepoints' (Lengauer-Tarjan dominator gatekeepers), 'filter' (structured symbol query), 'timeline' (bi-temporal invariant evolution & point-in-time `as_of`), 'provenance' (unified CodeGraph + temporal + decisions + memory + episodic lineage), 'routes' (cross-language HTTP API route map showing linked, orphaned, and dangling endpoints), and 'export' (self-contained offline HTML explorer, Mermaid flowchart, or JSON dump).".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["communities", "flows", "path", "chokepoints", "filter", "timeline", "provenance", "routes", "export"],
+                        "description": "Analytics action to execute over the AST CodeGraph & Bi-Temporal Knowledge Graph"
+                    },
+                    "from": {
+                        "type": "string",
+                        "description": "Source symbol or relative file path for action='path'"
+                    },
+                    "to": {
+                        "type": "string",
+                        "description": "Destination symbol or relative file path for action='path'"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Optional symbol/file/route/topic filter for action='flows', 'timeline', 'provenance', or 'routes', or explicit entrypoint root for action='chokepoints' (alias: 'entrypoint')"
+                    },
+                    "as_of": {
+                        "type": "string",
+                        "description": "Optional RFC3339 timestamp for point-in-time bi-temporal queries when action='timeline'"
+                    },
+                    "include_invalidated": {
+                        "type": "boolean",
+                        "description": "Whether action='timeline' should include superseded/invalidated historical facts (default: true when 'target' is specified, false otherwise)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["html", "mermaid", "json"],
+                        "description": "Output format for action='export' (default: 'html', written to `.minicode/exports/codegraph.html`)"
+                    },
+                    "output_path": {
+                        "type": "string",
+                        "description": "Optional workspace-relative file path for action='export'"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "description": "Optional symbol kind filter for action='filter' (e.g. 'function', 'struct', 'trait', 'enum', 'class', 'method', 'interface')"
+                    },
+                    "path_contains": {
+                        "type": "string",
+                        "description": "Optional file path substring filter for action='filter'"
+                    },
+                    "min_in_degree": {
+                        "type": "integer",
+                        "description": "Optional minimum incoming call/reference edges for action='filter' (default: 0)"
+                    },
+                    "min_out_degree": {
+                        "type": "integer",
+                        "description": "Optional minimum outgoing call/reference edges for action='filter' (default: 0)"
+                    },
+                    "min_confidence": {
+                        "type": "string",
+                        "enum": ["all", "same_file", "exact_import"],
+                        "description": "Optional minimum edge resolution confidence tier for action='filter' (default: 'all')"
+                    },
+                    "max_depth": {
+                        "type": "integer",
+                        "description": "Optional max traversal depth for action='flows' (default: 6) or action='path' (default: 6, max: 8)"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Optional maximum number of results or nodes to return"
+                    }
+                },
+                "required": ["action"]
             }),
         },
     ]
@@ -254,6 +329,29 @@ pub async fn dispatch(
                         total_tests.into_iter().collect::<Vec<_>>().join("`, `")
                     }
                 ));
+
+                let graph_summary = GraphAnalytics::summarize_diff_communities_and_flows(
+                    &graph,
+                    workspace_root,
+                    &modified_files,
+                );
+                if !graph_summary.impacted_communities.is_empty() {
+                    let comm_str = graph_summary
+                        .impacted_communities
+                        .iter()
+                        .map(|(label, touched, total)| {
+                            format!("`{}` ({}/{} files)", label, touched, total)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    out.push_str(&format!("- **Impacted Communities**: {}\n", comm_str));
+                }
+                if !graph_summary.impacted_flows.is_empty() {
+                    out.push_str("- **Impacted Critical Flows**:\n");
+                    for flow in &graph_summary.impacted_flows {
+                        out.push_str(&format!("  - {}\n", flow));
+                    }
+                }
 
                 Ok(out)
             }
@@ -431,6 +529,191 @@ pub async fn dispatch(
 
             Ok(out)
         })()),
+        "graph_query" => Some((|| {
+            let action = param::require_str(args, "action", "graph_query")?
+                .trim()
+                .to_ascii_lowercase();
+            let graph = CodeGraph::get_or_build_cached(workspace_root)?;
+
+            match action.as_str() {
+                "communities" | "community" | "clusters" => {
+                    let limit = param::opt_limit(args, 15);
+                    let communities = GraphAnalytics::detect_communities(&graph, workspace_root);
+                    let condensation =
+                        GraphAnalytics::module_condensation_dag(&graph, workspace_root);
+                    Ok(GraphAnalytics::format_communities_markdown(
+                        &communities,
+                        &condensation,
+                        limit,
+                    ))
+                }
+                "flows" | "flow" | "execution_flows" => {
+                    let target =
+                        param::get_str_with_aliases(args, &["target", "entrypoint", "symbol"]);
+                    let limit = param::opt_limit(args, 8);
+                    let max_depth = param::opt_usize(args, "max_depth", 6);
+                    let flows = GraphAnalytics::trace_execution_flows(
+                        &graph,
+                        workspace_root,
+                        target,
+                        limit,
+                        max_depth,
+                    );
+                    Ok(GraphAnalytics::format_flows_markdown(&flows))
+                }
+                "path" | "paths" | "call_path" => {
+                    let from =
+                        param::require_str_with_aliases(args, &["from", "source"], "graph_query")?;
+                    let to = param::require_str_with_aliases(
+                        args,
+                        &["to", "target", "dest", "destination"],
+                        "graph_query",
+                    )?;
+                    let max_depth = param::opt_usize(args, "max_depth", 6);
+                    let limit = param::opt_limit(args, 5);
+                    let paths = GraphAnalytics::find_call_paths(
+                        &graph,
+                        workspace_root,
+                        from,
+                        to,
+                        max_depth,
+                        limit,
+                    );
+                    Ok(GraphAnalytics::format_paths_markdown(from, to, &paths))
+                }
+                "chokepoints" | "chokepoint" | "dominators" => {
+                    let entrypoint =
+                        param::get_str_with_aliases(args, &["target", "entrypoint", "symbol"]);
+                    let limit = param::opt_limit(args, 10);
+                    let chokepoints = GraphAnalytics::find_chokepoints(
+                        &graph,
+                        workspace_root,
+                        entrypoint,
+                        limit,
+                    );
+                    Ok(GraphAnalytics::format_chokepoints_markdown(&chokepoints))
+                }
+                "filter" | "query" | "symbols" => {
+                    let min_confidence = param::opt_str(args, "min_confidence").and_then(|s| {
+                        match s.trim().to_ascii_lowercase().as_str() {
+                            "same_file" => Some(EdgeConfidence::SameFile),
+                            "exact_import" | "exact" => Some(EdgeConfidence::ExactImport),
+                            "structural" => Some(EdgeConfidence::Structural),
+                            _ => None,
+                        }
+                    });
+                    let q = SymbolFilterQuery {
+                        kind: param::opt_str(args, "kind").map(str::to_string),
+                        path_contains: param::get_str_with_aliases(
+                            args,
+                            &["path_contains", "path", "file"],
+                        )
+                        .map(str::to_string),
+                        min_in_degree: param::opt_usize(args, "min_in_degree", 0),
+                        min_out_degree: param::opt_usize(args, "min_out_degree", 0),
+                        min_confidence,
+                        limit: param::opt_limit(args, 25),
+                    };
+                    let matches = GraphAnalytics::filter_symbols(&graph, workspace_root, &q);
+                    Ok(GraphAnalytics::format_filter_markdown(&matches))
+                }
+                "timeline" | "temporal" | "history" => {
+                    let target = param::get_str_with_aliases(
+                        args,
+                        &["target", "subject", "symbol", "file", "path"],
+                    );
+                    let as_of = param::opt_str(args, "as_of");
+                    let include_invalidated =
+                        param::opt_bool(args, "include_invalidated", target.is_some());
+                    let limit = param::opt_limit(args, 25);
+
+                    let mut store =
+                        crate::context::temporal_memory::TemporalMemoryStore::load_or_default(
+                            workspace_root,
+                        );
+                    if store.facts.is_empty() && graph.graph().node_count() > 0 {
+                        let stats = store.reconcile_ast_facts(&graph, workspace_root, None);
+                        if stats.added > 0 {
+                            let _ = store.save(workspace_root);
+                        }
+                    }
+
+                    if let Some(ts) = as_of {
+                        let mut hits = store.query_as_of(ts, target);
+                        hits.truncate(limit.clamp(1, 100));
+                        let subtitle = match target {
+                            Some(t) => format!("`{}` as of `{}`", t, ts),
+                            None => format!("as of `{}`", ts),
+                        };
+                        Ok(
+                            crate::context::temporal_memory::TemporalMemoryStore::format_timeline_markdown(
+                                &hits, &subtitle,
+                            ),
+                        )
+                    } else {
+                        let hits = store.query_matching(target, include_invalidated, limit);
+                        let subtitle = match target {
+                            Some(t) => format!("filter: `{}`", t),
+                            None => "active workspace invariants".to_string(),
+                        };
+                        Ok(
+                            crate::context::temporal_memory::TemporalMemoryStore::format_timeline_markdown(
+                                &hits, &subtitle,
+                            ),
+                        )
+                    }
+                }
+                "provenance" | "why" | "lineage" => {
+                    let target = param::get_str_with_aliases(
+                        args,
+                        &["target", "symbol", "subject", "file", "path", "from"],
+                    )
+                    .unwrap_or("");
+                    let limit = param::opt_limit(args, 10);
+                    Ok(GraphAnalytics::format_provenance_markdown(
+                        &graph,
+                        workspace_root,
+                        target,
+                        limit,
+                    ))
+                }
+                "routes" | "api_routes" | "endpoints" => {
+                    let target = param::get_str_with_aliases(
+                        args,
+                        &["target", "route", "path", "file", "symbol"],
+                    );
+                    let limit = param::opt_limit(args, 25);
+                    let report = GraphAnalytics::analyze_routes(&graph, workspace_root, target);
+                    Ok(GraphAnalytics::format_routes_markdown(&report, limit))
+                }
+                "export" | "visualize_html" | "diagram" => {
+                    let fmt = GraphExportFormat::parse(
+                        param::opt_str(args, "format").unwrap_or("html"),
+                    );
+                    let output_path = param::get_str_with_aliases(
+                        args,
+                        &["output_path", "output", "out", "path"],
+                    );
+                    let max_nodes = param::opt_limit(args, 120);
+                    let res = GraphExporter::export(
+                        &graph,
+                        workspace_root,
+                        fmt,
+                        output_path,
+                        max_nodes,
+                    )?;
+                    Ok(res.content)
+                }
+                other => Err(ToolError::InvalidArguments {
+                    name: "graph_query".to_string(),
+                    reason: format!(
+                        "Unknown action '{}'. Expected one of: communities, flows, path, chokepoints, filter, timeline, provenance, routes, export",
+                        other
+                    ),
+                }
+                .into()),
+            }
+        })()),
         _ => None,
     }
 }
@@ -443,13 +726,14 @@ mod tests {
     #[test]
     fn test_explore_tools_schemas_count() {
         let schemas = get_schemas();
-        assert_eq!(schemas.len(), 5);
+        assert_eq!(schemas.len(), 6);
         let names: Vec<_> = schemas.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"code_explore"));
         assert!(names.contains(&"diff_impact"));
         assert!(names.contains(&"code_explain"));
         assert!(names.contains(&"code_trace"));
         assert!(names.contains(&"code_impact"));
+        assert!(names.contains(&"graph_query"));
     }
 
     #[tokio::test]
@@ -494,6 +778,123 @@ pub fn checkout() {
         assert!(impact_res.is_some());
         let impact_out = impact_res.unwrap().unwrap();
         assert!(impact_out.contains("Architectural Impact"));
+
+        // 4. graph_query (communities, flows, path, chokepoints, filter)
+        let comm_out = dispatch(
+            "graph_query",
+            &json!({ "action": "communities" }),
+            &temp_dir,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(comm_out.contains("Architectural Communities"));
+
+        let flow_out = dispatch("graph_query", &json!({ "action": "flows" }), &temp_dir)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(flow_out.contains("checkout"));
+        assert!(flow_out.contains("calculate_total"));
+
+        let path_out = dispatch(
+            "graph_query",
+            &json!({ "action": "path", "from": "checkout", "to": "calculate_total" }),
+            &temp_dir,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(path_out.contains("1 hop(s)"));
+
+        let cp_out = dispatch(
+            "graph_query",
+            &json!({ "action": "chokepoints" }),
+            &temp_dir,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(cp_out.contains("checkout"));
+
+        let flt_out = dispatch(
+            "graph_query",
+            &json!({ "action": "filter", "kind": "function", "min_in_degree": 1 }),
+            &temp_dir,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(flt_out.contains("calculate_total"));
+
+        // 5. diff_impact with explicit files includes community/flow summary
+        let diff_out = dispatch(
+            "diff_impact",
+            &json!({ "files": ["service.rs"] }),
+            &temp_dir,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(diff_out.contains("Impacted Communities"));
+
+        // 6. record_decision -> graph_query(timeline + provenance) end-to-end lineage
+        let dec_res = crate::tools::registry::context_tools::memory::dispatch(
+            "record_decision",
+            &json!({
+                "id_or_title": "Checkout Tax Rate",
+                "decision": "Apply flat 10% tax inside calculate_total",
+                "rationale": "Keeps checkout deterministic during MVP",
+                "files_affected": ["service.rs"],
+                "alternatives_considered": ["External tax API"]
+            }),
+            &temp_dir,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(dec_res.contains("bi-temporal memory"));
+
+        let timeline_out = dispatch(
+            "graph_query",
+            &json!({ "action": "timeline", "target": "Checkout Tax Rate" }),
+            &temp_dir,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(timeline_out.contains("Checkout Tax Rate"));
+        assert!(timeline_out.contains("decision:"));
+
+        let prov_out = dispatch(
+            "graph_query",
+            &json!({ "action": "provenance", "target": "service.rs" }),
+            &temp_dir,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(prov_out.contains("Unified Knowledge Provenance"));
+        assert!(prov_out.contains("Checkout Tax Rate"));
+        assert!(prov_out.contains("External tax API"));
+
+        // 7. graph_query(routes + export)
+        let routes_out = dispatch("graph_query", &json!({ "action": "routes" }), &temp_dir)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(routes_out.contains("HTTP API Route Map"));
+
+        let export_out = dispatch(
+            "graph_query",
+            &json!({ "action": "export", "format": "html" }),
+            &temp_dir,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(export_out.contains(".minicode/exports/codegraph.html"));
+        assert!(temp_dir.join(".minicode/exports/codegraph.html").exists());
 
         std::fs::remove_dir_all(&temp_dir).ok();
     }

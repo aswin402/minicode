@@ -1,8 +1,8 @@
 use crate::agent::providers::{
     candidate_base_urls_for_provider, classify_reqwest_stream_error,
-    record_working_provider_base_url, send_request_with_ipv4_fallback, shared_llm_http_client_ipv4,
-    summarize_http_error_body, ChunkStream, CompletionOptions, Provider, SseLineDecoder,
-    StreamChunk, ToolSchema,
+    record_auth_rejected_provider_base_url, record_working_provider_base_url,
+    send_request_with_ipv4_fallback, shared_llm_http_client_ipv4, summarize_http_error_body,
+    ChunkStream, CompletionOptions, Provider, SseLineDecoder, StreamChunk, ToolSchema,
 };
 use crate::agent::types::{ImageAttachment, Message, Role, ToolCall};
 use crate::error::{ProviderError, Result};
@@ -1451,9 +1451,11 @@ impl Provider for OpenAiCompatibleProvider {
 
         let ipv4_client = shared_llm_http_client_ipv4();
         let candidates = candidate_base_urls_for_provider(&self.provider_name, &self.base_url);
-        let mut selected_response: Option<(String, reqwest::Response)> = None;
+        let mut selected_response: Option<(usize, String, reqwest::Response)> = None;
         let mut last_err: Option<crate::error::MinicodeError> = None;
         let mut first_retryable_err: Option<crate::error::MinicodeError> = None;
+        let mut primary_failed_auth = false;
+        let mut auth_rejected_urls: Vec<String> = Vec::new();
 
         for (cand_idx, base_url) in candidates.iter().enumerate() {
             let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
@@ -1485,7 +1487,7 @@ impl Provider for OpenAiCompatibleProvider {
             };
 
             if resp.status().is_success() {
-                selected_response = Some((base_url.clone(), resp));
+                selected_response = Some((cand_idx, base_url.clone(), resp));
                 break;
             }
 
@@ -1528,7 +1530,7 @@ impl Provider for OpenAiCompatibleProvider {
                         .await
                     {
                         if retry_resp.status().is_success() {
-                            selected_response = Some((base_url.clone(), retry_resp));
+                            selected_response = Some((cand_idx, base_url.clone(), retry_resp));
                             break;
                         }
                         let retry_status = retry_resp.status();
@@ -1541,6 +1543,14 @@ impl Provider for OpenAiCompatibleProvider {
                             }
                             .into(),
                         );
+                        if matches!(retry_status.as_u16(), 401 | 403) {
+                            if cand_idx == 0 {
+                                primary_failed_auth = true;
+                            }
+                            auth_rejected_urls.push(base_url.clone());
+                        } else if cand_idx == 0 && retry_status.as_u16() == 404 {
+                            primary_failed_auth = true;
+                        }
                         if cand_idx + 1 < candidates.len()
                             && matches!(retry_status.as_u16(), 401 | 403 | 404)
                         {
@@ -1568,6 +1578,15 @@ impl Provider for OpenAiCompatibleProvider {
             }
             last_err = Some(api_err);
 
+            if matches!(status_code, 401 | 403) {
+                if cand_idx == 0 {
+                    primary_failed_auth = true;
+                }
+                auth_rejected_urls.push(base_url.clone());
+            } else if cand_idx == 0 && status_code == 404 {
+                primary_failed_auth = true;
+            }
+
             // Regional failover for multi-region providers (e.g. api.z.ai vs open.bigmodel.cn,
             // api.minimax.io vs api.minimaxi.com, api.moonshot.ai vs api.moonshot.cn)
             let can_try_next_region = cand_idx + 1 < candidates.len()
@@ -1584,8 +1603,8 @@ impl Provider for OpenAiCompatibleProvider {
             break;
         }
 
-        let (working_base_url, resp) = match selected_response {
-            Some(pair) => pair,
+        let (selected_idx, working_base_url, resp) = match selected_response {
+            Some(triple) => triple,
             None => {
                 return Err(select_regional_failure_error(
                     first_retryable_err,
@@ -1596,7 +1615,14 @@ impl Provider for OpenAiCompatibleProvider {
         };
 
         if candidates.len() > 1 {
-            record_working_provider_base_url(&self.provider_name, &working_base_url);
+            // Only pin a fallback/legacy regional URL when the primary endpoint failed auth/404
+            // (wrong region for the API key), NOT when the primary hit a transient network/5xx blip.
+            if selected_idx == 0 || primary_failed_auth {
+                record_working_provider_base_url(&self.provider_name, &working_base_url);
+            }
+            for rejected_url in &auth_rejected_urls {
+                record_auth_rejected_provider_base_url(&self.provider_name, rejected_url);
+            }
         }
 
         let provider_name = self.provider_name.clone();

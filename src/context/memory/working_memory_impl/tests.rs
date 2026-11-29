@@ -4830,3 +4830,63 @@ fn test_minitest88_auto_promoted_milestone_blocks_immediate_active_double_advanc
 
     fs::remove_dir_all(temp_dir).ok();
 }
+
+#[test]
+fn test_minitest89_lockfiles_and_ignore_files_do_not_reopen_completed_plan_or_flip_subplan_count() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "minicode_minitest89_reopen_guard_{}",
+        uuid::Uuid::new_v4()
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let wm = WorkingMemory::new(&temp_dir);
+    let steps = vec![
+        "Scaffold shell".to_string(),
+        "Browser QA + verification".to_string(),
+    ];
+    let substeps = vec![
+        vec!["index.html".to_string()],
+        vec![
+            "browser_qa_audit".to_string(),
+            "Run final regression build, lint, and pre-completion verification".to_string(),
+        ],
+    ];
+    wm.init_two_tier_plan_with_substeps("minicode Landing Page", &steps, &substeps, None, None)
+        .unwrap();
+
+    // Mark all steps completed
+    let todo_path = wm.canonical_todo_path();
+    let completed_todo = fs::read_to_string(&todo_path)
+        .unwrap()
+        .replace("[>]", "[x]")
+        .replace("[ ]", "[x]");
+    fs::write(&todo_path, &completed_todo).unwrap();
+    let completed_plan = fs::read_to_string(wm.task_plan_path())
+        .unwrap()
+        .replace("[>]", "[x]")
+        .replace("[ ]", "[x]");
+    fs::write(wm.task_plan_path(), &completed_plan).unwrap();
+
+    // Lockfiles and VCS ignore dotfiles must NOT reopen a completed 100% plan
+    assert!(!wm.reopen_completed_plan_on_code_mutation(&[
+        "package-lock.json".to_string(),
+        ".gitignore".to_string(),
+        "pnpm-lock.yaml".to_string(),
+        ".dockerignore".to_string(),
+    ]));
+    assert!(wm.is_all_project_tasks_completed());
+
+    // Even if task_plan.md holds a stale `> Mode: subplan` while todo.md is 2/2 [x],
+    // `read_active_plan_summary` must stay anchored on the 2-task macro plan (not flip to substeps).
+    fs::write(
+        wm.task_plan_path(),
+        "# Task Plan: Browser QA + verification\n\n> Mode: subplan\n\n## Objectives & Steps:\n1. [x] a\n2. [x] b\n3. [>] c\n",
+    )
+    .unwrap();
+    let summary = wm.read_active_plan_summary().expect("plan summary");
+    assert_eq!(summary.total_tasks, 2);
+    assert_eq!(summary.completed_tasks, 2);
+
+    fs::remove_dir_all(temp_dir).ok();
+}

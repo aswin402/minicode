@@ -360,8 +360,9 @@ pub const VERIFICATION_DEBUG_PATTERNS: &[&str] =
     &["println!", "eprintln!", "console.log(", "debugger;"];
 /// Git merge conflict markers that trigger failure (Gate 3)
 pub const VERIFICATION_CONFLICT_MARKERS: &[&str] = &["<<<<<<<", "=======", ">>>>>>>"];
-/// Timeout in milliseconds for scoped reproducer test execution
-pub const VERIFICATION_TEST_TIMEOUT_MS: u64 = 5000;
+/// Timeout in milliseconds for scoped reproducer and workspace test execution (Gate 2).
+/// Can be overridden via `MINICODE_VERIFY_TIMEOUT_MS` (clamped to 1_000..=300_000 ms).
+pub const VERIFICATION_TEST_TIMEOUT_MS: u64 = 45_000;
 
 // === Context / Compressor ===
 /// Context window safety headroom margin below provider hard limit
@@ -1128,7 +1129,7 @@ pub const MAX_CALLERS: usize = 8;
 pub const MAX_CALLEES: usize = 8;
 
 /// Total number of built-in and extended tool schemas in registry
-pub const TOTAL_TOOL_COUNT: usize = 208;
+pub const TOTAL_TOOL_COUNT: usize = 209;
 
 // === Hierarchical Fault Localization (Phase 92) ===
 /// Default candidate files to evaluate in hierarchical fault localization

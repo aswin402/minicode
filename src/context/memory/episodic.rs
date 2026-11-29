@@ -17,6 +17,12 @@ pub struct EpisodicItem {
     pub tags: Vec<String>,
     pub code_references: Vec<String>,
     pub vector: Vec<f32>,
+    /// Event-time start when this episodic learning became valid
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_at: Option<String>,
+    /// Optional event-time end if this learning was later invalidated/superseded
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalid_at: Option<String>,
 }
 
 /// A scored search result from episodic memory recall.
@@ -52,19 +58,48 @@ impl EpisodicMemory {
         let full_text = format!("{} {} {}", title, summary, tags.join(" "));
         let vector = SemanticIndex::embed(&full_text);
 
+        let now = Utc::now().to_rfc3339();
         let item = EpisodicItem {
             id: id.clone(),
             session_id: session_id.to_string(),
-            timestamp: Utc::now().to_rfc3339(),
+            timestamp: now.clone(),
             title: title.to_string(),
             summary: summary.to_string(),
             tags,
             code_references,
             vector,
+            valid_at: Some(now),
+            invalid_at: None,
         };
 
         self.episodes.push(item);
         id
+    }
+
+    /// Finds historical episodes linked to a file path, symbol, tag, or topic (newest first).
+    #[must_use]
+    pub fn find_by_reference(&self, target: &str, limit: usize) -> Vec<&EpisodicItem> {
+        let target_lower = target.trim().to_ascii_lowercase();
+        let cap = limit.clamp(1, 20);
+        self.episodes
+            .iter()
+            .rev()
+            .filter(|ep| {
+                if target_lower.is_empty() {
+                    return true;
+                }
+                ep.code_references
+                    .iter()
+                    .any(|r| r.to_ascii_lowercase().contains(&target_lower))
+                    || ep
+                        .tags
+                        .iter()
+                        .any(|t| t.to_ascii_lowercase().contains(&target_lower))
+                    || ep.title.to_ascii_lowercase().contains(&target_lower)
+                    || ep.summary.to_ascii_lowercase().contains(&target_lower)
+            })
+            .take(cap)
+            .collect()
     }
 
     /// Performs hybrid search (dense semantic similarity + keyword overlap).

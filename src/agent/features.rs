@@ -127,6 +127,7 @@ impl AgentFeature {
                 "code_explore",
                 "code_impact",
                 "diff_impact",
+                "graph_query",
                 "code_smells",
             ],
         }

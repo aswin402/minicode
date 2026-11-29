@@ -406,7 +406,9 @@ impl TransactionManager {
 
         if full_file.exists() && full_file.is_file() {
             let before_hash = Self::compute_file_hash(&full_file);
-            let backup_dest = backup_base.join(&rel_str);
+            // Append `.minicode_bak` so workspace scanners (`vitest`, `jest`, `pytest`, `node --test`,
+            // `tsc`, `eslint`) never discover stale transaction snapshots as live source/test files.
+            let backup_dest = backup_base.join(format!("{}.minicode_bak", rel_str));
             if let Some(parent) = backup_dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -804,6 +806,22 @@ mod tests {
 
         // Hook pre-mutation on file_a
         TransactionManager::record_mutation_pre(ws, &file_a).unwrap();
+        // minitest89 regression: backup snapshot must carry `.minicode_bak` suffix so workspace test
+        // runners (`vitest`, `jest`, `pytest`, `node --test`) never discover transaction backups!
+        let active_tx = TransactionManager::get_active(ws).unwrap().unwrap();
+        let rec_a = active_tx
+            .files
+            .iter()
+            .find(|f| f.relative_path.ends_with("mod_a.rs"))
+            .unwrap();
+        assert!(
+            rec_a
+                .backup_path
+                .as_deref()
+                .is_some_and(|p| p.ends_with(".minicode_bak")),
+            "backup path must end with .minicode_bak, got {:?}",
+            rec_a.backup_path
+        );
         std::fs::write(&file_a, "fn broken_code() {}").unwrap();
         TransactionManager::record_mutation_post(ws, &file_a).unwrap();
 

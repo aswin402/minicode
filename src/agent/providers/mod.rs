@@ -777,9 +777,17 @@ pub fn canonical_provider_key(provider: &str) -> String {
 
 static RESOLVED_PROVIDER_BASE_URLS: OnceLock<RwLock<std::collections::HashMap<String, String>>> =
     OnceLock::new();
+static AUTH_REJECTED_REGIONAL_URLS: OnceLock<
+    RwLock<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+> = OnceLock::new();
 
 fn resolved_base_url_map() -> &'static RwLock<std::collections::HashMap<String, String>> {
     RESOLVED_PROVIDER_BASE_URLS.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
+}
+
+fn auth_rejected_regional_url_map(
+) -> &'static RwLock<std::collections::HashMap<String, std::collections::HashSet<String>>> {
+    AUTH_REJECTED_REGIONAL_URLS.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
 }
 
 /// Remembers a verified working regional base URL for `provider` so subsequent `/models`
@@ -791,7 +799,38 @@ pub fn record_working_provider_base_url(provider: &str, base_url: &str) {
     }
     let key = canonical_provider_key(provider);
     if let Ok(mut guard) = resolved_base_url_map().write() {
-        guard.insert(key, trimmed.to_string());
+        guard.insert(key.clone(), trimmed.to_string());
+    }
+    if let Ok(mut rejected) = auth_rejected_regional_url_map().write() {
+        if let Some(set) = rejected.get_mut(&key) {
+            set.remove(&trimmed.to_ascii_lowercase());
+        }
+    }
+}
+
+/// Records that `base_url` rejected credentials (`401`/`403`) for `provider` while another
+/// regional endpoint succeeded, so future transient blips skip wrong-region auth failures.
+pub fn record_auth_rejected_provider_base_url(provider: &str, base_url: &str) {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = canonical_provider_key(provider);
+    if let Ok(mut guard) = auth_rejected_regional_url_map().write() {
+        guard
+            .entry(key)
+            .or_default()
+            .insert(trimmed.to_ascii_lowercase());
+    }
+}
+
+/// Clears cached working and auth-rejected regional base URLs (e.g. after runtime config/key updates).
+pub fn clear_provider_regional_cache() {
+    if let Ok(mut guard) = resolved_base_url_map().write() {
+        guard.clear();
+    }
+    if let Ok(mut guard) = auth_rejected_regional_url_map().write() {
+        guard.clear();
     }
 }
 
@@ -864,6 +903,20 @@ pub(crate) fn candidate_base_urls_for_provider(
         let alt_clean = alt.trim_end_matches('/');
         if !out.iter().any(|u| u.eq_ignore_ascii_case(alt_clean)) {
             out.push(alt_clean.to_string());
+        }
+    }
+    if let Ok(rejected_guard) = auth_rejected_regional_url_map().read() {
+        if let Some(rejected_set) = rejected_guard.get(&key) {
+            if !rejected_set.is_empty() {
+                let filtered: Vec<String> = out
+                    .iter()
+                    .filter(|u| !rejected_set.contains(&u.to_ascii_lowercase()))
+                    .cloned()
+                    .collect();
+                if !filtered.is_empty() {
+                    return filtered;
+                }
+            }
         }
     }
     out
@@ -1345,6 +1398,21 @@ mod tests {
             custom,
             vec!["https://my-corp-proxy.internal/v1".to_string()]
         );
+
+        // minitest89 regression: auth-rejected regional endpoints (e.g. 401 on CN endpoint) are skipped
+        // on subsequent calls until cleared by a runtime config update.
+        clear_provider_regional_cache();
+        record_auth_rejected_provider_base_url("minimax", crate::constants::MINIMAX_CN_BASE_URL);
+        let after_401 =
+            candidate_base_urls_for_provider("minimax", crate::constants::MINIMAX_BASE_URL);
+        assert_eq!(after_401[0], crate::constants::MINIMAX_BASE_URL);
+        assert!(
+            !after_401
+                .iter()
+                .any(|u| u == crate::constants::MINIMAX_CN_BASE_URL),
+            "auth-rejected regional URL should be skipped: {after_401:?}"
+        );
+        clear_provider_regional_cache();
     }
 
     #[test]

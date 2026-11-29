@@ -1,4 +1,4 @@
-use crate::context::graph::{CodeGraph, EdgeKind, FileAstShard, SymbolNode};
+use crate::context::graph::{CodeGraph, EdgeConfidence, EdgeKind, FileAstShard, SymbolNode};
 use crate::error::{ContextError, Result};
 use petgraph::graph::NodeIndex;
 use petgraph::visit::EdgeRef;
@@ -16,6 +16,9 @@ pub struct GraphSnapshot {
     pub nodes: Vec<SymbolNode>,
     /// Serialized edges: (source_index, target_index, EdgeKind)
     pub edges: Vec<(usize, usize, EdgeKind)>,
+    /// Optional 1:1 edge confidence tiers aligned with `edges` (backward-compatible default).
+    #[serde(default)]
+    pub edge_confidences: Vec<EdgeConfidence>,
 }
 
 pub struct GraphStore;
@@ -36,7 +39,7 @@ fn shard_memory_cache() -> &'static std::sync::Mutex<ShardCacheMap> {
 
 impl GraphStore {
     pub const SCHEMA_VERSION: u32 = 1;
-    pub const SHARDS_MAGIC: [u8; 8] = *b"MCGSHRD1";
+    pub const SHARDS_MAGIC: [u8; 8] = *b"MCGSHRD3";
     pub const GRAPH_FILE_NAME: &'static str = "graph.json";
     pub const SHARDS_FILE_NAME: &'static str = "graph_shards.bin";
     pub const GRAPH_DIR_NAME: &'static str = ".minicode";
@@ -70,12 +73,14 @@ impl GraphStore {
         }
 
         let mut edges = Vec::new();
+        let mut edge_confidences = Vec::new();
         for edge in graph.graph().edge_references() {
             if let (Some(&source), Some(&target)) = (
                 node_to_idx.get(&edge.source()),
                 node_to_idx.get(&edge.target()),
             ) {
                 edges.push((source, target, *edge.weight()));
+                edge_confidences.push(graph.edge_confidence(edge.source(), edge.target()));
             }
         }
 
@@ -86,6 +91,7 @@ impl GraphStore {
             file_hashes: graph.file_tracker().hashes.clone(),
             nodes,
             edges,
+            edge_confidences,
         }
     }
 

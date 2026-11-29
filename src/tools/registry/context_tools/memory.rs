@@ -184,6 +184,16 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     "rationale": {
                         "type": "string",
                         "description": "Optional cost-model or engineering rationale for why this trade-off was chosen"
+                    },
+                    "files_affected": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional relative file paths anchored to this decision for provenance queries"
+                    },
+                    "alternatives_considered": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional rejected alternative designs recorded in `.minicode/decisions.jsonl`"
                     }
                 },
                 "required": ["id_or_title", "decision"]
@@ -1208,14 +1218,62 @@ pub async fn dispatch(
                 "record_decision",
             )?;
             let rationale = param::opt_str(args, "rationale");
+            let files_affected = param::opt_string_array(args, "files_affected")
+                .or_else(|| param::opt_string_array(args, "files"))
+                .unwrap_or_default();
+            let alternatives_considered =
+                param::opt_string_array(args, "alternatives_considered").unwrap_or_default();
+
             let assigned_id = crate::agent::decisions::upsert_decision(
                 workspace_root,
                 id_or_title,
                 decision,
                 rationale,
             )?;
+
+            // Mirror structured provenance into `.minicode/decisions.jsonl` and bi-temporal `.minicode/temporal_memory.json`
+            let decision_rec = crate::context::decision_record::DecisionRecord {
+                id: assigned_id.clone(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                turn_id: 0,
+                intent: id_or_title.trim().to_string(),
+                decision: decision.trim().to_string(),
+                rationale: rationale
+                    .map(|r| r.trim().to_string())
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or_else(|| "Recorded via Living Decision Ledger".to_string()),
+                alternatives_considered,
+                files_affected: files_affected.clone(),
+                verified: true,
+            };
+            if let Err(e) =
+                crate::context::decision_record::DecisionLogger::append(workspace_root, &decision_rec)
+            {
+                tracing::warn!(error = %e, "Failed to append structured decision provenance record");
+            }
+
+            let source_anchor = files_affected
+                .first()
+                .cloned()
+                .unwrap_or_else(|| ".minicode/decisions.md".to_string());
+            let mut temp_store =
+                crate::context::temporal_memory::TemporalMemoryStore::load_or_default(
+                    workspace_root,
+                );
+            temp_store.record_fact_with_provenance(
+                id_or_title.trim(),
+                "decided",
+                decision.trim(),
+                &source_anchor,
+                crate::context::temporal_memory::FactProvenance::Decision,
+                Some(assigned_id.clone()),
+                1.0,
+                crate::context::temporal_memory::FactCardinality::SingleValued,
+            );
+            let _ = temp_store.save(workspace_root);
+
             Ok(format!(
-                "✔ Recorded decision [{}] in .minicode/decisions.md (in-place Living Decision Ledger)",
+                "✔ Recorded decision [{}] in .minicode/decisions.md + provenance & bi-temporal memory",
                 assigned_id
             ))
         })()),

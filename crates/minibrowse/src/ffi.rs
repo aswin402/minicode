@@ -113,6 +113,14 @@ pub fn tune_allocator_env_with_webgl(headless: bool, webgl: bool) {
         std::env::set_var("GDK_DPI_SCALE", "1");
     }
 
+    if headless || std::env::var_os("MINICODE_SANDBOX").is_some() {
+        // Avoid GLib/dconf attempting to create `/run/user/<uid>/dconf/user` inside Landlock sandboxes
+        // or headless automation, which otherwise spams hundreds of `dconf-CRITICAL` lines to stderr.
+        if std::env::var_os("GSETTINGS_BACKEND").is_none() {
+            std::env::set_var("GSETTINGS_BACKEND", "memory");
+        }
+    }
+
     if headless {
         for &(key, val) in &[
             ("JSC_forceRAMSize", "100663296"),

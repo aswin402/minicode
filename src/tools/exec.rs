@@ -193,6 +193,7 @@ impl CommandProfile {
         "netstat",
         "fuser",
         "mkdir",
+        "rmdir",
         "rm",
         "cp",
         "mv",
@@ -204,6 +205,7 @@ impl CommandProfile {
         "false",
         "test",
         "sleep",
+        "wait",
         "curl",
         "wget",
         "git",
@@ -612,6 +614,43 @@ impl CommandProfile {
         words
     }
 
+    /// Returns true if `flag` for execution wrapper `wrapper` consumes the following shell word as
+    /// its value (e.g. `time -f "%e s"`, `timeout -s TERM`, `nice -n 19`, `sudo -u root`).
+    fn wrapper_flag_takes_value(wrapper: &str, flag: &str) -> bool {
+        matches!(
+            (wrapper, flag),
+            ("time", "-f" | "--format" | "-o" | "--output")
+                | ("nice", "-n" | "--adjustment")
+                | ("timeout", "-k" | "--kill-after" | "-s" | "--signal")
+                | (
+                    "stdbuf",
+                    "-i" | "--input" | "-o" | "--output" | "-e" | "--error"
+                )
+                | (
+                    "env",
+                    "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
+                )
+                | (
+                    "sudo",
+                    "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-U"
+                )
+                | (
+                    "ionice",
+                    "-c" | "--class" | "-n" | "--classdata" | "-p" | "-P" | "-u"
+                )
+                | ("taskset", "-c" | "--cpu-list" | "-p" | "--pid")
+                | ("chrt", "-p" | "--pid")
+        )
+    }
+
+    /// Returns true if `tok` is a numeric scalar or GNU `timeout` duration (`180`, `30s`, `2m`, `1.5h`).
+    fn is_duration_or_numeric_token(tok: &str) -> bool {
+        let stripped = tok.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(tok);
+        !stripped.is_empty()
+            && stripped.chars().any(|c| c.is_ascii_digit())
+            && stripped.chars().all(|c| c.is_ascii_digit() || c == '.')
+    }
+
     /// Returns true if `seg` is a self-detaching subshell `( ... & )` that returns immediately to the parent shell.
     fn is_detached_subshell(seg: &str) -> bool {
         let t = seg.trim();
@@ -725,19 +764,24 @@ impl CommandProfile {
                     idx += 1;
                     while idx < tokens.len() {
                         let next_tok = tokens[idx];
+                        if next_tok == "--" {
+                            idx += 1;
+                            break;
+                        }
+                        if slug == "env" && next_tok.contains('=') && !next_tok.starts_with('-') {
+                            idx += 1;
+                            continue;
+                        }
                         if next_tok.starts_with('-') {
                             idx += 1;
-                            if idx < tokens.len()
-                                && tokens[idx]
-                                    .chars()
-                                    .all(|c| c.is_ascii_digit() || c == '.' || c == 's')
+                            if !next_tok.contains('=')
+                                && idx < tokens.len()
+                                && (Self::wrapper_flag_takes_value(&slug, next_tok)
+                                    || Self::is_duration_or_numeric_token(tokens[idx]))
                             {
                                 idx += 1;
                             }
-                        } else if next_tok
-                            .chars()
-                            .all(|c| c.is_ascii_digit() || c == '.' || c == 's')
-                        {
+                        } else if Self::is_duration_or_numeric_token(next_tok) {
                             idx += 1;
                         } else {
                             break;
@@ -1290,6 +1334,7 @@ async fn exec_managed_background_task_inner(
             combined,
             &stderr_only,
             exit_code,
+            None,
             explicit_context,
         );
     }
@@ -1635,14 +1680,33 @@ pub async fn exec_cmd_full(
     }
 
     let exit_code = status.code();
+    #[cfg(unix)]
+    let term_signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let term_signal: Option<i32> = None;
     finalize_command_output(
         workspace_root,
         command_str,
         combined,
         &stderr_str,
         exit_code,
+        term_signal,
         explicit_context,
     )
+}
+
+fn format_signal_name(sig: i32) -> &'static str {
+    match sig {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        6 => "SIGABRT",
+        9 => "SIGKILL",
+        11 => "SIGSEGV",
+        13 => "SIGPIPE",
+        15 => "SIGTERM",
+        _ => "SIGNAL",
+    }
 }
 
 fn finalize_command_output(
@@ -1651,6 +1715,7 @@ fn finalize_command_output(
     mut combined: String,
     stderr_str: &str,
     exit_code: Option<i32>,
+    term_signal: Option<i32>,
     explicit_context: Option<usize>,
 ) -> Result<String> {
     if combined.len() > crate::constants::EXEC_MAX_OUTPUT_BYTES {
@@ -1803,8 +1868,28 @@ fn finalize_command_output(
             compacted
         };
 
+        let status_header = if exit_code.is_none() {
+            let mut hdr = if let Some(sig) = term_signal {
+                format!(
+                    "Command terminated by signal {} ({sig})",
+                    format_signal_name(sig)
+                )
+            } else {
+                format!("Command terminated by signal (status {status_code})")
+            };
+            if term_signal.is_none_or(|s| s == 15)
+                && command_str.contains("pkill")
+                && command_str.contains("-f")
+            {
+                hdr.push_str(" — `pkill -f` matched its own `bash -c` command line (use a bracket trick like `pkill -f \"[p]attern\"` or stop managed daemons via `minitask(action=\"kill\", id=...)`)");
+            }
+            hdr
+        } else {
+            format!("Command exited with non-zero status ({status_code})")
+        };
+
         return Err(ToolError::CommandExec(format!(
-            "Command exited with non-zero status ({status_code}):\n{}{}",
+            "{status_header}:\n{}{}",
             out_body, fault_hint
         ))
         .into());
@@ -2197,6 +2282,26 @@ grep -c "FeatureTabs" FeatureTabs.tsx"#;
         assert_eq!(ua_prof.workload, CommandWorkload::InstantProbe);
         assert_eq!(classify_background_task_name(quoted_ua_curl), None);
         assert_ne!(ua_prof.task_slug, "x11-linux");
+        // minitest89 regression: `/usr/bin/time -f "%e s" node ...` wrapper format flags must not
+        // corrupt the program slug into `e-s-node`, and `rmdir` must classify as InstantProbe.
+        let timed_node = r#"cd /tmp && /usr/bin/time -f "%e s" node tests/landing.test.js"#;
+        let timed_prof = CommandProfile::analyze(timed_node);
+        assert_eq!(timed_prof.program, "node");
+        assert_ne!(timed_prof.task_slug, "e-s-node");
+
+        let rmdir_cmd = "cd /tmp && cat package.json && rm -f package-lock.json && rmdir node_modules 2>/dev/null; ls -a";
+        assert_eq!(
+            CommandProfile::analyze(rmdir_cmd).workload,
+            CommandWorkload::InstantProbe
+        );
+        assert_eq!(classify_background_task_name(rmdir_cmd), None);
+        assert_eq!(
+            crate::dev::models::DevProcessType::from_str_loose(
+                "minibrowse serve --port 9444 --headless"
+            )
+            .to_string(),
+            "Browser"
+        );
     }
 
     #[test]
@@ -2221,11 +2326,34 @@ keep_lines_matching = ["^CUSTOM_KEEP:"]
         }
         raw.push_str("CUSTOM_KEEP: sentinel-survived-single-pass\n");
 
-        let out = finalize_command_output(tmp.path(), "cargo test", raw, "", Some(0), Some(64_000))
-            .expect("finalize succeeds");
+        let out = finalize_command_output(
+            tmp.path(),
+            "cargo test",
+            raw,
+            "",
+            Some(0),
+            None,
+            Some(64_000),
+        )
+        .expect("finalize succeeds");
         assert!(
             out.contains("CUSTOM_KEEP: sentinel-survived-single-pass"),
             "specialized RTK filter output must not be overwritten or double-filtered by compactor; got: {out}"
         );
+
+        // minitest89 regression: signal termination (`pkill -f` self-match) reports SIGTERM clearly
+        let sig_err = finalize_command_output(
+            tmp.path(),
+            r#"pkill -f "http.server 4180" ; sleep 1"#,
+            String::new(),
+            "",
+            None,
+            Some(15),
+            Some(64_000),
+        )
+        .expect_err("signal kill must return Err")
+        .to_string();
+        assert!(sig_err.contains("SIGTERM (15)"), "got: {sig_err}");
+        assert!(sig_err.contains("pkill -f"), "got: {sig_err}");
     }
 }

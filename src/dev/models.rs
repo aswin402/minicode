@@ -127,7 +127,9 @@ impl DevProcessType {
                 "timer" | "timeout" | "countdown" => return Self::Timer,
                 "worker" | "subagent" | "minipub" | "task" if !is_dev_id => return Self::Worker,
                 "docker" | "container" | "compose" => return Self::Docker,
-                "chrome" | "browser" | "headless" | "headful" => return Self::Chrome,
+                "chrome" | "browser" | "minibrowse" | "headless" | "headful" => {
+                    return Self::Chrome
+                }
                 "frontend" | "web" | "ui" | "client" | "vite" | "next" | "astro" | "remix" => {
                     return Self::Frontend
                 }
@@ -155,7 +157,7 @@ impl fmt::Display for DevProcessType {
             Self::Backend => write!(f, "Backend"),
             Self::Script => write!(f, "Script"),
             Self::Docker => write!(f, "Docker"),
-            Self::Chrome => write!(f, "Chrome"),
+            Self::Chrome => write!(f, "Browser"),
             Self::Worker => write!(f, "Worker"),
             Self::Cron => write!(f, "Cron"),
             Self::Timer => write!(f, "Timer"),

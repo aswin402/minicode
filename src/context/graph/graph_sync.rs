@@ -15,6 +15,12 @@ pub struct GraphSyncStats {
     pub total_edges: usize,
     pub sync_latency_ms: u128,
     pub was_full_rebuild: bool,
+    #[serde(default)]
+    pub temporal_facts_added: usize,
+    #[serde(default)]
+    pub temporal_facts_invalidated: usize,
+    #[serde(default)]
+    pub temporal_facts_active: usize,
 }
 
 impl GraphSyncStats {
@@ -35,7 +41,8 @@ impl GraphSyncStats {
             - **Files Scanned:** {}\n\
             - **Modified / Dirty Files Synced:** {}\n\
             - **New Files Added:** {}\n\
-            - **Deleted Files Pruned:** {}\n",
+            - **Deleted Files Pruned:** {}\n\
+            - **Bi-Temporal Architectural Facts:** {} active (+{} added, {} invalidated)\n",
             self.sync_latency_ms,
             mode_badge,
             self.total_nodes,
@@ -43,7 +50,10 @@ impl GraphSyncStats {
             self.files_scanned,
             self.files_modified,
             self.files_added,
-            self.files_deleted
+            self.files_deleted,
+            self.temporal_facts_active,
+            self.temporal_facts_added,
+            self.temporal_facts_invalidated
         )
     }
 }
@@ -95,6 +105,13 @@ impl GraphSynchronizer {
             }
         }
 
+        let mut temp_store =
+            crate::context::temporal_memory::TemporalMemoryStore::load_or_default(workspace_root);
+        let temp_stats = temp_store.reconcile_ast_facts(&graph, workspace_root, None);
+        if temp_stats.added > 0 || temp_stats.invalidated > 0 {
+            let _ = temp_store.save(workspace_root);
+        }
+
         let latency = start.elapsed().as_millis();
         let total_nodes = graph.graph().node_count();
         let total_edges = graph.graph().edge_count();
@@ -109,6 +126,9 @@ impl GraphSynchronizer {
             total_edges,
             sync_latency_ms: latency,
             was_full_rebuild,
+            temporal_facts_added: temp_stats.added,
+            temporal_facts_invalidated: temp_stats.invalidated,
+            temporal_facts_active: temp_stats.active_total,
         })
     }
 }

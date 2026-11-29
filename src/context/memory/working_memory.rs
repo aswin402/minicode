@@ -1244,10 +1244,17 @@ impl WorkingMemory {
 
         let milestones = self.read_roadmap_milestones();
         let active_milestone = milestones.iter().find(|m| m.is_active);
+        let fallback_milestone = active_milestone.or_else(|| {
+            if self.is_tactical_subplan() {
+                milestones.last()
+            } else {
+                None
+            }
+        });
 
         // 1. If task_plan has active or pending tactical tasks, display the tactical plan!
         if !task_plan_tasks.is_empty() && has_active_or_pending {
-            let label = if let Some(m) = active_milestone {
+            let label = if let Some(m) = fallback_milestone {
                 if m.id == m.title {
                     m.id.clone()
                 } else {
@@ -1261,7 +1268,7 @@ impl WorkingMemory {
             // Check if task_plan.md is a `SubPlan` (`power_plan`) or a `Direct` 1-to-1 plan (`create_plan`)
             let is_same_task_set = if !self.is_tactical_subplan() {
                 true
-            } else if let Some(m) = active_milestone {
+            } else if let Some(m) = fallback_milestone {
                 if m.tasks.len() == task_plan_tasks.len() {
                     m.tasks
                         .iter()
@@ -1276,7 +1283,7 @@ impl WorkingMemory {
 
             if is_same_task_set {
                 let mut merged_tasks = task_plan_tasks.clone();
-                if let Some(m) = active_milestone {
+                if let Some(m) = fallback_milestone {
                     for (i, t) in merged_tasks.iter_mut().enumerate() {
                         if t.sub_tasks.is_empty() {
                             if let Some(mt) = m
@@ -1298,7 +1305,7 @@ impl WorkingMemory {
             }
 
             // Otherwise, task_plan_tasks are distinct tactical sub-steps for the active in-progress task.
-            if let Some(m) = active_milestone {
+            if let Some(m) = fallback_milestone {
                 if !m.tasks.is_empty() {
                     let mut milestone_tasks = m.tasks.clone();
                     let active_idx = milestone_tasks

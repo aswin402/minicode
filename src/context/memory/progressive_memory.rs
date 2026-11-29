@@ -66,6 +66,15 @@ pub struct ProgressiveMemoryEntry {
     pub last_accessed: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<MemoryScope>,
+    /// Event-time start when this memory fact became valid (bi-temporal tracking)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_at: Option<String>,
+    /// Event-time end when this memory fact was superseded (`None` if currently active)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalid_at: Option<String>,
+    /// ID of the newer memory entry that superseded this entry
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
 }
 
 impl ProgressiveMemoryEntry {
@@ -87,8 +96,11 @@ impl ProgressiveMemoryEntry {
             created_at: now.clone(),
             updated_at: now.clone(),
             access_count: 1,
-            last_accessed: now,
+            last_accessed: now.clone(),
             scope: Some(tier.default_scope()),
+            valid_at: Some(now),
+            invalid_at: None,
+            superseded_by: None,
         }
     }
 
@@ -134,6 +146,9 @@ pub struct ProgressiveMemory {
     pub l2_project_facts: Vec<ProgressiveMemoryEntry>,
     #[serde(default)]
     pub l3_global_preferences: Vec<ProgressiveMemoryEntry>,
+    /// Non-destructive bi-temporal archive of superseded facts (never injected into system prompts)
+    #[serde(default)]
+    pub superseded_history: Vec<ProgressiveMemoryEntry>,
 }
 
 impl ProgressiveMemory {
@@ -179,6 +194,7 @@ impl ProgressiveMemory {
             if let Ok(loaded) = serde_json::from_str::<ProgressiveMemory>(&content) {
                 memory.l1_session_anchors = loaded.l1_session_anchors;
                 memory.l2_project_facts = loaded.l2_project_facts;
+                memory.superseded_history = loaded.superseded_history;
             }
         }
 
@@ -229,6 +245,7 @@ impl ProgressiveMemory {
             l1_session_anchors: self.l1_session_anchors.clone(),
             l2_project_facts: self.l2_project_facts.clone(),
             l3_global_preferences: Vec::new(),
+            superseded_history: self.superseded_history.clone(),
         };
 
         let json = serde_json::to_string_pretty(&local_data)
@@ -330,6 +347,24 @@ impl ProgressiveMemory {
         }
     }
 
+    fn archive_superseded(
+        history: &mut Vec<ProgressiveMemoryEntry>,
+        mut prior: ProgressiveMemoryEntry,
+        invalidated_at: &str,
+        replacement_id: &str,
+    ) {
+        if prior.valid_at.is_none() {
+            prior.valid_at = Some(prior.created_at.clone());
+        }
+        prior.invalid_at = Some(invalidated_at.to_string());
+        prior.superseded_by = Some(replacement_id.to_string());
+        history.push(prior);
+        if history.len() > MAX_PROGRESSIVE_TIER_ENTRIES {
+            let drain_n = history.len() - MAX_PROGRESSIVE_TIER_ENTRIES;
+            history.drain(0..drain_n);
+        }
+    }
+
     // === L2: Project Facts ===
 
     pub fn add_l2_fact(
@@ -351,6 +386,15 @@ impl ProgressiveMemory {
                 ) <= 6
         }) {
             let now = Utc::now().to_rfc3339();
+            if existing.value != v {
+                let prior = existing.clone();
+                let next_id = format!("mem-{}", uuid::Uuid::new_v4().simple());
+                Self::archive_superseded(&mut self.superseded_history, prior, &now, &next_id);
+                existing.id = next_id;
+                existing.valid_at = Some(now.clone());
+                existing.invalid_at = None;
+                existing.superseded_by = None;
+            }
             existing.value = v;
             existing.updated_at = now.clone();
             existing.last_accessed = now;
@@ -388,6 +432,15 @@ impl ProgressiveMemory {
                 ) <= 6
         }) {
             let now = Utc::now().to_rfc3339();
+            if existing.value != v {
+                let prior = existing.clone();
+                let next_id = format!("mem-{}", uuid::Uuid::new_v4().simple());
+                Self::archive_superseded(&mut self.superseded_history, prior, &now, &next_id);
+                existing.id = next_id;
+                existing.valid_at = Some(now.clone());
+                existing.invalid_at = None;
+                existing.superseded_by = None;
+            }
             existing.value = v;
             existing.updated_at = now.clone();
             existing.last_accessed = now;
@@ -424,12 +477,22 @@ impl ProgressiveMemory {
         removed_l2 || removed_l3
     }
 
-    /// Updates an existing fact's value across project facts and global preferences.
+    /// Updates an existing fact's value across project facts and global preferences,
+    /// preserving the superseded version in `superseded_history`.
     pub fn update_fact(&mut self, key: &str, new_value: &str) -> bool {
         let now = chrono::Utc::now().to_rfc3339();
         let mut updated = false;
         for f in &mut self.l2_project_facts {
             if f.key == key {
+                if f.value != new_value {
+                    let prior = f.clone();
+                    let next_id = format!("mem-{}", uuid::Uuid::new_v4().simple());
+                    Self::archive_superseded(&mut self.superseded_history, prior, &now, &next_id);
+                    f.id = next_id;
+                    f.valid_at = Some(now.clone());
+                    f.invalid_at = None;
+                    f.superseded_by = None;
+                }
                 f.value = new_value.to_string();
                 f.updated_at = now.clone();
                 f.last_accessed = now.clone();
@@ -439,6 +502,15 @@ impl ProgressiveMemory {
         }
         for p in &mut self.l3_global_preferences {
             if p.key == key {
+                if p.value != new_value {
+                    let prior = p.clone();
+                    let next_id = format!("mem-{}", uuid::Uuid::new_v4().simple());
+                    Self::archive_superseded(&mut self.superseded_history, prior, &now, &next_id);
+                    p.id = next_id;
+                    p.valid_at = Some(now.clone());
+                    p.invalid_at = None;
+                    p.superseded_by = None;
+                }
                 p.value = new_value.to_string();
                 p.updated_at = now.clone();
                 p.last_accessed = now.clone();
@@ -809,6 +881,29 @@ impl ProgressiveMemory {
 
         results
     }
+
+    /// Queries both active progressive memory facts and non-destructive `superseded_history`.
+    #[must_use]
+    pub fn query_with_history(
+        &self,
+        term: &str,
+        max_results: usize,
+    ) -> (Vec<&ProgressiveMemoryEntry>, Vec<&ProgressiveMemoryEntry>) {
+        let active = self.query(term, max_results);
+        let term_lower = term.to_ascii_lowercase();
+        let superseded = self
+            .superseded_history
+            .iter()
+            .rev()
+            .filter(|e| {
+                term_lower.is_empty()
+                    || e.key.to_ascii_lowercase().contains(&term_lower)
+                    || e.value.to_ascii_lowercase().contains(&term_lower)
+            })
+            .take(max_results)
+            .collect();
+        (active, superseded)
+    }
 }
 
 #[cfg(test)]
@@ -877,5 +972,35 @@ mod tests {
             "One-off review prompt ('uncommitted' / 'do not edit any files') and substring 'ram' in 'parameter' must not poison L3 global preferences: {:?}",
             mem.l3_global_preferences
         );
+    }
+
+    #[test]
+    fn test_progressive_memory_non_destructive_supersession_history() {
+        let mut mem = ProgressiveMemory::default();
+        mem.add_l2_fact("auth_backend", "JWT HS256 cookies", "core_memory", 1.0);
+        assert_eq!(mem.l2_project_facts.len(), 1);
+        assert!(mem.superseded_history.is_empty());
+
+        // Supersede via update_fact: active stays len=1, prior archived with invalid_at + superseded_by
+        assert!(mem.update_fact("auth_backend", "Ed25519 PASETO tokens"));
+        assert_eq!(mem.l2_project_facts.len(), 1);
+        assert_eq!(mem.l2_project_facts[0].value, "Ed25519 PASETO tokens");
+        assert_eq!(mem.superseded_history.len(), 1);
+        assert_eq!(mem.superseded_history[0].value, "JWT HS256 cookies");
+        assert!(mem.superseded_history[0].invalid_at.is_some());
+        assert_eq!(
+            mem.superseded_history[0].superseded_by.as_deref(),
+            Some(mem.l2_project_facts[0].id.as_str())
+        );
+
+        // Prompt block never leaks superseded facts
+        let prompt = mem.to_prompt_block();
+        assert!(prompt.contains("Ed25519 PASETO tokens"));
+        assert!(!prompt.contains("JWT HS256 cookies"));
+
+        // query_with_history surfaces both current and superseded truth
+        let (active, superseded) = mem.query_with_history("auth_backend", 5);
+        assert_eq!(active.len(), 1);
+        assert_eq!(superseded.len(), 1);
     }
 }

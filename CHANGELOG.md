@@ -5,6 +5,41 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.8] — 2026-11-30
+
+### Polyglot & Bi-Temporal Knowledge Graph Engine (`graph_query`), Import-Scoped `EdgeConfidence` Tiers, Cross-Language HTTP Route Linking, Offline Interactive Graph Explorer & `minitest89` Hardening
+
+#### 🧠 Phase 1 — Import-Scoped Edge Resolution, `EdgeConfidence` Tiers, Structural Memoization & Pure-Rust `GraphAnalytics` (`src/context/graph/{graph,graph_store,analytics,mod}.rs`, `src/tools/registry/explore_tools.rs`, `src/agent/subagent/agents/*.md`)
+- **Import-Scoped Binding Resolution & 4-Tier `EdgeConfidence`**:
+  - Added zero-regex per-file `ImportBinding` extraction (Rust `use`, JS/TS `import`, Python `from ... import` / `import`) with strict multi-segment module path matching (`target_matches_import_path`) so duplicate symbol names across sibling modules disambiguate accurately.
+  - Introduced `EdgeConfidence` (`Structural = 1.0`, `ExactImport = 1.0`, `SameFile = 0.9`, `LexicalFallback = 0.3` with fan-out cap `MAX_LEXICAL_FALLBACK_TARGETS = 8`), confidence-weighted PageRank, and backward-compatible `edge_confidences` snapshot persistence.
+  - Added `structural_hash` memoization with comment stripping (`strip_line_comment`, safely handling Rust lifetimes vs. char literals) so comment/whitespace-only edits skip full edge re-assembly (`structural_changes == 0`, `edges_rebuilt == 0`).
+- **Zero-LLM-Token `GraphAnalytics` Engine & `graph_query` Tool (`TOTAL_TOOL_COUNT: 209`)**:
+  - Added pure-Rust Louvain modularity community detection (`detect_communities`), Tarjan SCC condensation cycle DAG (`module_condensation_dag`), Tarjan root-SCC & external-boundary structural entrypoint discovery (`detect_structural_entrypoints` with back-edge cycle-trap avoidance), auto-traced execution flows (`trace_execution_flows`), confidence-prioritized BFS call paths (`find_call_paths`), Lengauer-Tarjan dominator chokepoints (`find_chokepoints`), and structured symbol filtering (`filter_symbols`).
+  - Enriched `diff_impact` with **Impacted Communities** and **Impacted Critical Flows**, and fixed stale graph tool names across all 8 subagent prompts (`architect`, `planner`, `debugger`, `backend`, `content-writer`, `reviewer`, `simplifier`, `security`).
+
+#### ⏳ Phase 2 — Live Bi-Temporal Knowledge Graph & Unified Provenance Lineage (`src/context/{temporal_memory,decision_record}.rs`, `src/context/memory/{progressive_memory,episodic}.rs`, `src/context/graph/graph_sync.rs`, `src/agent/loop.rs`, `src/tools/registry/context_tools/memory.rs`)
+- **Activated Bi-Temporal Architectural Memory (`TemporalMemoryStore`)**:
+  - Upgraded `TemporalFact` with backward-compatible `id`, `recorded_at` transaction time alongside `valid_at`/`invalid_at` event time, `FactProvenance` (`AstGraph`, `Decision`, `Memory`, `Manual`), `provenance_ref`, `superseded_by` chains, and explicit typed `FactCardinality` (`SingleValued` | `MultiValued`).
+  - Added `reconcile_ast_facts` (idempotently diffing `ExactImport`, `Implements`, `HttpRoute`, and dominator chokepoint invariants during both `sync_code_graph` and post-turn file mutations) and point-in-time `query_as_of(timestamp, target)`.
+  - Wired `record_decision` (with optional `files_affected` and `alternatives_considered`) to persist structured records in `.minicode/decisions.jsonl` and bi-temporal `Decision` facts in `.minicode/temporal_memory.json`.
+  - Added non-destructive `superseded_history` archiving to `ProgressiveMemory` and `valid_at`/`invalid_at` + `find_by_reference` to `EpisodicMemory`.
+  - Added `graph_query(action="timeline")` and `graph_query(action="provenance")` cross-joining CodeGraph structure, bi-temporal facts, decision records, progressive memory evolution, and episodic learnings.
+
+#### 🌐 Phase 3 — Cross-Language HTTP Route Linking & Offline Interactive Graph Exporter (`src/context/graph/{graph,analytics,exporter}.rs`)
+- **Syntactic Polyglot HTTP Route Extraction & Linking (`EdgeKind::HttpRoute`, shard magic `MCGSHRD3`)**:
+  - Added zero-regex route endpoint extraction (`RouteEndpoint`) driven by language grammar and balanced top-level call-argument analysis (`split_top_level_call_args`, `is_callable_handler_arg`) across Rust (Axum/Actix/Rocket), JS/TS (Express/Fastify/Hono/Next.js/`fetch`/HTTP clients), Python (FastAPI/Flask/`requests`/`httpx`), and Go (`HandleFunc`/routers) — supporting arbitrary receiver variable names with structural static-asset filtering.
+  - Linked cross-language frontend calls to backend handlers (with 3-line decorator/attribute lookahead), propagating cross-boundary edges into `code_impact`, `diff_impact`, `flows`, `path`, and bi-temporal `"calls_route"` invariants.
+  - Added `graph_query(action="routes")` reporting linked routes, dangling client calls, and uncalled backend handlers.
+- **Self-Contained Offline Graph Explorer (`graph_query(action="export")`)**:
+  - Added `GraphExporter` supporting `format="html"` (zero-CDN HTML5 Canvas explorer written to `.minicode/exports/codegraph.html` with search, Louvain community chips, edge confidence filters, pan/zoom/drag, and node inspector sidebar), `format="mermaid"` (community-clustered `flowchart LR`), and `format="json"` (with workspace-relative path-traversal validation).
+
+#### 🛡️ `minitest89` Hardening: Verification Gate 2, `MiniBrowse` Hibernated Liveness, WAL Backups, `CommandProfile`, Plan Reopen & Provider Failover (`crates/minibrowse/src/{ffi,server,webview}.rs`, `src/agent/{verification_barrier,loop_impl/session_state,providers/{mod,openai}}.rs`, `src/session/transaction.rs`, `src/tools/exec.rs`, `src/sandbox/env.rs`, `src/dev/models.rs`, `src/context/memory/{working_memory,working_memory_impl/reconcile}.rs`)
+- **Verification Gate 2 & Zero-Dep JS Testing**: Raised `VERIFICATION_GATE2_TIMEOUT_MS` to `45_000ms` and recognized zero-dependency JS/TS test harnesses cleanly in `VerificationBarrier`.
+- **`MiniBrowse` v0.5.68 Hibernation & Headless Reliability**: Fixed `active_tab()` hibernated liveness probe (`GSETTINGS_BACKEND=memory` + `/json/version` metadata) so hibernated WebKit tabs recover cleanly without spurious dead-process drops.
+- **Transaction WAL Safety & Shell Guardrails**: Relocated transaction backups to `.minicode_bak` WAL layout, improved `CommandProfile` wrapper flag parsing + `rmdir` handling + `exec_cmd` `SIGTERM`/`pkill -f` reporting, and normalized `DevProcessType::Chrome` display label to `"Browser"`.
+- **Plan Hygiene & Regional Provider Failover**: Filtered lockfiles and ignored artifacts from `reopen_completed_plan_on_code_mutation`, added macro fallback in `read_active_plan_summary`, and pinned MiniMax regional failover while skipping `401` endpoints and clearing stale endpoint cache cleanly.
+
 ## [0.6.7] — 2026-11-29
 
 ### `minitest88` Hardening: `todo.md` Double-Advance Guard, TS Data-Interface Smell Accuracy, `browser_click` CSS Selector Fallback, Delta `browser_navigate` ARIA Compaction, `manage_subagents` Status Ergonomics & `minibrowse` Opaque Screenshot Flattening

@@ -1491,8 +1491,8 @@ description: "Use when exploring unfamiliar codebases, locating symbols, analyzi
 category: "orchestrator"
 kind: "workflow"
 globs: ["**/*"]
-triggers: ["ast-codegraph-navigation", "ast_grep_search", "ast_grep_rewrite", "locate_symbol", "hybrid_search", "code_explore", "code_trace", "code_impact", "diff_impact", "refactor", "blast radius", "who calls", "where defined", "callers"]
-allowed_tools: ["locate_symbol", "hybrid_search", "semantic_search", "ast_query", "ast_extract_symbol", "ast_diff", "ast_grep_search", "ast_grep_rewrite", "code_explore", "code_explain", "code_trace", "code_impact", "diff_impact", "grep_search", "read_file"]
+triggers: ["ast-codegraph-navigation", "ast_grep_search", "ast_grep_rewrite", "locate_symbol", "hybrid_search", "code_explore", "code_trace", "code_impact", "diff_impact", "graph_query", "refactor", "blast radius", "who calls", "where defined", "callers", "communities", "execution flows", "chokepoints"]
+allowed_tools: ["locate_symbol", "hybrid_search", "semantic_search", "ast_query", "ast_extract_symbol", "ast_diff", "ast_grep_search", "ast_grep_rewrite", "code_explore", "code_explain", "code_trace", "code_impact", "diff_impact", "graph_query", "grep_search", "read_file"]
 always_apply: false
 ---
 
@@ -1501,8 +1501,9 @@ always_apply: false
 ## 1. Surgical Symbol Discovery Over Blind Full-File Reads
 - Use `locate_symbol`, `hybrid_search`, `code_explore`, and `ast_extract_symbol` to jump directly to symbol definitions, signatures, and exact line ranges before calling `read_file(path, start_line, end_line)`.
 
-## 2. Call-Graph & Blast-Radius Analysis
-- Before modifying shared traits, structs, public functions, or API routes, run `code_trace`, `code_impact`, or `diff_impact` to map callers, callees, and affected tests across the repository.
+## 2. Call-Graph, Communities, Flows & Blast-Radius Analysis
+- Before modifying shared traits, structs, public functions, or API routes, run `code_trace`, `code_impact`, or `diff_impact` to map callers, callees, impacted communities, and affected tests across the repository.
+- Use `graph_query` for zero-LLM-token architectural, polyglot & provenance queries: `action="communities"` (Louvain domain clusters + cycle condensation DAG), `action="flows"` (auto-traced critical execution flows across code & HTTP routes), `action="path"` (`from` -> `to` shortest call chains), `action="chokepoints"` (Lengauer-Tarjan dominator gatekeepers), `action="filter"` (structured symbol queries), `action="timeline"` (bi-temporal invariant history & point-in-time `as_of`), `action="provenance"` (unified CodeGraph + decisions + memory + episodic lineage), `action="routes"` (cross-language HTTP API route map: linked, orphaned, dangling), and `action="export"` (offline interactive HTML explorer, Mermaid, or JSON).
 
 ## 3. Structural `ast-grep` vs Trigram `grep_search`
 - **Use `ast_grep_search` & `ast_grep_rewrite`** for syntax-aware code queries and multi-file structural refactoring using metavariables (`$VAR`, `$$$ARGS`). Always preview rewrites with `dry_run=true` first, then apply with `dry_run=false`.

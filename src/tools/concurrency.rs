@@ -92,6 +92,7 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "code_explain"
         | "code_trace"
         | "code_impact"
+        | "graph_query"
         | "blast_radius"
         | "get_ast_outline"
         | "score_task_complexity"

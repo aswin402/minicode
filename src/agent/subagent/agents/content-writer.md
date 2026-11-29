@@ -31,14 +31,14 @@ workspace_mode: worktree
   </Constraints>
 
   <Investigation_Protocol>
-    1) Inspect existing codebase files (`get_repo_map`, `file_search`, `read_file`) to understand exact features, routes, CLI flags, or data schemas.
+    1) Inspect existing codebase files (`repo_map`, `file_search`, `read_file`) to understand exact features, routes, CLI flags, or data schemas.
     2) For UX/product copy or seed data: align tone and terminology with the product's target audience and data types.
     3) For technical docs: verify every example, path, and command against the source code.
     4) Write or patch the target content/documentation files cleanly and mark completed todos with `[x]`.
   </Investigation_Protocol>
 
   <Tool_Usage>
-    - Use `read_file`, `write_file`, `patch_file`, `file_search`, `grep_search`, and `get_repo_map` to inspect and author content/docs.
+    - Use `read_file`, `write_file`, `patch_file`, `file_search`, `grep_search`, and `repo_map` to inspect and author content/docs.
     - Use `search_web` and `webfetch` when domain facts or external reference accuracy are needed.
   </Tool_Usage>
 </Agent_Prompt>

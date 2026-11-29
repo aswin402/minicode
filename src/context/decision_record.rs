@@ -62,8 +62,8 @@ impl DecisionLogger {
         Ok(())
     }
 
-    /// Reads recent decisions from `.minicode/decisions.jsonl`
-    pub fn load_recent(workspace_root: &Path, limit: usize) -> Result<Vec<DecisionRecord>> {
+    /// Reads all decision records from `.minicode/decisions.jsonl`.
+    pub fn load_all(workspace_root: &Path) -> Result<Vec<DecisionRecord>> {
         let path = Self::file_path(workspace_root);
         if !path.exists() {
             return Ok(Vec::new());
@@ -83,12 +83,48 @@ impl DecisionLogger {
             }
         }
 
+        Ok(records)
+    }
+
+    /// Reads recent decisions from `.minicode/decisions.jsonl`
+    pub fn load_recent(workspace_root: &Path, limit: usize) -> Result<Vec<DecisionRecord>> {
+        let mut records = Self::load_all(workspace_root)?;
         if records.len() > limit {
             let start = records.len() - limit;
             records = records.split_off(start);
         }
-
         Ok(records)
+    }
+
+    /// Queries decisions linked to a file path, symbol, ID, or topic (newest first).
+    #[must_use]
+    pub fn query_by_target(
+        workspace_root: &Path,
+        target: &str,
+        limit: usize,
+    ) -> Vec<DecisionRecord> {
+        let target_lower = target.trim().to_ascii_lowercase();
+        let records = Self::load_all(workspace_root).unwrap_or_default();
+        let cap = limit.clamp(1, 50);
+
+        records
+            .into_iter()
+            .rev()
+            .filter(|rec| {
+                if target_lower.is_empty() {
+                    return true;
+                }
+                rec.id.to_ascii_lowercase().contains(&target_lower)
+                    || rec.intent.to_ascii_lowercase().contains(&target_lower)
+                    || rec.decision.to_ascii_lowercase().contains(&target_lower)
+                    || rec.rationale.to_ascii_lowercase().contains(&target_lower)
+                    || rec
+                        .files_affected
+                        .iter()
+                        .any(|f| f.to_ascii_lowercase().contains(&target_lower))
+            })
+            .take(cap)
+            .collect()
     }
 
     /// Formats recent decision records into a concise summary block for agent context

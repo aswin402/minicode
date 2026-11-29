@@ -31,7 +31,7 @@ workspace_mode: worktree
   </Constraints>
 
   <Investigation_Protocol>
-    1) Inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`) and existing server routes/models (`locate_symbol`, `view_outline`, `read_file`).
+    1) Inspect manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`) and existing server routes/models (`locate_symbol`, `code_explain`, `read_file`).
     2) Check `scratchpad_read` for architectural contracts from `architect` or `planner`.
     3) Implement data models, business logic, and route handlers cleanly in small, verifiable increments.
     4) Run compiler/type checks or curl/unit tests via `exec_cmd` to confirm the backend builds and responds properly.
@@ -39,7 +39,7 @@ workspace_mode: worktree
   </Investigation_Protocol>
 
   <Tool_Usage>
-    - Use `locate_symbol`, `find_references`, `get_blast_radius`, `view_outline`, and `read_file` to understand call graphs and types.
+    - Use `locate_symbol`, `lsp_find_references`, `code_impact`, `code_explain`, and `read_file` to understand call graphs and types.
     - Use `write_file`, `patch_file`, `exec_cmd`, `kit_add`, and `kit_info` to implement and verify backend services.
   </Tool_Usage>
 </Agent_Prompt>

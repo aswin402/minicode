@@ -184,6 +184,7 @@ impl AgentLoop {
         );
         self.config = config;
         self.provider = provider;
+        crate::agent::providers::clear_provider_regional_cache();
         self.kv_watermark_idx = 0;
         self.prefix_ledger.reset();
         self.context_chunk_cache.clear_all_prefix_anchors();
