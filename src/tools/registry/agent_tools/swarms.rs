@@ -366,14 +366,17 @@ pub async fn dispatch(
                     let mut spawned_lines = Vec::with_capacity(task_items.len());
                     let mut spawned_ids = Vec::with_capacity(task_items.len());
 
+                    let wave_size = task_items.len();
                     for item in task_items {
-                        let sub_cfg = item.to_subagent_config(&cfg.agent.minipub);
+                        let mut sub_cfg = item.to_subagent_config(&cfg.agent.minipub);
+                        let effective_task =
+                            item.apply_parallel_wave_isolation(&mut sub_cfg, wave_size);
                         let isolate_wt = item.should_isolate_worktree(&cfg.agent.minipub);
 
                         let worker_id = pool
                             .spawn_background_worker(
                                 item.role,
-                                &item.task,
+                                &effective_task,
                                 Some(sub_cfg),
                                 std::sync::Arc::clone(&provider),
                                 isolate_wt,

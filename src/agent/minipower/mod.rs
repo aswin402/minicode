@@ -683,20 +683,17 @@ impl MiniPowerEngine {
         diff_text: &str,
     ) -> std::io::Result<PathBuf> {
         let sdd_dir = Self::ensure_sdd_workspace(workspace, plan_label);
-        let base7: String = base_sha
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("worktree")
-            .chars()
-            .take(7)
-            .collect();
-        let head7: String = head_sha
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("head")
-            .chars()
-            .take(7)
-            .collect();
+        let normalize_ref = |raw: Option<&str>, fallback: &str| -> String {
+            match raw.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) if s.len() > 7 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    s.chars().take(7).collect()
+                }
+                Some(s) => s.to_string(),
+                None => fallback.to_string(),
+            }
+        };
+        let base7 = normalize_ref(base_sha, "worktree");
+        let head7 = normalize_ref(head_sha, "head");
         let pkg_path = sdd_dir.join(format!("review-{}..{}.diff", base7, head7));
         let payload = format!("# Review Package: {}..{}\n\n{}\n", base7, head7, diff_text);
         std::fs::write(&pkg_path, payload)?;
@@ -1953,5 +1950,32 @@ mod tests {
         assert!(MiniPowerEngine::unlock_planning_phase(ws));
         assert!(!blocked(ws));
         assert!(!MiniPowerEngine::unlock_planning_phase(ws));
+    }
+
+    #[test]
+    fn test_write_review_package_preserves_worktree_label_and_shortens_hex_shas() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ws = temp.path();
+
+        let p_default =
+            MiniPowerEngine::write_review_package(ws, Some("demo"), None, None, "+ line")
+                .expect("write default package");
+        assert_eq!(
+            p_default.file_name().and_then(|s| s.to_str()),
+            Some("review-worktree..head.diff")
+        );
+
+        let p_sha = MiniPowerEngine::write_review_package(
+            ws,
+            Some("demo"),
+            Some("e5ebc051234567890"),
+            Some("a1b2c3d9876543210"),
+            "+ line",
+        )
+        .expect("write sha package");
+        assert_eq!(
+            p_sha.file_name().and_then(|s| s.to_str()),
+            Some("review-e5ebc05..a1b2c3d.diff")
+        );
     }
 }

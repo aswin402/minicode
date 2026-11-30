@@ -126,6 +126,35 @@ impl MiniDevRegistry {
         self.current_turn_epoch.load(Ordering::Relaxed)
     }
 
+    /// Returns whether an Orchestrator turn is currently executing.
+    pub fn is_orchestrator_turn_active(&self) -> bool {
+        self.orchestrator_turn_active.load(Ordering::Relaxed)
+    }
+
+    /// Returns `true` when `id` (or its `worker-<id>` registry key) was explicitly recorded as a
+    /// subagent worker spawned in the currently executing Orchestrator turn epoch.
+    pub fn is_tracked_worker_in_current_turn_epoch(&self, id: &DevProcessId) -> bool {
+        let cur = self.current_turn_epoch.load(Ordering::Relaxed);
+        let Ok(map) = self.spawned_epochs.lock() else {
+            return false;
+        };
+        if id.as_str().starts_with("worker-") {
+            return map.get(id) == Some(&cur);
+        }
+        let worker_key = DevProcessId::from(format!("worker-{}", id.as_str()));
+        map.get(&worker_key) == Some(&cur)
+    }
+
+    /// Returns `true` when at least one background process is tracked and every tracked process
+    /// was spawned within the currently executing Orchestrator turn epoch.
+    fn all_tracked_spawned_in_current_turn_epoch(&self) -> bool {
+        let cur = self.current_turn_epoch.load(Ordering::Relaxed);
+        let Ok(map) = self.spawned_epochs.lock() else {
+            return false;
+        };
+        !map.is_empty() && map.values().all(|&ep| ep == cur)
+    }
+
     /// Records that `id` was spawned during the current Orchestrator turn epoch.
     pub fn record_spawn_epoch(&self, id: &DevProcessId) {
         let epoch = self.current_turn_epoch.load(Ordering::Relaxed);
@@ -591,15 +620,24 @@ impl MiniDevRegistry {
         if polarity > 0 {
             return None;
         }
-        // Intra-turn self-owned daemon lifecycle: if an ephemeral daemon (`bun run dev`) was spawned
-        // within the CURRENT turn epoch during a normal build turn (`!prompt_during_active_background`)
-        // and the user did NOT explicitly forbid stopping (`polarity == 0`), allow clean QA teardown.
-        if polarity == 0
-            && is_daemon
-            && !self.prompt_during_active_background.load(Ordering::Relaxed)
+        // Intra-turn self-owned lifecycle: during a normal build turn (`!prompt_during_active_background`)
+        // when the user did NOT explicitly forbid stopping (`polarity == 0`), allow the Orchestrator to:
+        // 1. Tear down ephemeral daemons (`bun run dev`) spawned in the current turn epoch, AND
+        // 2. Stop its own `MiniPub` subagent workers spawned in the current turn epoch (e.g. runaway
+        //    workers looping or overwriting orchestrator edits) without blocking self-supervision.
+        let is_self_owned_same_epoch_daemon = is_daemon
             && id
                 .map(|pid| self.spawned_in_current_turn_epoch(pid))
-                .unwrap_or(true)
+                .unwrap_or(true);
+        let is_self_owned_same_epoch_worker = !is_daemon
+            && (id.is_some_and(|pid| self.is_tracked_worker_in_current_turn_epoch(pid))
+                || (matches!(
+                    target_label,
+                    "all active background jobs" | "all active MiniPub workers"
+                ) && self.all_tracked_spawned_in_current_turn_epoch()));
+        if polarity == 0
+            && !self.prompt_during_active_background.load(Ordering::Relaxed)
+            && (is_self_owned_same_epoch_daemon || is_self_owned_same_epoch_worker)
         {
             return None;
         }
@@ -848,6 +886,31 @@ impl MiniDevRegistry {
         (count, mem_mb, cpu_pct)
     }
 
+    /// Identifies whether a managed handle represents a frontend dev server (whether launched
+    /// explicitly via `minitask(process_type="frontend")` or auto-promoted from `exec_cmd` as
+    /// `Script`/`Server`, e.g. `bun run dev` / `vite` / `next dev`).
+    fn is_frontend_dev_server_handle(handle: &DevProcessHandle) -> bool {
+        if handle.process_type == DevProcessType::Frontend {
+            return true;
+        }
+        if !handle.is_daemon {
+            return false;
+        }
+        let lower = handle.command.to_ascii_lowercase();
+        let profile = crate::tools::exec::CommandProfile::analyze(&handle.command);
+        profile.workload == crate::tools::exec::CommandWorkload::ServerDaemon
+            && (matches!(
+                profile.program.as_str(),
+                "vite" | "next" | "nuxt" | "astro" | "webpack" | "parcel" | "trunk" | "ng"
+            ) || lower.contains("vite")
+                || lower.contains("next dev")
+                || lower.contains("astro dev")
+                || lower.contains("nuxt dev")
+                || lower.contains("run dev")
+                || lower.contains("pnpm dev")
+                || lower.contains("yarn dev"))
+    }
+
     /// Returns `(id, name, ports)` for all alive `Frontend` dev servers running in `target_dir`.
     /// Used by `minitask(action="start")` to report singleton frontend server replacements accurately.
     pub async fn alive_frontend_servers_in_dir(
@@ -857,9 +920,7 @@ impl MiniDevRegistry {
         let handles: Vec<Arc<DevProcessHandle>> = {
             let lock = self.processes.read().await;
             lock.values()
-                .filter(|h| {
-                    h.process_type == DevProcessType::Frontend && h.working_dir == target_dir
-                })
+                .filter(|h| Self::is_frontend_dev_server_handle(h) && h.working_dir == target_dir)
                 .cloned()
                 .collect()
         };
@@ -893,9 +954,21 @@ impl MiniDevRegistry {
     ) -> Result<(DevProcessSummary, Arc<DevProcessHandle>)> {
         // Singleton Frontend Dev Server Invariant:
         // A single workspace directory should only run one active frontend development server at a time.
-        // If an active frontend server already exists in the same target directory, terminate the previous
-        // server first to prevent orphan zombie cascades and port collisions.
-        if is_daemon && req.process_type == DevProcessType::Frontend {
+        // If an active frontend server (including `exec_cmd`-promoted `bun run dev` / `vite`) already
+        // exists in the same target directory, terminate the previous server first to prevent Vite
+        // single-instance lock errors, orphan zombie cascades, and port collisions.
+        let req_is_frontend_server = is_daemon
+            && (req.process_type == DevProcessType::Frontend || {
+                let lower = req.command.to_ascii_lowercase();
+                lower.contains("vite")
+                    || lower.contains("next dev")
+                    || lower.contains("astro dev")
+                    || lower.contains("nuxt dev")
+                    || lower.contains("run dev")
+                    || lower.contains("pnpm dev")
+                    || lower.contains("yarn dev")
+            });
+        if req_is_frontend_server {
             let target_dir = req
                 .working_dir
                 .as_ref()
@@ -906,7 +979,7 @@ impl MiniDevRegistry {
             {
                 let lock = self.processes.read().await;
                 for (id, handle) in lock.iter() {
-                    if handle.process_type == DevProcessType::Frontend
+                    if Self::is_frontend_dev_server_handle(handle)
                         && handle.working_dir == target_dir
                         && handle.status.read().await.is_alive()
                     {

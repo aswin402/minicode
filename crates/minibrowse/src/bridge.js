@@ -1869,7 +1869,11 @@
           var nextIdx =
             (curIdx + step + focusables.length) % focusables.length;
           if (focusables[nextIdx] && typeof focusables[nextIdx].focus === "function") {
-            focusables[nextIdx].focus();
+            try {
+              focusables[nextIdx].focus({ focusVisible: true });
+            } catch (_) {
+              focusables[nextIdx].focus();
+            }
           }
         }
       }

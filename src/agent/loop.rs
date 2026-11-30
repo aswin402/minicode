@@ -514,6 +514,10 @@ impl AgentLoop {
             self.kv_watermark_idx,
         );
         if micro_metrics.tokens_saved_estimate > 0 {
+            self.turn_pruned_tokens_saved.fetch_add(
+                micro_metrics.tokens_saved_estimate,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             tracing::info!(
                 superseded_reads = micro_metrics.superseded_reads_compacted,
                 duplicate_reads = micro_metrics.duplicate_reads_compacted,

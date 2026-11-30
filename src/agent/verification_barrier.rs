@@ -1054,6 +1054,74 @@ impl VerificationBarrier {
         is_js_ts && Self::is_test_file_path(&lower)
     }
 
+    fn is_python_test_file(rel: &str) -> bool {
+        let lower = rel.to_ascii_lowercase();
+        if !lower.ends_with(".py") {
+            return false;
+        }
+        let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+        file_name.starts_with("test_")
+            || file_name.ends_with("_test.py")
+            || file_name.starts_with("repro_")
+    }
+
+    fn workspace_has_python_tests(workspace_root: &Path, modified_files: &[String]) -> bool {
+        if modified_files.iter().any(|f| Self::is_python_test_file(f)) {
+            return true;
+        }
+        for root_dir in ["tests", "test", "src"] {
+            let dir = workspace_root.join(root_dir);
+            if !dir.is_dir() {
+                continue;
+            }
+            let walker = ignore::WalkBuilder::new(&dir)
+                .max_depth(Some(6))
+                .hidden(false)
+                .build();
+            for entry in walker.flatten() {
+                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                    continue;
+                }
+                let rel = entry
+                    .path()
+                    .strip_prefix(workspace_root)
+                    .unwrap_or(entry.path())
+                    .to_string_lossy();
+                if Self::is_python_test_file(&rel) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn detect_python_test_command(
+        workspace_root: &Path,
+    ) -> (&'static str, Vec<&'static str>, &'static str) {
+        let uses_pytest_cfg = workspace_root.join("pytest.ini").is_file()
+            || workspace_root.join("conftest.py").is_file()
+            || workspace_root.join("tests/conftest.py").is_file()
+            || std::fs::read_to_string(workspace_root.join("pyproject.toml"))
+                .ok()
+                .is_some_and(|s| s.contains("[tool.pytest"));
+        if uses_pytest_cfg {
+            return ("pytest", vec!["-q"], "pytest -q");
+        }
+        if workspace_root.join("tests").is_dir() {
+            (
+                "python3",
+                vec!["-m", "unittest", "discover", "-s", "tests"],
+                "python3 -m unittest discover -s tests",
+            )
+        } else {
+            (
+                "python3",
+                vec!["-m", "unittest", "discover"],
+                "python3 -m unittest discover",
+            )
+        }
+    }
+
     /// Resolves the Gate 2 test runner timeout in milliseconds (`MINICODE_VERIFY_TIMEOUT_MS` override or default 45s).
     fn gate2_timeout_ms() -> u64 {
         std::env::var("MINICODE_VERIFY_TIMEOUT_MS")
@@ -1350,6 +1418,56 @@ impl VerificationBarrier {
                     }
                     Err(failed) => return failed,
                 }
+            }
+        }
+
+        // 4. Python test suite (`pytest` when configured, otherwise stdlib `python3 -m unittest discover`)
+        if Self::workspace_has_python_tests(workspace_root, modified_files) {
+            let (prog, args, label) = Self::detect_python_test_command(workspace_root);
+            match Self::run_gate2_command(
+                workspace_root,
+                prog,
+                &args,
+                label,
+                format!(
+                    "Run `{}` locally, inspect the failing assertion, and fix the underlying logic.",
+                    label
+                ),
+            ) {
+                Ok(true) => return GateStatus::Passed,
+                Ok(false) if prog == "pytest" => {
+                    // Fallback to stdlib `unittest` if pytest config exists but pytest isn't on PATH
+                    let fallback_args: Vec<&str> = if workspace_root.join("tests").is_dir() {
+                        vec!["-m", "unittest", "discover", "-s", "tests"]
+                    } else {
+                        vec!["-m", "unittest", "discover"]
+                    };
+                    let fallback_label = "python3 -m unittest discover";
+                    match Self::run_gate2_command(
+                        workspace_root,
+                        "python3",
+                        &fallback_args,
+                        fallback_label,
+                        format!(
+                            "Run `{}` locally, inspect the failing assertion, and fix the underlying logic.",
+                            fallback_label
+                        ),
+                    ) {
+                        Ok(true) => return GateStatus::Passed,
+                        Ok(false) => {
+                            return GateStatus::Skipped {
+                                reason: "Python test suite detected, but `pytest`/`python3` binary was unavailable.",
+                            };
+                        }
+                        Err(failed) => return failed,
+                    }
+                }
+                Ok(false) => {
+                    return GateStatus::Skipped {
+                        reason: "Python test suite detected, but `python3` binary was unavailable.",
+                    };
+                }
+                Err(failed) => return failed,
             }
         }
 
@@ -2400,6 +2518,36 @@ mod tests {
         assert!(!VerificationBarrier::contains_secret_leak(
             r#"const zeroes = "sk-0000000000000000000000000000";"#
         ));
+    }
+
+    #[test]
+    fn test_minitest90_gate2_detects_and_runs_python_unittest_suite() {
+        let temp = tempfile::tempdir().unwrap();
+        let tests_dir = temp.path().join("tests");
+        std::fs::create_dir_all(&tests_dir).unwrap();
+        std::fs::write(
+            tests_dir.join("test_sample.py"),
+            "import unittest\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+        )
+        .unwrap();
+
+        let status = VerificationBarrier::check_gate2_reproducer_test(
+            temp.path(),
+            &["tests/test_sample.py".to_string()],
+        );
+        // Passes whenever python3 is installed (or gracefully skips if absent — never fails)
+        assert!(
+            matches!(status, GateStatus::Passed | GateStatus::Skipped { .. }),
+            "Unexpected Gate 2 status for valid Python unittest: {:?}",
+            status
+        );
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            assert_eq!(status, GateStatus::Passed);
+        }
     }
 
     #[tokio::test]

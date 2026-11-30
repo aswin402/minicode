@@ -1103,8 +1103,12 @@ pub const PAGE_PROBE_JS: &str = r###"(function() {
                 var inputs = f.querySelectorAll('input, select, textarea');
                 var unlabelled = 0;
                 inputs.forEach(function(input) {
-                    var hasLabel = input.id && document.querySelector('label[for="' + CSS.escape(input.id) + '"]');
-                    var hasAria = input.getAttribute('aria-label') || input.getAttribute('placeholder');
+                    var hasLabel = (input.labels && input.labels.length > 0)
+                        || Boolean(input.closest && input.closest('label'))
+                        || Boolean(input.id && document.querySelector('label[for="' + CSS.escape(input.id) + '"]'));
+                    var hasAria = input.getAttribute('aria-label')
+                        || input.getAttribute('aria-labelledby')
+                        || input.getAttribute('placeholder');
                     if (!hasLabel && !hasAria && input.type !== 'hidden' && input.type !== 'submit') {
                         unlabelled++;
                     }

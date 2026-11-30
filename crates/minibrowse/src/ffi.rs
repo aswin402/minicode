@@ -211,6 +211,10 @@ pub struct WebKitGtkApi {
     pub gtk_drawing_area_new: Option<unsafe extern "C" fn() -> *mut c_void>,
     pub gtk_widget_add_events: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     pub gtk_widget_set_can_focus: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    pub gtk_widget_grab_focus: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub gtk_widget_event: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int>,
+    pub gdk_event_new: Option<unsafe extern "C" fn(c_int) -> *mut c_void>,
+    pub gdk_event_free: Option<unsafe extern "C" fn(*mut c_void)>,
     pub gdk_pixbuf_new_from_data: Option<
         unsafe extern "C" fn(
             *const u8,
@@ -318,6 +322,9 @@ pub struct WebKitGtkApi {
     pub webkit_settings_set_enable_smooth_scrolling: unsafe extern "C" fn(*mut c_void, c_int),
     pub webkit_settings_set_hardware_acceleration_policy: unsafe extern "C" fn(*mut c_void, c_int),
     pub webkit_settings_set_auto_load_images: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    pub webkit_settings_set_enable_javascript_markup:
+        Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    pub webkit_settings_set_enable_javascript: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     pub webkit_settings_set_enable_webgl: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     pub webkit_settings_set_enable_webaudio: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     pub webkit_settings_set_enable_media_stream: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
@@ -487,6 +494,10 @@ impl WebKitGtkApi {
                 gtk_drawing_area_new: load_opt_sym(&handles, "gtk_drawing_area_new"),
                 gtk_widget_add_events: load_opt_sym(&handles, "gtk_widget_add_events"),
                 gtk_widget_set_can_focus: load_opt_sym(&handles, "gtk_widget_set_can_focus"),
+                gtk_widget_grab_focus: load_opt_sym(&handles, "gtk_widget_grab_focus"),
+                gtk_widget_event: load_opt_sym(&handles, "gtk_widget_event"),
+                gdk_event_new: load_opt_sym(&handles, "gdk_event_new"),
+                gdk_event_free: load_opt_sym(&handles, "gdk_event_free"),
                 gdk_pixbuf_new_from_data: load_opt_sym(&handles, "gdk_pixbuf_new_from_data"),
                 gtk_container_add: load_sym(&handles, "gtk_container_add")?,
                 gtk_container_remove: load_opt_sym(&handles, "gtk_container_remove"),
@@ -656,6 +667,14 @@ impl WebKitGtkApi {
                 webkit_settings_set_auto_load_images: load_opt_sym(
                     &handles,
                     "webkit_settings_set_auto_load_images",
+                ),
+                webkit_settings_set_enable_javascript_markup: load_opt_sym(
+                    &handles,
+                    "webkit_settings_set_enable_javascript_markup",
+                ),
+                webkit_settings_set_enable_javascript: load_opt_sym(
+                    &handles,
+                    "webkit_settings_set_enable_javascript",
                 ),
                 webkit_settings_set_enable_webgl: load_opt_sym(
                     &handles,

@@ -774,12 +774,14 @@ async fn run_reviewer_subagent(workspace_root: &Path, ctx: &ReviewerRunContext<'
         )
     };
     let has_inline_diff = !ctx.diff_excerpt.trim().is_empty();
+    let cluster_has_no_tracked_diff =
+        is_git_repo && !has_inline_diff && (all_untracked_only || !ctx.target_files.is_empty());
     let step_one = if has_inline_diff {
         "1. Review the inline unified diff below FIRST; use a single `batch_read` (and targeted `grep_search` for callers) only where surrounding file context is needed. Do NOT waste turns running git status/diff or shell commands.".to_string()
     } else if !is_git_repo {
         "1. NOTE: This workspace has NO `.git` repository — do **NOT** call `git_diff` or git commands. Use `batch_read` / `read_file` directly on the workspace source files listed below.".to_string()
-    } else if all_untracked_only {
-        "1. NOTE: This is an initial repository where changes are untracked (`git diff` is empty) — do **NOT** waste a turn running `git_diff`. Inspect the untracked source files listed below directly with `batch_read` / `read_file`.".to_string()
+    } else if cluster_has_no_tracked_diff {
+        "1. NOTE: The assigned files below have no tracked git diff hunks (untracked/new files) — do **NOT** waste a turn running `git_diff` or searching for `.diff` files. Inspect the listed files directly with `batch_read` / `read_file`.".to_string()
     } else {
         format!(
             "1. Inspect the {} changes with `git_diff` (and `batch_read` / `read_file` for context).",
@@ -874,7 +876,9 @@ async fn run_reviewer_subagent(workspace_root: &Path, ctx: &ReviewerRunContext<'
     // `minitask`) so read-only Reviewers stay fast (batch_read/grep_search only) and cannot
     // bypass the Secret-Path Guard via `cat .env`.
     let turn_cap = config.max_turns.min(tool_budget_hint);
-    let reviewer_token_floor = if ctx.is_rereview { 45_000 } else { 70_000 };
+    let base_floor = if ctx.is_rereview { 65_000 } else { 90_000 };
+    let file_scaled_floor = ctx.target_files.len().saturating_mul(2_500);
+    let reviewer_token_floor = base_floor.max(file_scaled_floor).min(115_000);
     let reviewer_token_budget = config.token_budget.max(reviewer_token_floor);
     config = config
         .with_explicit_max_turns(Some(turn_cap))
@@ -1740,6 +1744,21 @@ pub async fn dispatch(
                     .filter(|f| f.severity == "HIGH" || f.severity == "MEDIUM")
                     .count();
 
+                let actual_diff_for_prompt: String = if raw_audited_diff.trim().is_empty() {
+                    format!(
+                        "(no tracked git diff — {} file(s) audited; inspect target files directly with batch_read)",
+                        report.files_audited
+                    )
+                } else if raw_audited_diff.chars().count() > 8_000 {
+                    let mut truncated: String = raw_audited_diff.chars().take(8_000).collect();
+                    truncated.push_str(
+                        "\n# ... unified diff truncated (inspect remaining hunks with batch_read) ...",
+                    );
+                    truncated
+                } else {
+                    raw_audited_diff.clone()
+                };
+
                 let mut reviewer_rubric = String::new();
                 let mut implementer_fix_prompt = String::new();
                 let is_rereview =
@@ -1768,7 +1787,7 @@ pub async fn dispatch(
                     reviewer_rubric.push_str(&MiniPowerEngine::format_scoped_rereview_prompt(
                         &mp_task,
                         &findings_to_check,
-                        &diff_summary,
+                        &actual_diff_for_prompt,
                         fix_round,
                     ));
                     if !findings_to_check.is_empty()
@@ -1786,7 +1805,7 @@ pub async fn dispatch(
                     if stage_arg == "spec" || stage_arg == "both" || stage_arg == "stage1" {
                         reviewer_rubric.push_str(&MiniPowerEngine::format_reviewer_prompt(
                             &mp_task,
-                            &diff_summary,
+                            &actual_diff_for_prompt,
                             ReviewStage::SpecCompliance,
                         ));
                         reviewer_rubric.push('\n');
@@ -1794,7 +1813,7 @@ pub async fn dispatch(
                     if stage_arg == "quality" || stage_arg == "both" || stage_arg == "stage2" {
                         reviewer_rubric.push_str(&MiniPowerEngine::format_reviewer_prompt(
                             &mp_task,
-                            &diff_summary,
+                            &actual_diff_for_prompt,
                             ReviewStage::CodeQuality,
                         ));
                     }

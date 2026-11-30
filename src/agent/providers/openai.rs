@@ -1730,40 +1730,54 @@ impl Provider for OpenAiCompatibleProvider {
                                                 // 2. Text Delta
                                                 if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
                                                     if !content.is_empty() {
+                                                        let prev_len = accumulated_content.len();
                                                         accumulated_content.push_str(content);
                                                         if in_reasoning_mode {
                                                             in_reasoning_mode = false;
                                                             yield Ok(StreamChunk::Delta("</thought>".to_string()));
                                                         }
                                                         // Suppress streaming inline tool call tags into chat stream using O(1) tail window check
-                                                        if !suppress_inline_xml {
+                                                        let mut clean_prefix_to_emit: Option<&str> = None;
+                                                        if has_tools && !suppress_inline_xml {
                                                             let tail_start = accumulated_content.floor_char_boundary(
                                                                 accumulated_content.len().saturating_sub(32 + content.len()),
                                                             );
                                                             let tail = &accumulated_content[tail_start..];
-                                                            if tail.contains("<minimax:tool_call")
-                                                                || tail.contains("<tool_call>")
-                                                                || tail.contains("<tool_use>")
-                                                            {
+                                                            if let Some(rel_marker) = find_inline_xml_tool_marker(tail) {
+                                                                let abs_marker = tail_start + rel_marker;
                                                                 suppress_inline_xml = true;
+                                                                if abs_marker > prev_len {
+                                                                    let prefix_len = abs_marker - prev_len;
+                                                                    if content.is_char_boundary(prefix_len) {
+                                                                        let prefix = &content[..prefix_len];
+                                                                        if !prefix.is_empty() {
+                                                                            clean_prefix_to_emit = Some(prefix);
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                         if !suppress_inline_xml {
                                                             yield Ok(StreamChunk::Delta(content.to_string()));
-                                                        } else if let Some((name, args_preview)) =
-                                                            extract_streaming_inline_tool_hint(&accumulated_content)
-                                                        {
-                                                            let sig = format!(
-                                                                "xml:{}:{}",
-                                                                name,
-                                                                args_preview.len() >= 64
-                                                            );
-                                                            if sig != last_tool_progress_sig {
-                                                                last_tool_progress_sig = sig;
-                                                                yield Ok(StreamChunk::ToolCallProgress {
+                                                        } else {
+                                                            if let Some(prefix) = clean_prefix_to_emit {
+                                                                yield Ok(StreamChunk::Delta(prefix.to_string()));
+                                                            }
+                                                            if let Some((name, args_preview)) =
+                                                                extract_streaming_inline_tool_hint(&accumulated_content)
+                                                            {
+                                                                let sig = format!(
+                                                                    "xml:{}:{}",
                                                                     name,
-                                                                    args_preview,
-                                                                });
+                                                                    args_preview.len() >= 64
+                                                                );
+                                                                if sig != last_tool_progress_sig {
+                                                                    last_tool_progress_sig = sig;
+                                                                    yield Ok(StreamChunk::ToolCallProgress {
+                                                                        name,
+                                                                        args_preview,
+                                                                    });
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -1922,7 +1936,7 @@ impl Provider for OpenAiCompatibleProvider {
             }
 
             // Fallback: check for Hermes / Ollama / MiniMax inline XML tool calls if stream ended without explicit [DONE]
-            if !emitted_native_tool_calls {
+            if !emitted_native_tool_calls && has_tools {
                 let (_, inline_calls) = extract_inline_tool_calls(&accumulated_content);
                 for tc in inline_calls {
                     yield Ok(StreamChunk::ToolCallChunk(tc));
@@ -1934,11 +1948,35 @@ impl Provider for OpenAiCompatibleProvider {
     }
 }
 
+const MINIMAX_XML_SENTINEL: &str = "]<]minimax[>[";
+
+/// Locates the earliest inline XML tool-call sentinel in `text` so streaming text deltas stop
+/// echoing raw protocol XML before it leaks into the user transcript.
+fn find_inline_xml_tool_marker(text: &str) -> Option<usize> {
+    [
+        MINIMAX_XML_SENTINEL,
+        "<minimax:tool_call",
+        "<tool_call>",
+        "<tool_use>",
+        "<invoke name=\"",
+        "<invoke name='",
+    ]
+    .into_iter()
+    .filter_map(|marker| text.find(marker))
+    .min()
+}
+
 fn extract_streaming_inline_tool_hint(text: &str) -> Option<(String, String)> {
-    let start_idx = text
-        .rfind("<minimax:tool_call")
-        .or_else(|| text.rfind("<tool_call>"))
-        .or_else(|| text.rfind("<tool_use>"))?;
+    let start_idx = [
+        text.rfind("<minimax:tool_call"),
+        text.rfind("<tool_call>"),
+        text.rfind("<tool_use>"),
+        text.rfind("<invoke name=\""),
+        text.rfind("<invoke name='"),
+    ]
+    .into_iter()
+    .flatten()
+    .max()?;
     let tail = &text[start_idx..];
 
     // 1. MiniMax / Anthropic XML style: <invoke name="write_file">
@@ -2108,6 +2146,343 @@ fn parse_tool_calls_from_value(val: &serde_json::Value, out: &mut Vec<ToolCall>)
     out.len() > before
 }
 
+/// Parses an attribute value like `name="exec_cmd"` or `name='exec_cmd'` from an XML tag header.
+fn extract_xml_attr<'a>(tag_header: &'a str, attr_name: &str) -> Option<&'a str> {
+    for quote in ['"', '\''] {
+        let needle = format!("{}={}", attr_name, quote);
+        if let Some(pos) = tag_header.find(&needle) {
+            let after = &tag_header[pos + needle.len()..];
+            if let Some(end_q) = after.find(quote) {
+                let val = after[..end_q].trim();
+                if !val.is_empty() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses a scalar XML parameter value into JSON (preserving strings unless clearly JSON/bool/number).
+fn parse_xml_scalar_value(val_str: &str) -> serde_json::Value {
+    let trimmed = val_str.trim();
+    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || trimmed == "true"
+        || trimmed == "false"
+        || trimmed.parse::<i64>().is_ok()
+        || trimmed.parse::<f64>().is_ok()
+    {
+        crate::agent::providers::parse_tool_args_preserving_duplicates(trimmed)
+            .unwrap_or_else(|_| serde_json::Value::String(val_str.to_string()))
+    } else {
+        serde_json::Value::String(val_str.to_string())
+    }
+}
+
+/// Inserts a key/value into a JSON map, upgrading repeated sibling keys to a JSON array.
+fn insert_xml_child(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    repeated_keys: &mut std::collections::HashSet<String>,
+    key: String,
+    val: serde_json::Value,
+) {
+    if let Some(existing) = map.get_mut(&key) {
+        if repeated_keys.insert(key) {
+            let first = std::mem::replace(existing, serde_json::Value::Null);
+            *existing = serde_json::Value::Array(vec![first, val]);
+        } else if let serde_json::Value::Array(arr) = existing {
+            arr.push(val);
+        }
+    } else {
+        map.insert(key, val);
+    }
+}
+
+#[derive(Default)]
+struct XmlElemFrame {
+    key: String,
+    text: String,
+    children: serde_json::Map<String, serde_json::Value>,
+    repeated: std::collections::HashSet<String>,
+}
+
+impl XmlElemFrame {
+    fn into_value(self) -> serde_json::Value {
+        if !self.children.is_empty() {
+            serde_json::Value::Object(self.children)
+        } else {
+            parse_xml_scalar_value(&self.text)
+        }
+    }
+}
+
+fn is_valid_xml_ident(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Parses MiniMax sentinel-framed `<invoke name="...">` blocks (`]<]minimax[>[<invoke ...>`)
+/// using the sentinel itself as an unambiguous structural token boundary. Because real HTML/CSS/code
+/// payloads never contain `]<]minimax[>[`, nested `<updates><item>...</item></updates>` and drifted
+/// closing tags (e.g. `<command>...</cmd>`, `<replace_block>...</content_block>`) parse losslessly
+/// without hardcoding tag aliases, while truncated mid-parameter streams are rejected cleanly.
+fn extract_minimax_sentinel_invokes(cleaned: &mut String, out: &mut Vec<ToolCall>) {
+    while let Some(sentinel_pos) = cleaned.find(MINIMAX_XML_SENTINEL) {
+        let after_first = sentinel_pos + MINIMAX_XML_SENTINEL.len();
+        let rest_after = &cleaned[after_first..];
+        let trimmed_start = rest_after.trim_start();
+        if !(trimmed_start.starts_with("<invoke ") || trimmed_start.starts_with("<invoke>")) {
+            // Standalone sentinel noise (not starting an invoke): look for an invoke later in the stream
+            let Some(next_invoke_rel) =
+                cleaned[after_first..].find(&format!("{}<invoke", MINIMAX_XML_SENTINEL))
+            else {
+                break;
+            };
+            let abs_start = after_first + next_invoke_rel;
+            let tail_slice = cleaned[abs_start..].to_string();
+            let mut sub_cleaned = tail_slice;
+            let before_calls = out.len();
+            extract_minimax_sentinel_invokes(&mut sub_cleaned, out);
+            if out.len() > before_calls {
+                cleaned.replace_range(abs_start.., &sub_cleaned);
+            }
+            break;
+        }
+
+        // Tokenize sentinel-delimited protocol frames from `sentinel_pos` onward.
+        let mut cursor = sentinel_pos;
+        let mut invoke_name: Option<String> = None;
+        let mut root_map = serde_json::Map::new();
+        let mut root_repeated = std::collections::HashSet::new();
+        let mut stack: Vec<XmlElemFrame> = Vec::new();
+        let mut block_end = cleaned.len();
+        let mut saw_clean_close = false;
+
+        while cursor < cleaned.len() && cleaned[cursor..].starts_with(MINIMAX_XML_SENTINEL) {
+            let seg_start = cursor + MINIMAX_XML_SENTINEL.len();
+            let next_sentinel_rel = cleaned[seg_start..].find(MINIMAX_XML_SENTINEL);
+            let seg_end = match next_sentinel_rel {
+                Some(rel) => seg_start + rel,
+                None => cleaned.len(),
+            };
+            let segment = &cleaned[seg_start..seg_end];
+            let seg_trimmed = segment.trim_start();
+
+            if invoke_name.is_none() {
+                let Some(gt_rel) = seg_trimmed.find('>') else {
+                    break;
+                };
+                let tag_header = &seg_trimmed[1..gt_rel];
+                let Some(name) = extract_xml_attr(tag_header, "name") else {
+                    break;
+                };
+                invoke_name = Some(name.to_string());
+                cursor = seg_end;
+                continue;
+            }
+
+            // Detect closing `</invoke>` or EOF-truncated `</in...` (only valid if parameter stack is empty)
+            if seg_trimmed.starts_with("</") {
+                if let Some(gt_rel) = seg_trimmed.find('>') {
+                    let close_name = seg_trimmed[2..gt_rel].trim();
+                    let trailing_after_gt = &seg_trimmed[gt_rel + 1..];
+                    if close_name.eq_ignore_ascii_case("invoke") {
+                        // Advance block_end only past `</invoke>` so prose after it is preserved.
+                        let consumed_in_seg = (segment.len() - seg_trimmed.len()) + gt_rel + 1;
+                        block_end = seg_start + consumed_in_seg;
+                        saw_clean_close = true;
+                        break;
+                    }
+                    if let Some(frame) = stack.pop() {
+                        let key = frame.key.clone();
+                        let val = frame.into_value();
+                        if let Some(parent) = stack.last_mut() {
+                            insert_xml_child(&mut parent.children, &mut parent.repeated, key, val);
+                        } else {
+                            insert_xml_child(&mut root_map, &mut root_repeated, key, val);
+                        }
+                    }
+                    if !trailing_after_gt.is_empty() {
+                        if let Some(top) = stack.last_mut() {
+                            top.text.push_str(trailing_after_gt);
+                        }
+                    }
+                    cursor = seg_end;
+                    continue;
+                } else if next_sentinel_rel.is_none()
+                    && "</invoke>".starts_with(&seg_trimmed.to_ascii_lowercase())
+                    && stack.is_empty()
+                {
+                    // Stream truncated mid-`</invoke>` AFTER all child arguments cleanly closed
+                    block_end = seg_end;
+                    saw_clean_close = true;
+                    break;
+                }
+            }
+
+            // Opening child parameter/element tag (`<command>...`, `<parameter name="x">...`, `<updates>`, `<item>`)
+            if seg_trimmed.starts_with('<') && !seg_trimmed.starts_with("</") {
+                if let Some(gt_rel) = seg_trimmed.find('>') {
+                    let header = seg_trimmed[1..gt_rel].trim();
+                    let raw_tag = header.split_whitespace().next().unwrap_or("");
+                    let key = if raw_tag.eq_ignore_ascii_case("parameter") {
+                        extract_xml_attr(header, "name").unwrap_or("").to_string()
+                    } else if is_valid_xml_ident(raw_tag) {
+                        raw_tag.to_string()
+                    } else {
+                        String::new()
+                    };
+                    if !key.is_empty() {
+                        let inline_body = &seg_trimmed[gt_rel + 1..];
+                        // Handle self-contained `<tag>val</tag>` inside a single sentinel segment
+                        let exact_close = format!("</{}>", raw_tag);
+                        if let Some(close_pos) = inline_body.find(&exact_close) {
+                            let val = parse_xml_scalar_value(&inline_body[..close_pos]);
+                            if let Some(parent) = stack.last_mut() {
+                                insert_xml_child(
+                                    &mut parent.children,
+                                    &mut parent.repeated,
+                                    key,
+                                    val,
+                                );
+                            } else {
+                                insert_xml_child(&mut root_map, &mut root_repeated, key, val);
+                            }
+                        } else {
+                            stack.push(XmlElemFrame {
+                                key,
+                                text: inline_body.to_string(),
+                                children: serde_json::Map::new(),
+                                repeated: std::collections::HashSet::new(),
+                            });
+                        }
+                        cursor = seg_end;
+                        continue;
+                    }
+                }
+            }
+
+            // Literal text chunk inside current element
+            if let Some(top) = stack.last_mut() {
+                top.text.push_str(MINIMAX_XML_SENTINEL);
+                top.text.push_str(segment);
+            }
+            cursor = seg_end;
+        }
+
+        if let Some(tool_name) = invoke_name {
+            if saw_clean_close && stack.is_empty() && !tool_name.trim().is_empty() {
+                let normalized_args = crate::agent::providers::normalize_xml_gateway_wrappers(
+                    serde_json::Value::Object(root_map),
+                );
+                out.push(ToolCall {
+                    id: format!("call_{}", uuid::Uuid::new_v4().simple()),
+                    name: tool_name.trim().to_string(),
+                    arguments: normalized_args,
+                });
+                cleaned.replace_range(sentinel_pos..block_end, "");
+                continue;
+            }
+        }
+        break;
+    }
+}
+
+/// Recursively parses nested XML elements (`<path>foo</path><updates><item>...</item></updates>`)
+/// inside an unframed `<invoke name="...">...</invoke>` block into a JSON object.
+fn parse_nested_xml_elements(xml_body: &str) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    let mut repeated = std::collections::HashSet::new();
+    let mut pos = 0usize;
+
+    while let Some(open_rel) = xml_body[pos..].find('<') {
+        let abs_open = pos + open_rel;
+        let Some(gt_rel) = xml_body[abs_open..].find('>') else {
+            break;
+        };
+        let header = xml_body[abs_open + 1..abs_open + gt_rel].trim();
+        if header.starts_with('/') || header.starts_with('!') || header.ends_with('/') {
+            pos = abs_open + gt_rel + 1;
+            continue;
+        }
+        let raw_tag = header.split_whitespace().next().unwrap_or("");
+        if !is_valid_xml_ident(raw_tag) {
+            pos = abs_open + gt_rel + 1;
+            continue;
+        }
+        let close_tag = format!("</{}>", raw_tag);
+        let body_start = abs_open + gt_rel + 1;
+        let Some(close_rel) = xml_body[body_start..].find(&close_tag) else {
+            pos = body_start;
+            continue;
+        };
+        let inner = &xml_body[body_start..body_start + close_rel];
+        let key = if raw_tag.eq_ignore_ascii_case("parameter") {
+            extract_xml_attr(header, "name").unwrap_or("").to_string()
+        } else {
+            raw_tag.to_string()
+        };
+        if !key.is_empty() {
+            let trimmed_inner = inner.trim();
+            let val = if !raw_tag.eq_ignore_ascii_case("parameter")
+                && trimmed_inner.starts_with('<')
+                && trimmed_inner.ends_with('>')
+            {
+                let nested = parse_nested_xml_elements(trimmed_inner);
+                if nested.as_object().is_some_and(|o| !o.is_empty()) {
+                    nested
+                } else {
+                    parse_xml_scalar_value(inner)
+                }
+            } else {
+                parse_xml_scalar_value(inner)
+            };
+            insert_xml_child(&mut map, &mut repeated, key, val);
+        }
+        pos = body_start + close_rel + close_tag.len();
+    }
+
+    crate::agent::providers::normalize_xml_gateway_wrappers(serde_json::Value::Object(map))
+}
+
+/// Parses unframed `<invoke name="tool">...</invoke>` blocks (either `<parameter name="k">v</parameter>`
+/// or nested `<arg>v</arg>` child tags).
+fn parse_invoke_tags(block: &str) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = block[pos..].find("<invoke") {
+        let abs_start = pos + rel;
+        let Some(gt_rel) = block[abs_start..].find('>') else {
+            break;
+        };
+        let header = &block[abs_start + 1..abs_start + gt_rel];
+        let body_start = abs_start + gt_rel + 1;
+        let Some(close_rel) = block[body_start..].find("</invoke>") else {
+            break;
+        };
+        let body = &block[body_start..body_start + close_rel];
+        if let Some(name) = extract_xml_attr(header, "name") {
+            let args = if body.contains("<parameter") {
+                parse_xml_parameters(body)
+            } else {
+                parse_nested_xml_elements(body)
+            };
+            calls.push(ToolCall {
+                id: format!("call_{}", uuid::Uuid::new_v4().simple()),
+                name: name.to_string(),
+                arguments: args,
+            });
+        }
+        pos = body_start + close_rel + "</invoke>".len();
+    }
+    calls
+}
+
 /// Parses tool calls from an XML wrapper like `<minimax:tool_call>...</minimax:tool_call>`
 /// or `<tool_use>...</tool_use>` or `<tool_call>...</tool_call>`.
 pub fn parse_xml_tool_call_block(block: &str) -> Vec<ToolCall> {
@@ -2118,6 +2493,14 @@ pub fn parse_xml_tool_call_block(block: &str) -> Vec<ToolCall> {
     if let Ok(val) = crate::agent::providers::parse_tool_args_preserving_duplicates(trimmed) {
         parse_tool_calls_from_value(&val, &mut calls);
         return calls;
+    }
+
+    // Check for MiniMax / Anthropic `<invoke name="...">...</invoke>` style inside wrapper
+    if trimmed.contains("<invoke") {
+        let invoke_calls = parse_invoke_tags(trimmed);
+        if !invoke_calls.is_empty() {
+            return invoke_calls;
+        }
     }
 
     // Check for Anthropic style <tool_use><name>tool</name><arguments>...</arguments></tool_use>
@@ -2227,6 +2610,29 @@ pub fn extract_inline_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
             } else {
                 break;
             }
+        }
+    }
+
+    // 3b. MiniMax sentinel-framed `<invoke name="...">` streams (`]<]minimax[>[<invoke ...>`)
+    if cleaned.contains(MINIMAX_XML_SENTINEL) {
+        extract_minimax_sentinel_invokes(&mut cleaned, &mut tool_calls);
+    }
+
+    // 3c. Standalone unframed `<invoke name="...">...</invoke>` blocks
+    if cleaned.contains("<invoke") && cleaned.contains("</invoke>") {
+        let invoke_calls = parse_invoke_tags(&cleaned);
+        if !invoke_calls.is_empty() {
+            let mut search_pos = 0usize;
+            while let Some(rel) = cleaned[search_pos..].find("<invoke") {
+                let abs_start = search_pos + rel;
+                if let Some(close_rel) = cleaned[abs_start..].find("</invoke>") {
+                    cleaned.replace_range(abs_start..abs_start + close_rel + "</invoke>".len(), "");
+                    search_pos = abs_start;
+                } else {
+                    break;
+                }
+            }
+            tool_calls.extend(invoke_calls);
         }
     }
 
@@ -2405,6 +2811,50 @@ mod tests {
         assert_eq!(calls[0].name, "patch_file");
         assert_eq!(calls[0].arguments["path"], "src/index.ts");
         assert!(!cleaned.contains("patch_file"));
+    }
+
+    #[test]
+    fn test_extract_inline_tool_calls_minimax_sentinel_invoke_with_drifted_close_tag() {
+        let input = r#"Now applying styles.]<]minimax[>[<invoke name="exec_cmd">]<]minimax[>[<command>cd /tmp && cat >> style.css <<'CSS'
+.hero { color: #fff; }
+CSS
+echo ok]<]minimax[>[</cmd>]<]minimax[>[</invoke>"#;
+        let (cleaned, calls) = extract_inline_tool_calls(input);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "exec_cmd");
+        let cmd = calls[0].arguments["command"].as_str().unwrap_or("");
+        assert!(cmd.contains("cat >> style.css"));
+        assert!(cmd.ends_with("echo ok"));
+        assert_eq!(cleaned.trim(), "Now applying styles.");
+    }
+
+    #[test]
+    fn test_extract_inline_tool_calls_minimax_sentinel_nested_patch_file_truncated_close_invoke() {
+        let input = r#"Now comparison matrix.]<]minimax[>[<invoke name="patch_file">]<]minimax[>[<path>index.html]<]minimax[>[</path>]<]minimax[>[<updates>]<]minimax[>[<item>]<]minimax[>[<old_code></div></section></main>]<]minimax[>[</old_code>]<]minimax[>[<replace_block><div>ok</div></section></main>]<]minimax[>[</content_block>]<]minimax[>[</item>]<]minimax[>[</updates>]<]minimax[>[</in"#;
+        let (cleaned, calls) = extract_inline_tool_calls(input);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "patch_file");
+        assert_eq!(calls[0].arguments["path"], "index.html");
+        let updates = calls[0].arguments["updates"]
+            .as_array()
+            .expect("updates should unwrap item wrapper to array");
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["old_code"], "</div></section></main>");
+        assert_eq!(
+            updates[0]["replace_block"],
+            "<div>ok</div></section></main>"
+        );
+        assert_eq!(cleaned.trim(), "Now comparison matrix.");
+    }
+
+    #[test]
+    fn test_extract_inline_tool_calls_minimax_sentinel_rejects_mid_param_truncation() {
+        let input = r#"]<]minimax[>[<invoke name="write_file">]<]minimax[>[<path>a.txt]<]minimax[>[</path>]<]minimax[>[<content>partial truncated"#;
+        let (_, calls) = extract_inline_tool_calls(input);
+        assert!(
+            calls.is_empty(),
+            "Must NOT execute a half-truncated file payload whose argument tag never closed"
+        );
     }
 
     #[test]

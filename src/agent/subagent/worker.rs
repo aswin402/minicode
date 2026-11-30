@@ -726,7 +726,7 @@ impl SubagentWorker {
                 })
                 .cloned()
                 .collect();
-            let (pruned_subagent_tools, est_subagent_tokens_saved) =
+            let (pruned_subagent_tools, mut est_subagent_tokens_saved) =
                 crate::context::budget::economy::MiniEconomy::prune_inactive_schemas(
                     &main_root,
                     &mut filtered_tools,
@@ -1024,10 +1024,13 @@ impl SubagentWorker {
                 if last_prompt_tokens > soft_compact_threshold
                     && messages.len() > crate::constants::MIN_COMPACTABLE_MESSAGES
                 {
-                    let _ = crate::context::budget::micro_compact::MicroCompactor::compact_messages(
-                        &mut messages,
-                        1,
-                    );
+                    let mc_metrics =
+                        crate::context::budget::micro_compact::MicroCompactor::compact_messages(
+                            &mut messages,
+                            1,
+                        );
+                    est_subagent_tokens_saved =
+                        est_subagent_tokens_saved.saturating_add(mc_metrics.tokens_saved_estimate);
                     let cutoff = messages
                         .len()
                         .saturating_sub(crate::constants::MINIPUB_COMPACT_PRESERVE_RECENT_MSGS);
@@ -1314,24 +1317,76 @@ impl SubagentWorker {
                 let mut iteration_text = String::new();
                 let mut pending_tool_calls: Vec<ToolCall> = Vec::new();
                 let mut stalled = false;
+                let mut stall_reason = String::new();
+                let mut thought_loop_aborted = false;
+                let mut in_thought_block = false;
+                let mut thought_chars_this_turn: usize = 0;
+                let mut visible_chars_this_turn: usize = 0;
                 let mut stream_error: Option<crate::error::MinicodeError> = None;
                 let mut turn_usage_reported = false;
+
+                // Enforce BOTH a per-chunk inactivity timeout AND a hard per-turn wall-clock deadline
+                // so a runaway `<thought>` reasoning loop that keeps emitting tokens every second
+                // cannot reset `last_activity_secs` indefinitely past `inactivity_timeout`.
+                let max_turn_wall = if is_synthesis_turn {
+                    inactivity_timeout.min(std::time::Duration::from_secs(180))
+                } else {
+                    inactivity_timeout
+                };
+                let turn_wall_deadline = tokio::time::Instant::now() + max_turn_wall;
+                // Generous hard ceiling (~24k reasoning tokens) paired with algorithmic n-gram
+                // repetition detection so legitimate deep multi-file synthesis thinking finishes
+                // cleanly while degenerate thought loops abort early.
+                const MAX_SYNTHESIS_THOUGHT_ONLY_CHARS: usize = 96_000;
+                const THOUGHT_LOOP_CHECK_MIN_CHARS: usize = 16_000;
+                const THOUGHT_LOOP_CHECK_STEP_CHARS: usize = 4_096;
+                let mut next_thought_loop_check = THOUGHT_LOOP_CHECK_MIN_CHARS;
 
                 loop {
                     if self.cancel_flag.load(Ordering::SeqCst) {
                         break;
                     }
 
-                    let next_chunk = tokio::time::timeout(inactivity_timeout, stream.next()).await;
+                    let now_inst = tokio::time::Instant::now();
+                    let remaining_wall = turn_wall_deadline.saturating_duration_since(now_inst);
+                    if remaining_wall.is_zero() {
+                        tracing::warn!(
+                            minipub_id = %id,
+                            max_turn_wall_secs = max_turn_wall.as_secs(),
+                            "MiniPub turn exceeded total wall-clock timeout"
+                        );
+                        stalled = true;
+                        stall_reason = format!(
+                            "exceeded {}s single-turn wall-clock timeout",
+                            max_turn_wall.as_secs()
+                        );
+                        break;
+                    }
+
+                    let step_timeout = inactivity_timeout.min(remaining_wall);
+                    let next_chunk = tokio::time::timeout(step_timeout, stream.next()).await;
                     let chunk_opt = match next_chunk {
                         Ok(opt) => opt,
                         Err(_) => {
+                            let hit_wall = tokio::time::Instant::now() >= turn_wall_deadline;
                             tracing::warn!(
                                 minipub_id = %id,
-                                inactivity_timeout_secs = inactivity_timeout.as_secs(),
-                                "MiniPub stream stalled between tokens"
+                                timeout_secs = step_timeout.as_secs(),
+                                hit_wall,
+                                "MiniPub stream stalled or exceeded wall-clock deadline"
                             );
                             stalled = true;
+                            stall_reason = if hit_wall {
+                                format!(
+                                    "exceeded {}s single-turn wall-clock timeout",
+                                    max_turn_wall.as_secs()
+                                )
+                            } else {
+                                format!(
+                                    "stalled for >{}s without activity",
+                                    inactivity_timeout.as_secs()
+                                )
+                            };
                             break;
                         }
                     };
@@ -1343,8 +1398,47 @@ impl SubagentWorker {
                     match chunk_res {
                         Ok(StreamChunk::Delta(delta)) => {
                             iteration_text.push_str(&delta);
+                            if delta.contains("<thought>") || delta.contains("<think>") {
+                                in_thought_block = true;
+                            }
+                            if in_thought_block {
+                                thought_chars_this_turn =
+                                    thought_chars_this_turn.saturating_add(delta.len());
+                                if delta.contains("</thought>") || delta.contains("</think>") {
+                                    in_thought_block = false;
+                                }
+                            } else if !delta.trim().is_empty() {
+                                visible_chars_this_turn =
+                                    visible_chars_this_turn.saturating_add(delta.trim().len());
+                            }
                             if let Ok(mut info) = self.info.try_write() {
                                 info.last_activity_secs = now_unix_secs();
+                            }
+                            if is_synthesis_turn
+                                && visible_chars_this_turn == 0
+                                && pending_tool_calls.is_empty()
+                            {
+                                let hit_ceiling =
+                                    thought_chars_this_turn >= MAX_SYNTHESIS_THOUGHT_ONLY_CHARS;
+                                let hit_repetition =
+                                    if thought_chars_this_turn >= next_thought_loop_check {
+                                        next_thought_loop_check = thought_chars_this_turn
+                                            .saturating_add(THOUGHT_LOOP_CHECK_STEP_CHARS);
+                                        detect_thought_repetition_loop(&iteration_text)
+                                    } else {
+                                        false
+                                    };
+                                if hit_ceiling || hit_repetition {
+                                    tracing::warn!(
+                                        minipub_id = %id,
+                                        thought_chars = thought_chars_this_turn,
+                                        hit_ceiling,
+                                        hit_repetition,
+                                        "Aborting runaway thought-only synthesis stream"
+                                    );
+                                    thought_loop_aborted = true;
+                                    break;
+                                }
                             }
                         }
                         Ok(StreamChunk::ToolCallProgress { name, .. }) => {
@@ -1391,7 +1485,11 @@ impl SubagentWorker {
                 }
 
                 if let Some(err) = stream_error {
-                    if iteration_text.is_empty() && pending_tool_calls.is_empty() {
+                    // Any mid-stream provider error (e.g. HTTP 502/500/429 or premature disconnect)
+                    // with no completed tool calls means the response was truncated mid-flight —
+                    // even if partial preamble/thought text was already streamed. Retry cleanly or
+                    // fail explicitly rather than mistaking the partial preamble for a final report!
+                    if pending_tool_calls.is_empty() {
                         if provider_retry_count < crate::constants::DEFAULT_MAX_RETRIES
                             && err.is_retryable_provider_error()
                         {
@@ -1404,6 +1502,7 @@ impl SubagentWorker {
                                 error = %err,
                                 retry = provider_retry_count,
                                 delay_secs,
+                                partial_chars = iteration_text.len(),
                                 "MiniPub stream chunk hit retryable error; backing off before retry"
                             );
                             {
@@ -1445,7 +1544,17 @@ impl SubagentWorker {
                             continue;
                         }
                         success = false;
-                        final_summary = format!("Model stream error: {}", err);
+                        let visible_partial =
+                            crate::agent::prompt::strip_thought_blocks(&iteration_text);
+                        final_summary = if visible_partial.trim().is_empty() {
+                            format!("Model stream error: {}", err)
+                        } else {
+                            format!(
+                                "{}\n\n_[Aborted by mid-stream error: {}]_",
+                                visible_partial.trim(),
+                                err
+                            )
+                        };
                         break;
                     }
                 } else {
@@ -1454,16 +1563,23 @@ impl SubagentWorker {
 
                 if stalled {
                     success = false;
-                    if iteration_text.is_empty() {
-                        final_summary = format!(
-                            "MiniPub stream stalled for >{}s without activity.",
+                    let reason_text = if stall_reason.is_empty() {
+                        format!(
+                            "stalled for >{}s without activity",
                             inactivity_timeout.as_secs()
-                        );
+                        )
+                    } else {
+                        stall_reason
+                    };
+                    let visible_partial =
+                        crate::agent::prompt::strip_thought_blocks(&iteration_text);
+                    if visible_partial.trim().is_empty() {
+                        final_summary = format!("MiniPub stream {}.", reason_text);
                     } else {
                         final_summary = format!(
-                            "{}\n\n_[Aborted after {}s stream stall]_",
-                            iteration_text,
-                            inactivity_timeout.as_secs()
+                            "{}\n\n_[Aborted: MiniPub stream {}]_",
+                            visible_partial.trim(),
+                            reason_text
                         );
                     }
                     break;
@@ -1515,14 +1631,25 @@ impl SubagentWorker {
                             messages.push(Message::assistant(clean_iteration_text));
                             break;
                         }
-                        if synthesis_nudges < 2 {
+                        if synthesis_nudges < 1 {
                             synthesis_nudges += 1;
                             turns_executed = turns_executed.saturating_sub(1);
-                            if !iteration_text.trim().is_empty() {
-                                messages.push(Message::assistant(iteration_text));
+                            // Cap reasoning effort on the synthesis retry so reasoning models
+                            // emit the visible final report promptly instead of looping in thoughts.
+                            if options.reasoning_effort.is_none() {
+                                options.reasoning_effort = Some("low".to_string());
+                            }
+                            if options.thinking_budget.is_none() {
+                                options.thinking_budget = Some(1024);
+                            }
+                            // Never echo a multi-thousand-token thought loop back into history; it
+                            // primes the model to repeat the exact same internal monologue.
+                            if !thought_loop_aborted && !iteration_text.trim().is_empty() {
+                                let capped: String = iteration_text.chars().take(600).collect();
+                                messages.push(Message::assistant(capped));
                             }
                             messages.push(Message::user(
-                                "[System: Your synthesis turn returned no visible report (only internal thoughts or a tool call while tools are disabled). Do NOT call any tools — output your complete visible final report now and end with `STATUS: DONE` or `STATUS: DONE_WITH_CONCERNS`.]".to_string(),
+                                "[System: Your synthesis turn returned no visible report (only internal thoughts or a tool call while tools are disabled). Do NOT call any tools and keep internal thoughts brief — output your complete visible final report now and end with `STATUS: DONE` or `STATUS: DONE_WITH_CONCERNS`.]".to_string(),
                             ));
                             continue;
                         }
@@ -1863,8 +1990,13 @@ impl SubagentWorker {
                             )
                             .await;
 
-                        // Record step into ephemeral transcript
+                        // Record step into ephemeral transcript and keep live in-memory snapshot fresh
+                        // so `minitask(action="transcript")` works for running workers, not just finished ones.
                         transcript.add_step(step_record);
+                        transcript.turns_executed = turns_executed;
+                        transcript.total_tokens = tokens_used;
+                        crate::agent::subagent::transcript::get_global_transcript_store()
+                            .store(transcript.clone(), None);
 
                         // Reset tool telemetry after execution & update activity heartbeat
                         {
@@ -1998,10 +2130,13 @@ impl SubagentWorker {
                             crate::context::auto_compact::AutoCompactor::strip_older_reasoning(
                                 &mut messages,
                             );
-                            let _ = crate::context::budget::micro_compact::MicroCompactor::compact_messages(
-                                &mut messages,
-                                2,
-                            );
+                            let mc_metrics =
+                                crate::context::budget::micro_compact::MicroCompactor::compact_messages(
+                                    &mut messages,
+                                    2,
+                                );
+                            est_subagent_tokens_saved = est_subagent_tokens_saved
+                                .saturating_add(mc_metrics.tokens_saved_estimate);
                             let cutoff = messages
                                 .len()
                                 .saturating_sub(crate::constants::COMPACT_PRESERVE_RECENT_MESSAGES);
@@ -2047,10 +2182,16 @@ impl SubagentWorker {
                 let info = self.info.read().await;
                 matches!(info.state, SubagentState::Terminated)
             };
-            if final_summary.trim().is_empty() && !last_preamble_text.trim().is_empty() {
+            let missing_final_report = final_summary.trim().is_empty();
+            if missing_final_report && !last_preamble_text.trim().is_empty() {
                 final_summary = format!(
-                    "⚠️ Subagent reached its turn/token budget before emitting a final synthesis report.\n\nLast in-progress note: {}\n\nSTATUS: DONE_WITH_CONCERNS",
-                    last_preamble_text.trim()
+                    "⚠️ Subagent reached its turn/token budget before emitting a final synthesis report.\n\nLast in-progress note: {}\n\nSTATUS: {}",
+                    last_preamble_text.trim(),
+                    if !role.is_mutating() || files_modified.is_empty() {
+                        "BLOCKED"
+                    } else {
+                        "DONE_WITH_CONCERNS"
+                    }
                 );
             }
             if was_cancelled {
@@ -2058,6 +2199,21 @@ impl SubagentWorker {
                 if final_summary.trim().is_empty() {
                     final_summary =
                         "Subagent execution was canceled before completion.".to_string();
+                }
+            } else if missing_final_report && (!role.is_mutating() || files_modified.is_empty()) {
+                // A read-only worker (e.g. Reviewer/Scout/Architect) or a mutating worker with
+                // zero edits that exits without ever emitting a visible final report MUST fail
+                // explicitly — never mask a failed synthesis as `success = true` using a Turn-1
+                // preamble like "I'll start by reading...".
+                success = false;
+                if final_summary.trim().is_empty() {
+                    final_summary = format!(
+                        "⚠️ Subagent `{}` ({}) exited after {} turn(s) and {} tool step(s) without producing a visible final report (model returned only internal reasoning or empty output).\n\nSTATUS: BLOCKED",
+                        id,
+                        role.badge(),
+                        turns_executed,
+                        transcript.steps.len()
+                    );
                 }
             } else if role.is_mutating()
                 && files_modified.is_empty()
@@ -2219,6 +2375,7 @@ impl SubagentWorker {
             }
 
             if !browser_was_running_at_start
+                && !dev_registry.is_orchestrator_turn_active()
                 && transcript
                     .steps
                     .iter()
@@ -2412,6 +2569,32 @@ fn extract_screenshot_path_from_output(output: &str) -> Option<&str> {
     } else {
         Some(path)
     }
+}
+
+/// Detects degenerate reasoning loops inside `<thought>` / `<think>` streams using a sliding-window
+/// word 4-gram novelty ratio over the recent tail. Genuine deep multi-file code review reasoning
+/// maintains high n-gram novelty (>0.50), whereas a stuck thought loop repeats clauses verbatim
+/// (novelty < 0.35 over >= 120 4-grams).
+fn detect_thought_repetition_loop(text: &str) -> bool {
+    const WINDOW_BYTES: usize = 8_192;
+    const MIN_SHINGLES: usize = 120;
+    let start = text.floor_char_boundary(text.len().saturating_sub(WINDOW_BYTES));
+    let tail = &text[start..];
+    let words: Vec<String> = tail
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    if words.len() < MIN_SHINGLES + 3 {
+        return false;
+    }
+    let total_shingles = words.len() - 3;
+    let mut unique = std::collections::HashSet::with_capacity(total_shingles.min(2048));
+    for w in words.windows(4) {
+        unique.insert((&w[0], &w[1], &w[2], &w[3]));
+    }
+    // Unique ratio < 35% (i.e. > 65% duplicate 4-word phrases in the last ~1,200 words)
+    unique.len().saturating_mul(100) < total_shingles.saturating_mul(35)
 }
 
 /// Extracts `ImageAttachment`s when the orchestrator or a MiniPub worker invokes `read_file`,
@@ -3107,6 +3290,31 @@ mod tests {
             after_header.starts_with("#### MiniPub `"),
             "Truncated notepad must start cleanly on an entry boundary, not mid-word: {:?}",
             &after_header[..after_header.len().min(80)]
+        );
+    }
+
+    #[test]
+    fn test_minitest91_detect_thought_repetition_loop_distinguishes_deep_review_from_stuck_cycle() {
+        // High-novelty deep multi-file code review thinking must NOT be aborted as a loop
+        let mut genuine = String::new();
+        for i in 0..80 {
+            genuine.push_str(&format!(
+                "Inspecting module_{i}.tsx line {} for accessibility landmarks, keyboard tab order, contrast ratio {} against surface token {}, and verifying handler_{i} cleans up timer_{i}.\n",
+                i * 17 + 3,
+                45 + (i % 40),
+                i * 7 + 11
+            ));
+        }
+        assert!(
+            !detect_thought_repetition_loop(&genuine),
+            "Genuine multi-file review reasoning must not trigger thought repetition abort"
+        );
+
+        // Degenerate repeating monologue MUST be detected and aborted
+        let stuck = "Let me double check index.tsx again to make sure nothing was missed before writing the final summary report. ".repeat(40);
+        assert!(
+            detect_thought_repetition_loop(&stuck),
+            "Repeating degenerate thought loop must be detected"
         );
     }
 

@@ -318,6 +318,36 @@ impl VaultStore {
                             let _ = Self::copy_dir_recursive(&src_sub, &dst_sub);
                         }
                     }
+                    // Also copy sibling Level-3 markdown/text/config documentation files
+                    // (e.g. `implementation.md`, `checklist.md`) alongside `SKILL.md`.
+                    if let Ok(entries) = fs::read_dir(source_dir) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            if !p.is_file() {
+                                continue;
+                            }
+                            let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+                                continue;
+                            };
+                            if fname.eq_ignore_ascii_case("SKILL.md") || fname.starts_with('.') {
+                                continue;
+                            }
+                            let ext_ok =
+                                p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                                    matches!(
+                                        ext.to_ascii_lowercase().as_str(),
+                                        "md" | "txt" | "json" | "yaml" | "yml" | "toml"
+                                    )
+                                });
+                            let size_ok = entry
+                                .metadata()
+                                .map(|m| m.len() <= 512 * 1024)
+                                .unwrap_or(false);
+                            if ext_ok && size_ok {
+                                let _ = fs::copy(&p, target_dir.join(fname));
+                            }
+                        }
+                    }
                 }
             }
         }

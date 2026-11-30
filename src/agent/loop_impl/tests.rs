@@ -1336,14 +1336,29 @@ async fn test_algorithmic_polarity_epoch_universal_async_and_pagerank_reviewer()
         .check_background_kill_guard_for_id(Some(&epoch_proc_id), "vite-dev", true)
         .is_none());
 
-    // Once a NEW user turn advances the epoch (`e2 = e1 + 1`), killing the earlier-epoch daemon
-    // without user authorization is strictly BLOCKED by `TurnEpoch` ownership even when `had_active_background=false`:
+    // A MiniPub worker spawned in the SAME turn epoch (`e1`) can also be stopped by the
+    // orchestrator during the same normal build turn (e.g. runaway worker overwriting edits):
+    let worker_id = crate::dev::models::DevProcessId::from("worker-frontend-1");
+    reg.record_spawn_epoch(&worker_id);
+    assert!(
+        reg.check_background_kill_guard("frontend-1", false)
+            .is_none(),
+        "Orchestrator must be allowed to kill its own same-epoch MiniPub worker"
+    );
+
+    // Once a NEW user turn advances the epoch (`e2 = e1 + 1`), killing earlier-epoch daemons OR
+    // workers without user authorization is strictly BLOCKED by `TurnEpoch` ownership:
     let e2 = reg.advance_turn_epoch();
     assert_eq!(e2, e1 + 1);
     reg.record_user_prompt("add a pricing section", false);
     assert!(reg
         .check_background_kill_guard_for_id(Some(&epoch_proc_id), "vite-dev", true)
         .is_some());
+    assert!(
+        reg.check_background_kill_guard("frontend-1", false)
+            .is_some(),
+        "Cross-epoch worker must remain protected from unauthorized kills"
+    );
     reg.clear_recorded_user_prompt();
     reg.set_orchestrator_turn_active(false);
 

@@ -59,9 +59,15 @@ impl WorkingMemory {
         };
 
         let step_trimmed = step.trim();
-        // Check for numeric index: "1", "2", or "step 1", "task 1", "step #1", "10.", "10. Test and verify...", "10: ..."
-        let target_index: Option<usize> = if let Ok(n) = step_trimmed.parse::<usize>() {
-            Some(n)
+        // Check for numeric index:
+        // - Pure index forms: "1", "2", "step 1", "task 1", "step #1", "1.", "1)"
+        // - Indexed title forms: "10. Test and verify...", "10) ...", "10: ...", "10 - ..."
+        // Note: hyphenated compound words like "3-viewport screenshots" or "2-stage pipeline"
+        // (digit immediately followed by '-' + non-whitespace) are titles, NOT numeric indices.
+        let (target_index, target_index_is_pure): (Option<usize>, bool) = if let Ok(n) =
+            step_trimmed.parse::<usize>()
+        {
+            (Some(n), true)
         } else {
             let lower = step_trimmed.to_ascii_lowercase();
             if let Some(rest) = lower
@@ -70,7 +76,11 @@ impl WorkingMemory {
             {
                 let num_str = rest.trim().trim_start_matches('#').trim();
                 let digits: String = num_str.chars().take_while(|c| c.is_ascii_digit()).collect();
-                digits.parse::<usize>().ok()
+                let trailing = num_str[digits.len()..]
+                    .trim()
+                    .trim_start_matches(['.', ')', ':', '-'])
+                    .trim();
+                (digits.parse::<usize>().ok(), trailing.is_empty())
             } else {
                 let digits: String = step_trimmed
                     .chars()
@@ -78,18 +88,22 @@ impl WorkingMemory {
                     .collect();
                 if !digits.is_empty() {
                     let remainder = &step_trimmed[digits.len()..];
-                    if remainder.starts_with('.')
+                    let is_list_sep = remainder.starts_with('.')
                         || remainder.starts_with(')')
                         || remainder.starts_with(':')
-                        || remainder.starts_with('-')
                         || remainder.starts_with(' ')
-                    {
-                        digits.parse::<usize>().ok()
+                        || remainder == "-"
+                        || remainder.starts_with("- ");
+                    if is_list_sep {
+                        let trailing = remainder
+                            .trim_start_matches(['.', ')', ':', '-', ' '])
+                            .trim();
+                        (digits.parse::<usize>().ok(), trailing.is_empty())
                     } else {
-                        None
+                        (None, false)
                     }
                 } else {
-                    None
+                    (None, false)
                 }
             }
         };
@@ -192,8 +206,11 @@ impl WorkingMemory {
                 return (UpdateFileOutcome::NotFound, None);
             }
 
-            // Determine matching item index in parsed_items
-            let matched_idx = if let Some(idx) = local_target_index {
+            // Determine matching item index in parsed_items.
+            // When the caller passed descriptive text alongside a leading number (e.g. "3. Audit"
+            // or "3 viewport screenshots"), prefer title matching first so reordered steps or
+            // number-prefixed titles never silently resolve to the wrong numeric slot.
+            let resolve_by_index = |idx: usize| -> Option<usize> {
                 let eligible: Vec<usize> = parsed_items
                     .iter()
                     .enumerate()
@@ -207,22 +224,8 @@ impl WorkingMemory {
                 } else {
                     None
                 }
-            } else if local_is_active {
-                parsed_items
-                    .iter()
-                    .position(|(_, item, non_act)| {
-                        !*non_act && item.status == TaskItemStatus::InProgress
-                    })
-                    .or_else(|| {
-                        parsed_items.iter().position(|(_, item, non_act)| {
-                            !*non_act && item.status == TaskItemStatus::Pending
-                        })
-                    })
-            } else if local_is_next {
-                parsed_items.iter().position(|(_, item, non_act)| {
-                    !*non_act && item.status == TaskItemStatus::Pending
-                })
-            } else {
+            };
+            let resolve_by_title = || -> Option<usize> {
                 let find_preferring_uncompleted =
                     |pred: &dyn Fn(&(usize, super::TaskItem, bool)) -> bool| -> Option<usize> {
                         if is_done {
@@ -281,6 +284,31 @@ impl WorkingMemory {
                             .contains(local_raw_step)
                     })
                 })
+            };
+
+            let matched_idx = if local_is_active {
+                parsed_items
+                    .iter()
+                    .position(|(_, item, non_act)| {
+                        !*non_act && item.status == TaskItemStatus::InProgress
+                    })
+                    .or_else(|| {
+                        parsed_items.iter().position(|(_, item, non_act)| {
+                            !*non_act && item.status == TaskItemStatus::Pending
+                        })
+                    })
+            } else if local_is_next {
+                parsed_items.iter().position(|(_, item, non_act)| {
+                    !*non_act && item.status == TaskItemStatus::Pending
+                })
+            } else if let Some(idx) = local_target_index {
+                if target_index_is_pure {
+                    resolve_by_index(idx)
+                } else {
+                    resolve_by_title().or_else(|| resolve_by_index(idx))
+                }
+            } else {
+                resolve_by_title()
             };
 
             let Some(target_pos) = matched_idx else {
@@ -1441,8 +1469,9 @@ impl WorkingMemory {
         Ok(matched_title)
     }
 
-    /// Mid-flight adaptive mutation: drops an obsolete uncompleted step from the active plan
-    /// while preserving completed `[x]` tasks and rewiring downstream sequential dependencies.
+    /// Mid-flight adaptive mutation: drops an obsolete uncompleted step (or active tactical
+    /// sub-step) from the active plan while preserving completed `[x]` tasks and rewiring
+    /// downstream sequential dependencies.
     pub fn drop_step_in_place(&self, target_step: &str, reason: Option<&str>) -> Result<String> {
         let mut tasks = self
             .read_roadmap_milestones()
@@ -1451,7 +1480,80 @@ impl WorkingMemory {
             .map(|m| m.tasks)
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| self.read_task_plan_tasks());
-        let Some(idx) = Self::resolve_macro_task_index(&tasks, target_step) else {
+
+        // When a tactical sub-plan is active and `target_step` matches a sub-step in `task_plan.md`
+        // (and not a top-level macro step), drop the sub-step cleanly in place.
+        let macro_match = Self::resolve_macro_task_index(&tasks, target_step);
+        if macro_match.is_none() && self.is_tactical_subplan() {
+            let mut sub_tasks = self.read_task_plan_tasks();
+            if let Some(sub_idx) = Self::resolve_macro_task_index(&sub_tasks, target_step) {
+                if sub_tasks[sub_idx].status == TaskItemStatus::Completed {
+                    return Err(ContextError::Memory(format!(
+                        "Sub-step `{}` is already completed (`[x]`) and cannot be dropped.",
+                        sub_tasks[sub_idx].title
+                    ))
+                    .into());
+                }
+                if sub_tasks.len() <= 1 {
+                    return Err(ContextError::Memory(
+                        "Cannot drop the sole remaining sub-step in the tactical sub-plan."
+                            .to_string(),
+                    )
+                    .into());
+                }
+                let removed = sub_tasks.remove(sub_idx);
+                if removed.status == TaskItemStatus::InProgress
+                    && !sub_tasks
+                        .iter()
+                        .any(|t| t.status == TaskItemStatus::InProgress)
+                {
+                    if let Some(next_pending) = sub_tasks
+                        .iter_mut()
+                        .skip(sub_idx)
+                        .find(|t| t.status == TaskItemStatus::Pending)
+                    {
+                        next_pending.status = TaskItemStatus::InProgress;
+                    } else if let Some(any_pending) = sub_tasks
+                        .iter_mut()
+                        .find(|t| t.status == TaskItemStatus::Pending)
+                    {
+                        any_pending.status = TaskItemStatus::InProgress;
+                    }
+                }
+                let sub_title = self
+                    .read_task_plan_title()
+                    .unwrap_or_else(|| "Active Sub-Plan".to_string());
+                let timestamp = Utc::now().format(TIMESTAMP_FORMAT).to_string();
+                let mut md = format!(
+                    "# Sub-Plan: {}\n\n> Updated: {}\n\n## Steps\n\n",
+                    sub_title, timestamp
+                );
+                for st in &sub_tasks {
+                    let marker = match st.status {
+                        TaskItemStatus::Completed => "[x]",
+                        TaskItemStatus::InProgress => "[>]",
+                        TaskItemStatus::Pending => "[ ]",
+                    };
+                    md.push_str(&format!("- {} {}\n", marker, st.title));
+                }
+                fs::write(self.task_plan_path(), md)
+                    .map_err(|e| ContextError::Memory(e.to_string()))?;
+
+                let why = reason.unwrap_or("superseded during implementation");
+                let entry = format!(
+                    "\n- [{}] **Adapted Sub-Plan (-Dropped)**: {} _(reason: {})_\n",
+                    timestamp, removed.title, why
+                );
+                let _ = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.progress_path())
+                    .and_then(|mut f| f.write_all(entry.as_bytes()));
+                return Ok(removed.title);
+            }
+        }
+
+        let Some(idx) = macro_match else {
             return Err(ContextError::Memory(format!(
                 "Could not find plan step matching `{}` to drop.",
                 target_step

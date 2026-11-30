@@ -622,7 +622,6 @@ async fn dispatch_cdp_method(
 
         // ── Core Domain Enable / No-Op Acknowledgements ──────────────────────
         "Page.enable"
-        | "Page.bringToFront"
         | "Page.setLifecycleEventsEnabled"
         | "Runtime.enable"
         | "DOM.enable"
@@ -635,8 +634,30 @@ async fn dispatch_cdp_method(
         | "Fetch.continueRequest"
         | "Fetch.fulfillRequest"
         | "Fetch.failRequest"
-        | "Emulation.setTouchEmulationEnabled"
-        | "Emulation.setFocusEmulationEnabled" => Ok(json!({})),
+        | "Emulation.setTouchEmulationEnabled" => Ok(json!({})),
+
+        "Page.bringToFront" | "Emulation.setFocusEmulationEnabled" => {
+            let enabled = if method == "Page.bringToFront" {
+                true
+            } else {
+                params
+                    .get("enabled")
+                    .or_else(|| params.get("enable"))
+                    .and_then(|v| {
+                        v.as_bool()
+                            .or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))
+                    })
+                    .unwrap_or(true)
+            };
+            let (tx, rx) = oneshot::channel();
+            send_to_target(
+                engine,
+                target_scope,
+                BrowserBackendCmd::SetFocusEmulation { enabled, reply: tx },
+            )?;
+            let _ = rx.await;
+            Ok(json!({}))
+        }
 
         "Emulation.setEmulatedMedia" => {
             let media = params
@@ -668,6 +689,24 @@ async fn dispatch_cdp_method(
                 BrowserBackendCmd::SetEmulatedMedia {
                     media,
                     features,
+                    reply: tx,
+                },
+            )?;
+            let _ = rx.await;
+            Ok(json!({}))
+        }
+
+        "Emulation.setScriptExecutionDisabled" => {
+            let disabled = params
+                .get("value")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (tx, rx) = oneshot::channel();
+            send_to_target(
+                engine,
+                target_scope,
+                BrowserBackendCmd::SetScriptExecutionDisabled {
+                    disabled,
                     reply: tx,
                 },
             )?;

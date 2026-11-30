@@ -780,6 +780,28 @@ impl VaultSkill {
                 }
             }
         }
+        // Also include sibling Level-3 markdown/text documentation files alongside `SKILL.md`
+        // (e.g. `implementation.md`, `checklist.md`, `rubric.md`).
+        if let Ok(entries) = std::fs::read_dir(skill_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if fname.eq_ignore_ascii_case("SKILL.md") || fname.starts_with('.') {
+                    continue;
+                }
+                if p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "txt"))
+                {
+                    resources.push(fname.to_string());
+                }
+            }
+        }
         resources.sort();
         resources.dedup();
         resources

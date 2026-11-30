@@ -705,7 +705,12 @@ impl SecretRedactor {
             {
                 p += 1;
             }
-            if p - val_start >= 8 {
+            let val = &input[val_start..p];
+            if p - val_start >= 8
+                && !Self::is_dotted_identifier_chain(val)
+                && !(val.contains('(')
+                    && (val.contains(')') || val.contains('\'') || val.contains('"')))
+            {
                 return Some(ScanMatch {
                     end: p,
                     replacement: REDACTED_PLACEHOLDER,
@@ -723,7 +728,12 @@ impl SecretRedactor {
             {
                 p += 1;
             }
-            if p - val_start >= 16 {
+            let val = &input[val_start..p];
+            let followed_by_call = bytes.get(p) == Some(&b'(');
+            if p - val_start >= 16
+                && (quote.is_some()
+                    || (!followed_by_call && !Self::is_dotted_identifier_chain(val)))
+            {
                 if let Some(q) = quote {
                     if bytes.get(p) == Some(&q) {
                         p += 1;
@@ -817,6 +827,56 @@ impl SecretRedactor {
         .any(|cue| key.contains(cue))
     }
 
+    /// Returns true if `val` is a pure dotted member-access identifier chain (e.g.
+    /// `req.headers.authToken`, `state.metrics.tokensIn`) with >= 2 ASCII identifier segments and
+    /// no digits or token-encoding symbols (`-`, `+`, `/`, `=`).
+    fn is_dotted_identifier_chain(val: &str) -> bool {
+        if !val.contains('.') {
+            return false;
+        }
+        let mut segments = 0usize;
+        for seg in val.split('.') {
+            let bytes = seg.as_bytes();
+            if bytes.is_empty()
+                || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+                || !bytes.iter().all(|&b| b.is_ascii_alphabetic() || b == b'_')
+            {
+                return false;
+            }
+            segments += 1;
+        }
+        segments >= 2
+    }
+
+    /// Returns true if an unquoted RHS assignment slice is syntactically a source-code expression
+    /// (function call, indexing, quotes, operator expression, or dotted property chain) rather than
+    /// an opaque hardcoded secret literal.
+    fn is_unquoted_code_expression(val: &str) -> bool {
+        val.bytes().any(|b| {
+            matches!(
+                b,
+                b'(' | b')'
+                    | b'\''
+                    | b'"'
+                    | b'`'
+                    | b'['
+                    | b']'
+                    | b'{'
+                    | b'}'
+                    | b'<'
+                    | b'>'
+                    | b'?'
+                    | b'!'
+                    | b'&'
+                    | b'|'
+                    | b'*'
+                    | b','
+                    | b';'
+                    | b':'
+            )
+        }) || Self::is_dotted_identifier_chain(val)
+    }
+
     fn is_high_entropy_secret_value(val: &str) -> bool {
         if val.len() < SECRET_ENTROPY_MIN_LEN
             || val.contains("[REDACTED")
@@ -905,7 +965,9 @@ impl SecretRedactor {
                                 })
                                 .unwrap_or(rhs_trimmed.len());
                             let candidate = &rhs_trimmed[..val_end];
-                            if Self::is_high_entropy_secret_value(candidate) {
+                            if !Self::is_unquoted_code_expression(candidate)
+                                && Self::is_high_entropy_secret_value(candidate)
+                            {
                                 let buf = match &mut out {
                                     Some(existing) => {
                                         existing.push('\n');
@@ -970,6 +1032,29 @@ impl SecretRedactor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_does_not_redact_js_dom_or_member_access_expressions() {
+        let r = SecretRedactor::patterns_only();
+        let dom_line = "var tokensIn = document.getElementById('sim-tokens');";
+        assert_eq!(
+            r.redact(dom_line),
+            dom_line,
+            "Unquoted DOM lookup assigned to a variable containing 'token' must not be redacted"
+        );
+        let dom_out = "var tokensOut = document.getElementById('sim-tokens-out');";
+        assert_eq!(r.redact(dom_out), dom_out);
+        let member_chain = "const authToken = req.headers.authorizationHeader;";
+        assert_eq!(r.redact(member_chain), member_chain);
+        let pwd_call = "const password = document.getElementById('login-password');";
+        assert_eq!(r.redact(pwd_call), pwd_call);
+
+        // Real unquoted and quoted secrets MUST still be redacted
+        let real_env = "API_TOKEN=x9K2mP7qR4vW8zL3nB6jF1hD";
+        assert!(r.redact(real_env).contains("[REDACTED]"));
+        let real_quoted = r#"const api_token = "x9K2mP7qR4vW8zL3nB6jF1hD";"#;
+        assert!(r.redact(real_quoted).contains("[REDACTED]"));
+    }
 
     #[test]
     fn test_redact_openai_key() {

@@ -81,6 +81,14 @@ pub enum BrowserBackendCmd {
         features: Vec<(String, String)>,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    SetScriptExecutionDisabled {
+        disabled: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    SetFocusEmulation {
+        enabled: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     SetViewport {
         width: u32,
         height: u32,
@@ -386,6 +394,7 @@ struct Gear0Tab {
     suspended: bool,
     init_scripts: Vec<(String, String)>,
     emulated_media: EmulatedMediaState,
+    script_execution_disabled: bool,
 }
 
 #[derive(Debug, Default)]
@@ -548,6 +557,23 @@ enum WebKitActorCmd {
         features: Vec<(String, String)>,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    SetScriptExecutionDisabled {
+        target_id: String,
+        disabled: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    SetFocusEmulation {
+        target_id: String,
+        enabled: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    DispatchNativeKey {
+        target_id: String,
+        event_type: String,
+        key: String,
+        modifiers: u32,
+        reply: oneshot::Sender<bool>,
+    },
     SetViewport {
         width: u32,
         height: u32,
@@ -674,6 +700,7 @@ impl SupervisorState {
                         suspended: false,
                         init_scripts: Vec::new(),
                         emulated_media: EmulatedMediaState::default(),
+                        script_execution_disabled: false,
                     },
                 );
                 self.active_target_id = "main".to_string();
@@ -714,6 +741,15 @@ impl SupervisorState {
                                 target_id: tid.clone(),
                                 media: tab.emulated_media.media.clone(),
                                 features: tab.emulated_media.features.clone(),
+                                reply: tx,
+                            });
+                            let _ = rx.await;
+                        }
+                        if tab.script_execution_disabled {
+                            let (tx, rx) = oneshot::channel();
+                            let _ = wk.send(WebKitActorCmd::SetScriptExecutionDisabled {
+                                target_id: tid.clone(),
+                                disabled: true,
                                 reply: tx,
                             });
                             let _ = rx.await;
@@ -1125,6 +1161,7 @@ async fn run_adaptive_supervisor(
             suspended: false,
             init_scripts: Vec::new(),
             emulated_media: EmulatedMediaState::default(),
+            script_execution_disabled: false,
         },
     );
 
@@ -1625,6 +1662,33 @@ async fn handle_supervisor_cmd(sup: &mut SupervisorState, cmd: BrowserBackendCmd
             }
         }
 
+        BrowserBackendCmd::SetScriptExecutionDisabled { disabled, reply } => {
+            let target_id = sup.active_target_id.clone();
+            sup.active_tab_mut().script_execution_disabled = disabled;
+            if let Some(ref wk) = sup.webkit {
+                let _ = wk.send(WebKitActorCmd::SetScriptExecutionDisabled {
+                    target_id,
+                    disabled,
+                    reply,
+                });
+            } else {
+                let _ = reply.send(Ok(()));
+            }
+        }
+
+        BrowserBackendCmd::SetFocusEmulation { enabled, reply } => {
+            let target_id = sup.active_target_id.clone();
+            if let Some(ref wk) = sup.webkit {
+                let _ = wk.send(WebKitActorCmd::SetFocusEmulation {
+                    target_id,
+                    enabled,
+                    reply,
+                });
+            } else {
+                let _ = reply.send(Ok(()));
+            }
+        }
+
         BrowserBackendCmd::SetViewport {
             width,
             height,
@@ -1873,14 +1937,38 @@ async fn handle_supervisor_cmd(sup: &mut SupervisorState, cmd: BrowserBackendCmd
             reply,
         } => {
             if sup.ensure_gear1().await.unwrap_or(false) {
-                let ev_json = serde_json::to_string(&event_type)
-                    .unwrap_or_else(|_| "\"keyDown\"".to_string());
-                let key_json = serde_json::to_string(&key).unwrap_or_else(|_| "\"\"".to_string());
-                let code_json = serde_json::to_string(&code).unwrap_or_else(|_| "\"\"".to_string());
-                let expr = format!(
-                    "window.__minibrowse ? window.__minibrowse.dispatchKeyboard({ev_json}, {key_json}, {code_json}, {modifiers}) : false"
-                );
-                let _ = sup.eval_webkit_unwrapped(expr).await;
+                // Deliver native GTK focus-in + GDK_KEY_PRESS first so WebKit2GTK activates
+                // real keyboard focus modality (`document.hasFocus() === true`, `:focus`, and
+                // `:focus-visible`) in headless offscreen mode; fall back to synthetic JS when
+                // the key isn't handled natively.
+                let mut handled_natively = false;
+                if let Some(ref wk) = sup.webkit {
+                    let (ktx, krx) = oneshot::channel();
+                    if wk
+                        .send(WebKitActorCmd::DispatchNativeKey {
+                            target_id: sup.active_target_id.clone(),
+                            event_type: event_type.clone(),
+                            key: key.clone(),
+                            modifiers,
+                            reply: ktx,
+                        })
+                        .is_ok()
+                    {
+                        handled_natively = krx.await.unwrap_or(false);
+                    }
+                }
+                if !handled_natively {
+                    let ev_json = serde_json::to_string(&event_type)
+                        .unwrap_or_else(|_| "\"keyDown\"".to_string());
+                    let key_json =
+                        serde_json::to_string(&key).unwrap_or_else(|_| "\"\"".to_string());
+                    let code_json =
+                        serde_json::to_string(&code).unwrap_or_else(|_| "\"\"".to_string());
+                    let expr = format!(
+                        "window.__minibrowse ? window.__minibrowse.dispatchKeyboard({ev_json}, {key_json}, {code_json}, {modifiers}) : false"
+                    );
+                    let _ = sup.eval_webkit_unwrapped(expr).await;
+                }
             }
             let _ = reply.send(Ok(()));
         }
@@ -2223,6 +2311,7 @@ async fn handle_supervisor_cmd(sup: &mut SupervisorState, cmd: BrowserBackendCmd
                     suspended: false,
                     init_scripts: Vec::new(),
                     emulated_media: EmulatedMediaState::default(),
+                    script_execution_disabled: false,
                 },
             );
             sup.active_target_id = tid.clone();
@@ -2823,6 +2912,7 @@ struct WebKitTabSlot {
     frozen_title: String,
     init_scripts: Vec<(String, String)>,
     emulated_media: EmulatedMediaState,
+    script_execution_disabled: bool,
 }
 
 struct WebKitActorState {
@@ -3315,6 +3405,194 @@ unsafe fn attach_gui_window_signals(
     }
 }
 
+const GDK_KEY_PRESS: c_int = 8;
+const GDK_KEY_RELEASE: c_int = 9;
+const GDK_FOCUS_CHANGE: c_int = 12;
+
+#[repr(C)]
+struct GdkEventFocus {
+    event_type: c_int,
+    window: *mut c_void,
+    send_event: i8,
+    in_focus: i16,
+}
+
+#[repr(C)]
+struct GdkEventKey {
+    event_type: c_int,
+    window: *mut c_void,
+    send_event: i8,
+    time: u32,
+    state: u32,
+    keyval: u32,
+    length: c_int,
+    string: *mut c_char,
+    hardware_keycode: u16,
+    group: u8,
+    is_modifier: u32,
+}
+
+/// Maps W3C/CDP key names to X11/GDK keyvals and Linux evdev/X11 hardware keycodes so headless
+/// WebKit2GTK receives authentic keyboard events (triggering native `:focus-visible`).
+fn map_cdp_key_to_gdk(key: &str, modifiers: u32) -> Option<(u32, u16)> {
+    let shift = (modifiers & 8) != 0;
+    match key {
+        "Tab" => Some((if shift { 0xfe20 } else { 0xff09 }, 23)),
+        "Enter" | "Return" => Some((0xff0d, 36)),
+        "Escape" | "Esc" => Some((0xff1b, 9)),
+        " " | "Space" | "Spacebar" => Some((0x0020, 65)),
+        "Backspace" => Some((0xff08, 22)),
+        "Delete" => Some((0xffff, 119)),
+        "ArrowLeft" => Some((0xff51, 113)),
+        "ArrowUp" => Some((0xff52, 111)),
+        "ArrowRight" => Some((0xff53, 114)),
+        "ArrowDown" => Some((0xff54, 116)),
+        "Home" => Some((0xff50, 110)),
+        "End" => Some((0xff57, 115)),
+        "PageUp" => Some((0xff55, 112)),
+        "PageDown" => Some((0xff56, 117)),
+        s if s.chars().count() == 1 => {
+            let ch = s.chars().next()?;
+            if ch.is_ascii() && !ch.is_ascii_control() {
+                Some((ch as u32, 0))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Activates or clears GTK/GDK window focus on a `WebKitWebView` (critical in headless
+/// `GtkOffscreenWindow` mode where no X11/Wayland compositor sends `GDK_FOCUS_CHANGE`,
+/// otherwise `document.hasFocus()` stays `false` and `:focus` / `:focus-visible` never match).
+unsafe fn apply_webkit_focus_state(
+    api: &WebKitGtkApi,
+    window: *mut c_void,
+    webview: *mut c_void,
+    focused: bool,
+) {
+    if webview.is_null() {
+        return;
+    }
+    if let Some(set_can_focus) = api.gtk_widget_set_can_focus {
+        set_can_focus(webview, 1);
+    }
+    if focused {
+        if let Some(grab_focus) = api.gtk_widget_grab_focus {
+            grab_focus(webview);
+        }
+    }
+    let gdk_win = api
+        .gtk_widget_get_window
+        .map(|f| {
+            let w = f(webview);
+            if !w.is_null() {
+                w
+            } else if !window.is_null() {
+                f(window)
+            } else {
+                ptr::null_mut()
+            }
+        })
+        .unwrap_or(ptr::null_mut());
+    if let (Some(ev_new), Some(ev_free), Some(widget_event)) =
+        (api.gdk_event_new, api.gdk_event_free, api.gtk_widget_event)
+    {
+        if !gdk_win.is_null() {
+            let raw = ev_new(GDK_FOCUS_CHANGE);
+            if !raw.is_null() {
+                let ev = raw as *mut GdkEventFocus;
+                if let Some(g_ref) = api.g_object_ref {
+                    g_ref(gdk_win);
+                }
+                (*ev).window = gdk_win;
+                (*ev).send_event = 1;
+                (*ev).in_focus = if focused { 1 } else { 0 };
+                let _ = widget_event(webview, raw);
+                ev_free(raw);
+            }
+        }
+    }
+}
+
+unsafe fn dispatch_native_gdk_key(
+    api: &WebKitGtkApi,
+    window: *mut c_void,
+    webview: *mut c_void,
+    event_type: &str,
+    key: &str,
+    modifiers: u32,
+) -> bool {
+    if webview.is_null() {
+        return false;
+    }
+    let Some((keyval, hw_keycode)) = map_cdp_key_to_gdk(key, modifiers) else {
+        return false;
+    };
+    apply_webkit_focus_state(api, window, webview, true);
+    let gdk_win = api
+        .gtk_widget_get_window
+        .map(|f| {
+            let w = f(webview);
+            if !w.is_null() {
+                w
+            } else if !window.is_null() {
+                f(window)
+            } else {
+                ptr::null_mut()
+            }
+        })
+        .unwrap_or(ptr::null_mut());
+    let (Some(ev_new), Some(ev_free), Some(widget_event)) =
+        (api.gdk_event_new, api.gdk_event_free, api.gtk_widget_event)
+    else {
+        return false;
+    };
+    if gdk_win.is_null() {
+        return false;
+    }
+    let gdk_kind = if event_type.eq_ignore_ascii_case("keyUp") {
+        GDK_KEY_RELEASE
+    } else {
+        GDK_KEY_PRESS
+    };
+    let mut gdk_state = 0u32;
+    if (modifiers & 8) != 0 {
+        gdk_state |= 1; // GDK_SHIFT_MASK
+    }
+    if (modifiers & 2) != 0 {
+        gdk_state |= 1 << 2; // GDK_CONTROL_MASK
+    }
+    if (modifiers & 1) != 0 {
+        gdk_state |= 1 << 3; // GDK_MOD1_MASK (Alt)
+    }
+    if (modifiers & 4) != 0 {
+        gdk_state |= 1 << 26; // GDK_SUPER_MASK (Meta)
+    }
+    let raw = ev_new(gdk_kind);
+    if raw.is_null() {
+        return false;
+    }
+    let ev = raw as *mut GdkEventKey;
+    if let Some(g_ref) = api.g_object_ref {
+        g_ref(gdk_win);
+    }
+    (*ev).window = gdk_win;
+    (*ev).send_event = 1;
+    (*ev).time = 0;
+    (*ev).state = gdk_state;
+    (*ev).keyval = keyval;
+    (*ev).length = 0;
+    (*ev).string = ptr::null_mut();
+    (*ev).hardware_keycode = hw_keycode;
+    (*ev).group = 0;
+    (*ev).is_modifier = 0;
+    let handled = widget_event(webview, raw) != 0;
+    ev_free(raw);
+    handled
+}
+
 unsafe fn create_webkit_tab_slot(
     state: &mut WebKitActorState,
     target_id: &str,
@@ -3367,6 +3645,9 @@ unsafe fn create_webkit_tab_slot(
         (state.api.gtk_widget_set_size_request)(webview, w_i32, h_i32);
         (state.api.gtk_container_add)(window, webview);
         (state.api.gtk_widget_show_all)(window);
+        if !start_gui_win {
+            apply_webkit_focus_state(&state.api, window, webview, true);
+        }
     }
 
     let state_ptr = state as *mut WebKitActorState;
@@ -3388,6 +3669,7 @@ unsafe fn create_webkit_tab_slot(
             frozen_title: String::new(),
             init_scripts: Vec::new(),
             emulated_media: EmulatedMediaState::default(),
+            script_execution_disabled: false,
         },
     );
 }
@@ -4395,6 +4677,88 @@ unsafe fn handle_webkit_command(state: &mut WebKitActorState, cmd: WebKitActorCm
                 }
             }
             let _ = reply.send(Ok(()));
+        }
+        WebKitActorCmd::SetScriptExecutionDisabled {
+            target_id,
+            disabled,
+            reply,
+        } => {
+            let tid = if state.tabs.contains_key(&target_id) {
+                target_id
+            } else {
+                state.active_target_id.clone()
+            };
+            if let Some(slot) = state.tabs.get_mut(&tid) {
+                slot.script_execution_disabled = disabled;
+                if !slot.webview.is_null() {
+                    let settings = (state.api.webkit_web_view_get_settings)(slot.webview);
+                    let enable_flag: c_int = if disabled { 0 } else { 1 };
+                    // Prefer `enable-javascript-markup` so page `<script>` tags, external JS,
+                    // inline `on*` handlers, and `javascript:` URLs are disabled (activating
+                    // `<noscript>` fallbacks) while CDP `Runtime.evaluate` / bridge DOM inspection
+                    // continues working on the no-JS page.
+                    if let Some(set_markup_js) =
+                        state.api.webkit_settings_set_enable_javascript_markup
+                    {
+                        set_markup_js(settings, enable_flag);
+                    } else if let Some(set_js) = state.api.webkit_settings_set_enable_javascript {
+                        set_js(settings, enable_flag);
+                    }
+                }
+            }
+            let _ = reply.send(Ok(()));
+        }
+        WebKitActorCmd::SetFocusEmulation {
+            target_id,
+            enabled,
+            reply,
+        } => {
+            let tid = if state.tabs.contains_key(&target_id) {
+                target_id
+            } else {
+                state.active_target_id.clone()
+            };
+            if let Some(slot) = state.tabs.get(&tid) {
+                apply_webkit_focus_state(&state.api, slot.window, slot.webview, enabled);
+                for _ in 0..8 {
+                    if (state.api.gtk_main_iteration_do)(0) == 0 {
+                        break;
+                    }
+                }
+            }
+            let _ = reply.send(Ok(()));
+        }
+        WebKitActorCmd::DispatchNativeKey {
+            target_id,
+            event_type,
+            key,
+            modifiers,
+            reply,
+        } => {
+            let tid = if state.tabs.contains_key(&target_id) {
+                target_id
+            } else {
+                state.active_target_id.clone()
+            };
+            let handled = if let Some(slot) = state.tabs.get(&tid) {
+                let ok = dispatch_native_gdk_key(
+                    &state.api,
+                    slot.window,
+                    slot.webview,
+                    &event_type,
+                    &key,
+                    modifiers,
+                );
+                for _ in 0..8 {
+                    if (state.api.gtk_main_iteration_do)(0) == 0 {
+                        break;
+                    }
+                }
+                ok
+            } else {
+                false
+            };
+            let _ = reply.send(handled);
         }
         WebKitActorCmd::SetViewport {
             width,
@@ -5447,6 +5811,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_minitest91_map_cdp_key_to_gdk_supports_tab_shift_tab_and_nav_keys() {
+        assert_eq!(map_cdp_key_to_gdk("Tab", 0), Some((0xff09, 23)));
+        assert_eq!(map_cdp_key_to_gdk("Tab", 8), Some((0xfe20, 23))); // Shift+Tab -> ISO_Left_Tab
+        assert_eq!(map_cdp_key_to_gdk("Enter", 0), Some((0xff0d, 36)));
+        assert_eq!(map_cdp_key_to_gdk("Escape", 0), Some((0xff1b, 9)));
+        assert_eq!(map_cdp_key_to_gdk("ArrowDown", 0), Some((0xff54, 116)));
+        assert_eq!(map_cdp_key_to_gdk("a", 0), Some(('a' as u32, 0)));
+    }
+
+    #[test]
     fn test_wrap_init_script_iife_isolates_top_level_consts() {
         let src = "const _mm = window.matchMedia.bind(window); window.__ok = true;";
         let wrapped = wrap_init_script_iife(src);
@@ -5491,6 +5865,7 @@ mod tests {
                 suspended: true,
                 init_scripts: Vec::new(),
                 emulated_media: EmulatedMediaState::default(),
+                script_execution_disabled: false,
             },
         );
         let mut sup = SupervisorState {

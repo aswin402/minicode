@@ -518,7 +518,7 @@ pub(crate) async fn execute_await_workers_with_default_mode(
     Ok(out)
 }
 
-pub(crate) fn execute_transcript_drilldown(
+pub(crate) async fn execute_transcript_drilldown(
     id_raw: &str,
     step_index: Option<usize>,
     max_lines: Option<usize>,
@@ -547,6 +547,33 @@ pub(crate) fn execute_transcript_drilldown(
             Ok(t.format_overview(Some(50)))
         }
     } else {
+        // Fallback for active in-flight workers before their first tool step completes:
+        // surface live pool status + worker log tail instead of claiming no transcript exists.
+        if let Some(pool) = crate::agent::subagent::try_get_global_subagent_pool() {
+            if let Some(info) = pool.get_subagent(id).await {
+                let dev_reg = crate::dev::registry::get_global_dev_registry();
+                let log_id =
+                    crate::dev::models::DevProcessId::from_string(format!("worker-{}", id));
+                let recent_logs = dev_reg.logs(&log_id, 30, None).await.unwrap_or_default();
+                let mut out = format!(
+                    "⏳ {} `{}` ({}) is currently {:?} (Turns: {}/{}, Tokens: {}/{}, Status: {}).",
+                    label,
+                    info.id,
+                    info.role.badge(),
+                    info.state,
+                    info.turns_executed,
+                    info.max_turns,
+                    info.tokens_used,
+                    info.token_budget,
+                    info.status_message.as_deref().unwrap_or("Running")
+                );
+                if !recent_logs.is_empty() {
+                    out.push_str("\n\n### Live Worker Log Tail\n");
+                    out.push_str(&recent_logs.join("\n"));
+                }
+                return Ok(out);
+            }
+        }
         Ok(format!(
             "ℹ No execution transcript found for {} `{}`. Available: {:?}",
             label,
@@ -1017,6 +1044,7 @@ pub async fn dispatch(
                         workspace_root,
                         "subagent",
                     )
+                    .await
                 }
                 "update" | "modify" | "configure" => {
                     let mut changes = Vec::new();
@@ -1269,6 +1297,7 @@ pub async fn dispatch(
                 workspace_root,
                 "subagent",
             )
+            .await
         }.await),
         _ => None,
     }

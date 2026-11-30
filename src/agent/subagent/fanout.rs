@@ -65,6 +65,38 @@ impl FanoutTaskItem {
         config
     }
 
+    /// Applies parallel-wave shared-resource isolation when `wave_size > 1` and this worker owns
+    /// scoped `file_boundaries`: strips singleton `browser_*` tools (unless the role is `Tester`
+    /// or the task prompt explicitly requests browser/screenshot verification), bounds auto-scaled
+    /// `max_turns` against 56-turn preview spin loops, and returns the prompt with a concise
+    /// parallel-wave coordination note.
+    pub fn apply_parallel_wave_isolation(
+        &self,
+        config: &mut SubagentConfig,
+        wave_size: usize,
+    ) -> String {
+        if wave_size <= 1 || self.file_boundaries.is_empty() || self.role == SubagentRole::Tester {
+            return self.task.clone();
+        }
+        let lower = self.task.to_ascii_lowercase();
+        let explicitly_wants_browser = lower.contains("browser_")
+            || lower.contains("screenshot")
+            || lower.contains("minibrowse")
+            || lower.contains("playwright")
+            || lower.contains("visual qa");
+        if explicitly_wants_browser {
+            return self.task.clone();
+        }
+        config.tool_whitelist.retain(|t| !t.starts_with("browser_"));
+        if !config.explicit_max_turns {
+            config.max_turns = config.max_turns.min(24);
+        }
+        format!(
+            "{}\n\n[Parallel Wave Coordination]: You are one of {} parallel workers editing scoped files. Do NOT launch dev servers (`bun run dev`, `vite`, `npm run dev`, `&`/`nohup`) or run live browser previews — multiple concurrent workers would collide on the dev-server port and shared browser tab. Verify your assigned files with fast static checks (`tsc`, `eslint`, `cargo check`, unit tests) and report `STATUS: DONE` promptly so the orchestrator runs one unified browser QA pass.",
+            self.task, wave_size
+        )
+    }
+
     /// Resolves whether this fanout worker should run in a dedicated Git worktree.
     pub fn should_isolate_worktree(&self, minipub_cfg: &crate::config::MiniPubConfig) -> bool {
         let explicit_isolate = match self.workspace_mode {

@@ -611,10 +611,25 @@ pub async fn dispatch(
                             content
                         ));
                     } else {
+                        let available = skill.discover_bundled_resources();
+                        let avail_hint = if available.is_empty() {
+                            "No bundled resources exist for this skill (call `vault_show(name)` without `file_path` to read `SKILL.md`).".to_string()
+                        } else {
+                            format!(
+                                "Available bundled resources: {}",
+                                available
+                                    .iter()
+                                    .take(20)
+                                    .map(|r| format!("`{}`", r))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        };
                         return Err(ToolError::ExecutionFailed(format!(
-                            "Bundled resource '{}' not found or outside skill directory for skill '{}'",
+                            "Bundled resource '{}' not found or outside skill directory for skill '{}'. {}",
                             rel_path.trim(),
-                            skill.name
+                            skill.name,
+                            avail_hint
                         ))
                         .into());
                     }

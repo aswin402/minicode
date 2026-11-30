@@ -577,6 +577,32 @@ pub async fn dispatch(
                 }
                 let _ = registry.refresh_telemetry_cache().await;
 
+                // Never report "launched successfully" when a newly spawned daemon crashed or exited
+                // with a non-zero error code during startup (e.g. Vite instance lock / port error).
+                let crashed_on_startup = matches!(
+                    live_summary.status,
+                    crate::dev::models::DevProcessStatus::Exited(Some(code)) if code != 0
+                ) || matches!(
+                    live_summary.status,
+                    crate::dev::models::DevProcessStatus::Killed
+                );
+                if crashed_on_startup {
+                    let crash_logs = registry
+                        .logs(&summary.id, 25, None)
+                        .await
+                        .unwrap_or_default();
+                    let log_excerpt = if crash_logs.is_empty() {
+                        "(no stderr/stdout captured)".to_string()
+                    } else {
+                        crash_logs.join("\n")
+                    };
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "Development process '{}' ({}) exited immediately during startup (Status: {:?}).\nRecent output:\n{}",
+                        live_summary.name, live_summary.id, live_summary.status, log_excerpt
+                    ))
+                    .into());
+                }
+
                 let mut active_ports = live_summary.ports.clone();
                 if let Some(PortResolution::Shifted {
                     requested,
@@ -623,11 +649,13 @@ pub async fn dispatch(
                             resolved_host, p, resolved_host
                         ));
                     }
-                } else if let Some(p) = target_port {
-                    msg.push_str(&format!(
-                        "\n• ⏳ TCP Warming Up: Port {} detected; dev server is still compiling/starting. If navigating immediately, brief delay may occur.",
-                        p
-                    ));
+                } else if live_summary.status.is_alive() {
+                    if let Some(p) = target_port {
+                        msg.push_str(&format!(
+                            "\n• ⏳ TCP Warming Up: Port {} detected; dev server is still compiling/starting. If navigating immediately, brief delay may occur.",
+                            p
+                        ));
+                    }
                 }
 
                 for (old_id, old_name, old_ports) in &replaced_frontends {
@@ -1056,6 +1084,7 @@ pub async fn dispatch(
                     workspace_root,
                     "MiniPub",
                 )
+                .await
             }
             "workers" | "minipubs" => {
                 let pool = crate::agent::subagent::get_global_subagent_pool(workspace_root);

@@ -342,6 +342,11 @@ impl AgentLoop {
         }
 
         if let Some(ref m) = metrics {
+            let saved = m.tokens_before.saturating_sub(m.tokens_after);
+            if saved > 0 {
+                self.turn_pruned_tokens_saved
+                    .fetch_add(saved, std::sync::atomic::Ordering::Relaxed);
+            }
             self.compactor
                 .write_continuity_ledger(&self.workspace_root, &self.session_id);
             if m.tier >= 2 {

@@ -904,6 +904,9 @@ impl CommandProfile {
                 let trimmed_tok = tok.trim_matches(['"', '\'']);
                 if !tok.starts_with('-')
                     && !trimmed_tok.starts_with('$')
+                    && !trimmed_tok.starts_with("/dev/")
+                    && !trimmed_tok.contains("://")
+                    && !trimmed_tok.starts_with('%')
                     && !tok
                         .chars()
                         .all(|c| c.is_ascii_digit() || c == '.' || c == 's')
@@ -929,11 +932,30 @@ impl CommandProfile {
                     Self::SERVER_ACTIONS.contains(&a) || Self::SERVER_PROGRAMS.contains(&a)
                 });
 
-            selected_program = prog_slug.clone();
-            selected_action = seg_action;
-            has_meta_flag = seg_meta_flag;
-            selected_inline_eval = seg_inline_eval && !seg_is_server;
-            selected_is_final_fg = last_fg_idx.is_none_or(|last_idx| seg_idx == last_idx);
+            // Do not let trailing diagnostic/shell-control builtins (`echo`, `printf`, `true`, etc.)
+            // overwrite a substantive command already seen earlier in a loop or compound script
+            // (e.g. `for u in ...; do curl ...; echo "$u"; done` -> slug `curl`, not `echo`).
+            let is_diagnostic_builtin = matches!(
+                prog_slug.as_str(),
+                "echo"
+                    | "printf"
+                    | "true"
+                    | "false"
+                    | "cd"
+                    | "pwd"
+                    | "export"
+                    | "unset"
+                    | "set"
+                    | "sleep"
+                    | "wait"
+            );
+            if selected_program.is_empty() || !is_diagnostic_builtin {
+                selected_program = prog_slug.clone();
+                selected_action = seg_action;
+                has_meta_flag = seg_meta_flag;
+                selected_inline_eval = seg_inline_eval && !seg_is_server;
+                selected_is_final_fg = last_fg_idx.is_none_or(|last_idx| seg_idx == last_idx);
+            }
             if seg_server_flag {
                 has_server_flag = true;
             }
@@ -2301,6 +2323,16 @@ grep -c "FeatureTabs" FeatureTabs.tsx"#;
             )
             .to_string(),
             "Browser"
+        );
+    }
+
+    #[test]
+    fn test_minitest90_shell_loop_with_trailing_echo_preserves_substantive_command_slug() {
+        let cmd = r#"for u in https://example.com https://example.org; do code=$(curl -s -o /dev/null -w "%{http_code}" "$u"); echo "$u -> $code"; done"#;
+        let slug = derive_dynamic_command_slug(cmd);
+        assert_eq!(
+            slug, "curl",
+            "Shell loop with curl + trailing echo must derive slug 'curl', not 'echo'"
         );
     }
 

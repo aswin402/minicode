@@ -4288,6 +4288,58 @@ fn test_minitest64_dev_server_boot_smoke_structural_container_stem_and_reopened_
 }
 
 #[test]
+fn test_minitest90_update_progress_hyphenated_leading_digit_title_and_substep_drop() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "minicode_test_minitest90_prog_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&temp_dir).unwrap();
+    let wm = WorkingMemory::new(&temp_dir);
+
+    let steps = vec!["Build page".to_string(), "Cross-viewport QA".to_string()];
+    wm.init_plan("Landing Page", &steps).unwrap();
+    wm.update_progress("1", "Completed").unwrap();
+
+    // Activate tactical sub-plan under Step 2 whose FIRST substep starts with `3-`
+    wm.init_tactical_subplan(
+        "Cross-viewport QA",
+        &[
+            "3-viewport screenshots".to_string(),
+            "Console + network sweep".to_string(),
+            "Banned-token audit".to_string(),
+            "JS-absent render check".to_string(),
+        ],
+    )
+    .unwrap();
+
+    // Completing `"3-viewport screenshots"` must complete substep #1, NOT substep #3 ("Banned-token audit")
+    wm.update_progress("3-viewport screenshots", "Completed")
+        .unwrap();
+    let sub_tasks = wm.read_task_plan_tasks();
+    assert_eq!(sub_tasks[0].title, "3-viewport screenshots");
+    assert_eq!(sub_tasks[0].status, TaskItemStatus::Completed);
+    assert_eq!(sub_tasks[2].title, "Banned-token audit");
+    assert_eq!(
+        sub_tasks[2].status,
+        TaskItemStatus::Pending,
+        "Substep #3 must NOT be mistakenly completed by leading '3-' in substep #1's title"
+    );
+
+    // Dropping an uncompleted tactical sub-step must succeed in-place
+    let dropped = wm
+        .drop_step_in_place("JS-absent render check", Some("verified via static HTML"))
+        .unwrap();
+    assert_eq!(dropped, "JS-absent render check");
+    let remaining = wm.read_task_plan_tasks();
+    assert_eq!(remaining.len(), 3);
+    assert!(remaining
+        .iter()
+        .all(|t| t.title != "JS-absent render check"));
+
+    fs::remove_dir_all(temp_dir).ok();
+}
+
+#[test]
 fn test_minitest65_failed_power_verify_does_not_close_substep_and_summary_preserves_macro_counts() {
     let temp_dir =
         std::env::temp_dir().join(format!("minicode_test_minitest65_{}", uuid::Uuid::new_v4()));
