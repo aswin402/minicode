@@ -257,24 +257,66 @@ pub struct SkillOutcomeStats {
     pub verify_failures: u64,
     #[serde(default)]
     pub last_used_unix_secs: u64,
+    /// Number of times this skill has been refined/patched via `vault_update`.
+    #[serde(default)]
+    pub patches_applied: u64,
 }
 
 impl SkillOutcomeStats {
+    /// Total verification outcomes recorded for this skill.
+    #[must_use]
+    pub const fn total_verifications(&self) -> u64 {
+        self.verify_first_pass
+            .saturating_add(self.verify_after_heal)
+            .saturating_add(self.verify_failures)
+    }
+
+    /// Bayesian `Beta(2, 1)` smoothed verification pass rate in `[0.0, 1.0]`.
+    #[must_use]
+    pub fn smoothed_pass_rate(&self) -> f64 {
+        let total = self.total_verifications();
+        if total == 0 {
+            return 2.0 / 3.0;
+        }
+        let weighted_success =
+            (self.verify_first_pass as f64) + 0.5 * (self.verify_after_heal as f64) + 2.0;
+        weighted_success / ((total as f64) + 3.0)
+    }
+
+    /// Returns `true` when empirical telemetry indicates this skill's instructions may be
+    /// outdated or counterproductive, evaluated via a single Laplace `Beta(1, 1)` posterior
+    /// pass-rate threshold (`< 0.45` with at least 2 recorded verification outcomes).
+    #[must_use]
+    pub fn is_degraded(&self) -> bool {
+        let total = self.total_verifications();
+        if total < 2 {
+            return false;
+        }
+        let posterior_mean =
+            ((self.verify_first_pass as f64) + 0.5 * (self.verify_after_heal as f64) + 1.0)
+                / ((total as f64) + 2.0);
+        posterior_mean < 0.45
+    }
+
+    /// Resets degraded failure/heal counters after the skill has been patched via `vault_update`,
+    /// giving the refined instructions a clean empirical slate while keeping activation history.
+    pub fn reset_after_patch(&mut self, now_unix_secs: u64) {
+        self.verify_failures = 0;
+        self.verify_after_heal = 0;
+        self.patches_applied = self.patches_applied.saturating_add(1);
+        self.last_used_unix_secs = now_unix_secs;
+    }
+
     /// Computes a bounded Bayesian Beta(2, 1) empirical utility adjustment in `[-2.5, +2.2]`
     /// combined with exponential staleness decay for unused auto-learned skills (>30 days idle).
     #[must_use]
     pub fn empirical_utility_bonus(&self, is_auto_learned: bool, now_unix_secs: u64) -> f64 {
-        let total_verifies = self
-            .verify_first_pass
-            .saturating_add(self.verify_after_heal)
-            .saturating_add(self.verify_failures);
+        let total_verifies = self.total_verifications();
 
         let verify_adjustment = if total_verifies == 0 {
             0.0
         } else {
-            let weighted_success =
-                (self.verify_first_pass as f64) + 0.5 * (self.verify_after_heal as f64) + 2.0;
-            let pass_rate = weighted_success / ((total_verifies as f64) + 3.0);
+            let pass_rate = self.smoothed_pass_rate();
             // Neutral baseline at 2/3 (0.667); maps [0.0, 1.0] -> [-2.2, +2.2]
             ((pass_rate - (2.0 / 3.0)) * 5.5).clamp(-2.2, 2.2)
         };

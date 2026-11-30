@@ -824,6 +824,8 @@ impl AgentLoop {
         self.fetch_tracker.clear();
         self.economy_loop_guard.reset();
         self.turn_command_tracker.reset();
+        self.turn_mistake_tracker.reset();
+        self.last_reflection_turn_id = None;
         self.turn_pruned_tools_count
             .store(0, std::sync::atomic::Ordering::Relaxed);
         self.turn_pruned_tokens_saved
@@ -1467,6 +1469,211 @@ impl AgentLoop {
             }
             let _ = event_sender.send(event);
         }
+    }
+
+    /// Runs a silent, strictly bounded (max 2 tool rounds, 25s timeout, ~1K-token isolated context)
+    /// Hermes-style post-turn reflection pass to author a reusable skill, record a non-obvious
+    /// gotcha, or surgically patch a degraded active skill without polluting user chat output or
+    /// invalidating the main conversation's KV prefix cache.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_post_turn_skill_reflection(
+        &self,
+        turn_id: usize,
+        reason: &crate::agent::continual_learning::ReflectionReason,
+        task_headline: &str,
+        turn_files_modified: &[String],
+        degraded_skills: &[(String, crate::vault::models::SkillOutcomeStats)],
+        event_sender: &mpsc::UnboundedSender<AgentEvent>,
+        cancel_token: Option<&tokio_util::sync::CancellationToken>,
+    ) -> usize {
+        use crate::agent::provider::{CompletionOptions, StreamChunk};
+        use tokio_stream::StreamExt;
+
+        const ALLOWED_REFLECTION_TOOLS: &[&str] = &[
+            "vault_search",
+            "vault_show",
+            "vault_create",
+            "vault_update",
+            "vault_gotcha_add",
+        ];
+        const MAX_REFLECTION_ROUNDS: usize = 2;
+        const MAX_CALLS_PER_ROUND: usize = 2;
+        const REFLECTION_TIMEOUT_SECS: u64 = 25;
+
+        let refl_tools: Vec<crate::agent::provider::ToolSchema> =
+            crate::tools::registry::vault_tools::get_schemas()
+                .into_iter()
+                .filter(|s| ALLOWED_REFLECTION_TOOLS.contains(&s.name.as_str()))
+                .collect();
+
+        let active_skills: Vec<String> = self.session_active_skills.iter().cloned().collect();
+        let digest = self.turn_mistake_tracker.format_reflection_digest();
+        let prompt = crate::agent::continual_learning::build_skill_reflection_prompt(
+            reason,
+            task_headline,
+            turn_files_modified,
+            &digest,
+            &active_skills,
+            degraded_skills,
+        );
+
+        let mut refl_messages = vec![Message::user(prompt)];
+        let mut refl_options = CompletionOptions {
+            model: self.config.provider.model.clone(),
+            temperature: 0.15,
+            max_tokens: 1_200,
+            system_instruction: Some(
+                "You are minicode's silent Hermes Continual Skill Evolution reviewer. \
+                 Preserve high signal-to-noise: only create/patch a skill or record a gotcha \
+                 when genuinely reusable across future sessions. Never echo the user's answer \
+                 or include secrets. Reply `NO_SKILL_UPDATE` when nothing merits saving."
+                    .to_string(),
+            ),
+            thinking_budget: self
+                .config
+                .provider
+                .effective_thinking_budget()
+                .map(|b| b.min(1_024)),
+            reasoning_effort: Some("low".to_string()),
+            prompt_cache_key: None,
+            stream: true,
+        };
+        if !self.config.agent.streaming {
+            refl_options.stream = false;
+        }
+
+        let work = async {
+            let mut saved_count = 0usize;
+            for _round in 0..MAX_REFLECTION_ROUNDS {
+                let mut stream = match self
+                    .provider
+                    .stream_completion(&refl_messages, &refl_tools, &refl_options)
+                    .await
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::debug!(error = %e, "Skipped post-turn skill reflection (provider unavailable)");
+                        break;
+                    }
+                };
+
+                let mut text = String::new();
+                let mut pending_calls: Vec<ToolCall> = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    match chunk {
+                        Ok(StreamChunk::Delta(d)) => text.push_str(&d),
+                        Ok(StreamChunk::ToolCallChunk(tc)) => pending_calls.push(tc),
+                        Ok(
+                            StreamChunk::ToolCallProgress { .. }
+                            | StreamChunk::Usage { .. }
+                            | StreamChunk::Done,
+                        ) => {}
+                        Err(e) => {
+                            tracing::debug!(error = %e, "Post-turn skill reflection stream ended early");
+                            break;
+                        }
+                    }
+                }
+
+                let clean_text = crate::agent::prompt::strip_thought_blocks(&text);
+                if pending_calls.is_empty() || clean_text.contains("NO_SKILL_UPDATE") {
+                    break;
+                }
+
+                let capped_calls: Vec<ToolCall> = pending_calls
+                    .into_iter()
+                    .filter(|tc| ALLOWED_REFLECTION_TOOLS.contains(&tc.name.as_str()))
+                    .take(MAX_CALLS_PER_ROUND)
+                    .collect();
+                if capped_calls.is_empty() {
+                    break;
+                }
+
+                refl_messages.push(Message::assistant_with_tools(
+                    clean_text,
+                    capped_calls.clone(),
+                ));
+
+                let mut executed_mutating = false;
+                for tc in capped_calls {
+                    let result_str = match crate::tools::registry::vault_tools::dispatch(
+                        &tc.name,
+                        &tc.arguments,
+                        &self.workspace_root,
+                    )
+                    .await
+                    {
+                        Some(Ok(out)) => {
+                            if crate::tools::registry::vault_tools::is_knowledge_authoring_tool(
+                                &tc.name,
+                            ) {
+                                executed_mutating = true;
+                                saved_count += 1;
+                                let target = tc
+                                    .arguments
+                                    .get("name")
+                                    .or_else(|| tc.arguments.get("trigger"))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(tc.name.as_str())
+                                    .to_string();
+                                let detail = format!("Hermes post-turn reflection ({})", tc.name);
+                                let skill_event = AgentEvent::SkillActivity {
+                                    turn_id,
+                                    action: "saved".to_string(),
+                                    skills: vec![target.clone()],
+                                    detail: Some(detail),
+                                };
+                                let _ = self
+                                    .session_store
+                                    .append_event(&self.session_id, &skill_event);
+                                let _ = event_sender.send(skill_event);
+                                let _ = event_sender.send(AgentEvent::Heartbeat {
+                                    turn_id: Some(turn_id),
+                                    timestamp: chrono::Utc::now().to_rfc3339(),
+                                    status: format!(
+                                        "toast:skill\tSelf-Improved Knowledge\tSaved `{}` via {}",
+                                        target, tc.name
+                                    ),
+                                });
+                            }
+                            out
+                        }
+                        Some(Err(e)) => format!("Error: {}", e),
+                        None => format!("Tool `{}` is unavailable in reflection mode.", tc.name),
+                    };
+                    refl_messages.push(Message::tool_result(tc.id, tc.name, result_str));
+                }
+
+                // If we already wrote/updated knowledge this round, stop cleanly
+                if executed_mutating {
+                    break;
+                }
+            }
+            saved_count
+        };
+
+        let timed = tokio::time::timeout(
+            std::time::Duration::from_secs(REFLECTION_TIMEOUT_SECS),
+            work,
+        );
+        let saved = if let Some(cancel) = cancel_token {
+            tokio::select! {
+                res = timed => res.unwrap_or(0),
+                _ = cancel.cancelled() => 0,
+            }
+        } else {
+            timed.await.unwrap_or(0)
+        };
+        if saved > 0 {
+            tracing::info!(
+                turn_id,
+                saved,
+                "Hermes post-turn skill reflection persisted updated knowledge"
+            );
+        }
+        saved
     }
 }
 

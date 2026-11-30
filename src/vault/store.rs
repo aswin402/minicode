@@ -411,6 +411,59 @@ impl VaultStore {
         }
     }
 
+    /// Resets degraded failure/heal telemetry for `skill_name` after it has been refined/patched.
+    pub fn reset_skill_telemetry_after_patch(&self, skill_name: &str) {
+        let clean = sanitize_skill_name(skill_name);
+        if clean.is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut map = self.load_skill_telemetry();
+        let entry = map.entry(clean).or_default();
+        entry.reset_after_patch(now);
+        self.save_skill_telemetry(&map);
+    }
+
+    /// Returns any skills from `skill_names` whose empirical telemetry is currently degraded
+    /// (sorted by verification failures descending).
+    #[must_use]
+    pub fn find_degraded_skills<I, S>(
+        &self,
+        skill_names: I,
+    ) -> Vec<(String, crate::vault::models::SkillOutcomeStats)>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let telemetry = self.load_skill_telemetry();
+        if telemetry.is_empty() {
+            return Vec::new();
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut degraded = Vec::new();
+        for name in skill_names {
+            let clean = sanitize_skill_name(name.as_ref());
+            if clean.is_empty() || !seen.insert(clean.clone()) {
+                continue;
+            }
+            if let Some(stats) = telemetry.get(&clean) {
+                if stats.is_degraded() {
+                    degraded.push((clean, stats.clone()));
+                }
+            }
+        }
+        degraded.sort_by(|a, b| {
+            b.1.verify_failures
+                .cmp(&a.1.verify_failures)
+                .then_with(|| b.1.verify_after_heal.cmp(&a.1.verify_after_heal))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        degraded
+    }
+
     /// Global deleted skills tombstone file: `~/.config/minicode/vault/deleted_skills.json`
     pub fn global_deleted_skills_file(&self) -> Option<PathBuf> {
         self.global_vault_dir()
@@ -692,16 +745,23 @@ impl VaultStore {
     }
 
     /// Upserts a universal gotcha and returns the persisted record (including updated `occurrence_count`).
+    /// Deduplicates by exact/substring trigger OR digit-insensitive Jaccard stem similarity (`>= 0.60`)
+    /// within the same scope so line-number shifts coalesce rather than creating duplicates.
     pub fn upsert_global_gotcha(&self, mut gotcha: GlobalGotcha) -> Result<GlobalGotcha> {
         let mut gotchas = self.load_global_gotchas();
         let trigger_lower = gotcha.trigger.trim().to_lowercase();
         let scope_lower = gotcha.context_scope.trim().to_lowercase();
 
         let persisted = if let Some(existing) = gotchas.iter_mut().find(|g| {
-            g.context_scope.eq_ignore_ascii_case(&scope_lower)
-                && (g.trigger.eq_ignore_ascii_case(&trigger_lower)
-                    || g.trigger.to_lowercase().contains(&trigger_lower)
-                    || trigger_lower.contains(&g.trigger.to_lowercase()))
+            if !g.context_scope.eq_ignore_ascii_case(&scope_lower) {
+                return false;
+            }
+            let ex_lower = g.trigger.to_lowercase();
+            ex_lower == trigger_lower
+                || ex_lower.contains(&trigger_lower)
+                || trigger_lower.contains(&ex_lower)
+                || crate::vault::ranking::jaccard_stem_similarity(&g.trigger, &gotcha.trigger)
+                    >= 0.60
         }) {
             existing.failed_attempt = gotcha.failed_attempt;
             existing.verified_fix = gotcha.verified_fix;

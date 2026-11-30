@@ -439,6 +439,10 @@ pub struct AgentConfig {
     #[serde(default = "default_true")]
     pub auto_heal: bool,
 
+    /// Hermes-style bounded post-turn skill reflection pass on complex turns or degraded skills
+    #[serde(default = "default_true")]
+    pub self_improve_reflection: bool,
+
     #[serde(default = "default_true")]
     pub streaming: bool,
 
@@ -739,6 +743,7 @@ impl Default for AgentConfig {
             map_tokens: default_map_tokens(),
             warning_threshold: default_warning_threshold(),
             auto_heal: true,
+            self_improve_reflection: true,
             streaming: true,
             caveman_mode: false,
             caveman_level: default_caveman_level(),

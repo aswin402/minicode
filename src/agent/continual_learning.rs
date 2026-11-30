@@ -1,20 +1,502 @@
 //! Autonomous Continual Skill & Gotcha Harvester (Hermes-style Self-Improvement, Zero `/commands`).
 //!
-//! Runs automatically inside `AgentLoop` whenever a task passes verification after one or more
-//! self-healing / verification-barrier recovery iterations (`heal_attempts > 0`):
-//! 1. Resolves technology scope dynamically via [`WorkspaceProfile::language_label_for_path`].
-//! 2. Redacts any credentials via [`SecretRedactor::global`] before persistence.
-//! 3. Upserts the distilled [`GlobalGotcha`] into [`VaultStore`].
-//! 4. When `heal_attempts >= 2` or `occurrence_count >= 2`, autonomously synthesizes/updates a
+//! Captures verified mistake-to-fix lessons from **both**:
+//! 1. **Mid-turn fail → code-diff → pass recoveries** (`TurnMistakeTracker`), AND
+//! 2. **Pre-completion Verification Barrier / Auto-Heal recoveries** (`heal_attempts > 0`).
+//!
+//! For every verified recovery:
+//! 1. Captures the **actual redacted code edit delta** (`-old` → `+new`) instead of generic remediation text.
+//! 2. Resolves technology scope dynamically via [`WorkspaceProfile::language_label_for_path`].
+//! 3. Redacts any credentials via [`SecretRedactor::global`] before persistence.
+//! 4. Upserts the distilled [`GlobalGotcha`] into [`VaultStore`].
+//! 5. When `cycles >= 2` or `occurrence_count >= 2`, autonomously synthesizes/updates a
 //!    project-scoped `SKILL.md` (`.minicode/skills/learned-<scope>-invariants/SKILL.md`), gated
 //!    through `SkillSpectorEngine` so recurring verified fixes become first-class progressive skills.
+//! 6. Records a deduplicated, redacted summary episode into `.minicode/episodic_memory.json`.
+//! 7. Evaluates whether a bounded, low-cost Hermes post-turn skill reflection pass should run
+//!    (e.g., after hard multi-step debugging recoveries or when an active skill has degraded telemetry).
 
+use crate::context::budget::economy::loop_guard::{
+    fingerprint_error_block, is_passive_inspection_command, output_indicates_masked_pipe_failure,
+};
+use crate::context::budget::headroom::AdaptiveSizer;
 use crate::context::workspace_profile::WorkspaceProfile;
 use crate::sandbox::redact::SecretRedactor;
-use crate::vault::models::{sanitize_skill_name, GlobalGotcha, SkillScope};
+use crate::vault::models::{sanitize_skill_name, GlobalGotcha, SkillOutcomeStats, SkillScope};
 use crate::vault::store::VaultStore;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+/// Maximum SimHash Hamming distance for two mid-turn diagnostic failures to coalesce into the same
+/// root error cluster (matching `EditTestLoopGuard`).
+const MISTAKE_SIMHASH_MAX_HAMMING: u32 = 6;
+
+/// Maximum open mid-turn failure clusters tracked concurrently within a turn.
+const MAX_OPEN_FAILURES: usize = 4;
+
+/// Maximum verified mid-turn recoveries buffered per turn.
+const MAX_VERIFIED_RECOVERIES: usize = 6;
+
+/// Maximum recent code-edit deltas buffered for Verification Barrier heal attribution.
+const MAX_HEAL_DELTAS: usize = 4;
+
+/// A compact, redacted summary of an actual code edit applied to resolve an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditFixDelta {
+    pub path: String,
+    pub summary: String,
+}
+
+/// Origin of a verified mistake-to-fix recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoverySource {
+    /// Failed build/test/lint/QA tool mid-turn → code edit → verification succeeded mid-turn.
+    MidTurn,
+    /// Pre-completion Verification Barrier / LSP auto-heal rejected completion → edit → passed.
+    VerificationBarrier,
+}
+
+/// A verified mistake→diff→fix recovery observed during a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedRecovery {
+    pub error_excerpt: String,
+    pub simhash: u64,
+    pub cycles: usize,
+    pub fix_deltas: Vec<EditFixDelta>,
+    pub modified_files: Vec<String>,
+    pub source: RecoverySource,
+}
+
+#[derive(Debug, Clone)]
+struct OpenFailure {
+    simhash: u64,
+    error_excerpt: String,
+    tool_name: String,
+    failed_cycles: usize,
+    recorded_edits: Vec<EditFixDelta>,
+}
+
+/// In-turn algorithmic observer capturing mid-turn failure → code-diff → verified-recovery pairs
+/// and recent heal-cycle edit deltas at 0 extra LLM tokens.
+#[derive(Debug, Clone, Default)]
+pub struct TurnMistakeTracker {
+    open_failures: Vec<OpenFailure>,
+    verified_recoveries: Vec<VerifiedRecovery>,
+    recent_heal_deltas: Vec<EditFixDelta>,
+    total_failures_observed: usize,
+    tracking_barrier_heal: bool,
+}
+
+impl TurnMistakeTracker {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.open_failures.clear();
+        self.verified_recoveries.clear();
+        self.recent_heal_deltas.clear();
+        self.total_failures_observed = 0;
+        self.tracking_barrier_heal = false;
+    }
+
+    /// Marks that the turn has entered a pre-completion Verification Barrier / Auto-Heal retry,
+    /// clearing earlier deltas so subsequent edits are attributed directly to the barrier failure.
+    pub fn begin_barrier_heal_cycle(&mut self) {
+        self.tracking_barrier_heal = true;
+        self.recent_heal_deltas.clear();
+    }
+
+    /// Returns all verified mid-turn recoveries observed so far in this turn.
+    #[must_use]
+    pub fn verified_recoveries(&self) -> &[VerifiedRecovery] {
+        &self.verified_recoveries
+    }
+
+    /// Returns edit deltas captured during Verification Barrier heal iterations.
+    #[must_use]
+    pub fn heal_fix_deltas(&self) -> &[EditFixDelta] {
+        &self.recent_heal_deltas
+    }
+
+    /// Total non-trivial tool failures observed in this turn.
+    #[must_use]
+    pub const fn total_failures_observed(&self) -> usize {
+        self.total_failures_observed
+    }
+
+    /// Observes a completed tool invocation in `AgentLoop::finalize_executed_tool`.
+    pub fn observe_tool_result(
+        &mut self,
+        tool_name: &str,
+        args: &serde_json::Value,
+        success: bool,
+        output: &str,
+        file_before: Option<&str>,
+        workspace_root: &Path,
+    ) {
+        // 1. Successful file mutation: capture compact diff delta for open failures & barrier heals
+        if crate::tools::meta::is_file_mutation(tool_name) && success {
+            if !self.open_failures.is_empty() || self.tracking_barrier_heal {
+                if let Some(delta) =
+                    summarize_mutation_delta(tool_name, args, file_before, workspace_root)
+                {
+                    for open in &mut self.open_failures {
+                        push_unique_delta(&mut open.recorded_edits, delta.clone(), 3);
+                    }
+                    if self.tracking_barrier_heal {
+                        push_unique_delta(&mut self.recent_heal_deltas, delta, MAX_HEAL_DELTAS);
+                    }
+                }
+            }
+            return;
+        }
+
+        let caps = crate::tools::concurrency::tool_capabilities(tool_name);
+        let is_shell = caps.is_shell_exec();
+        let is_verify_or_diag = is_shell || caps.is_verification();
+        if !is_verify_or_diag {
+            return;
+        }
+
+        let exec_cmd = if is_shell {
+            args.get("command")
+                .or_else(|| args.get("cmd"))
+                .and_then(serde_json::Value::as_str)
+        } else {
+            None
+        };
+        if let Some(cmd) = exec_cmd {
+            if is_passive_inspection_command(cmd) {
+                return;
+            }
+        }
+
+        let effective_success = success
+            && !exec_cmd.is_some_and(|cmd| output_indicates_masked_pipe_failure(cmd, output));
+
+        if !effective_success {
+            self.record_failure(tool_name, output);
+            return;
+        }
+
+        // 2. Effective success on a verification/execution tool: resolve any open failure that
+        //    received at least one code edit since failing.
+        if self.open_failures.is_empty() {
+            return;
+        }
+
+        let canonical_tool = crate::tools::meta::canonical_name(tool_name);
+        let mut remaining = Vec::with_capacity(self.open_failures.len());
+        for open in self.open_failures.drain(..) {
+            let open_caps = crate::tools::concurrency::tool_capabilities(&open.tool_name);
+            let open_canonical = crate::tools::meta::canonical_name(&open.tool_name);
+            let compatible_recovery = !open.recorded_edits.is_empty()
+                && (caps.is_verification()
+                    || canonical_tool == open_canonical
+                    || (is_shell && (open_caps.is_shell_exec() || open_caps.is_verification())));
+
+            if compatible_recovery {
+                let modified_files: Vec<String> = open
+                    .recorded_edits
+                    .iter()
+                    .map(|d| d.path.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+
+                // Merge with an existing verified recovery in the same SimHash cluster if present
+                if let Some(existing) = self.verified_recoveries.iter_mut().find(|r| {
+                    AdaptiveSizer::hamming_distance(r.simhash, open.simhash)
+                        <= MISTAKE_SIMHASH_MAX_HAMMING
+                }) {
+                    existing.cycles = existing.cycles.saturating_add(open.failed_cycles);
+                    for d in open.recorded_edits {
+                        push_unique_delta(&mut existing.fix_deltas, d, 3);
+                    }
+                    for f in modified_files {
+                        if !existing.modified_files.contains(&f) {
+                            existing.modified_files.push(f);
+                        }
+                    }
+                } else {
+                    if self.verified_recoveries.len() >= MAX_VERIFIED_RECOVERIES {
+                        self.verified_recoveries.remove(0);
+                    }
+                    self.verified_recoveries.push(VerifiedRecovery {
+                        error_excerpt: open.error_excerpt,
+                        simhash: open.simhash,
+                        cycles: open.failed_cycles,
+                        fix_deltas: open.recorded_edits,
+                        modified_files,
+                        source: RecoverySource::MidTurn,
+                    });
+                }
+            } else {
+                remaining.push(open);
+            }
+        }
+        self.open_failures = remaining;
+    }
+
+    fn record_failure(&mut self, tool_name: &str, output: &str) {
+        let trimmed = output.trim();
+        if trimmed.len() < 16 || is_transient_or_env_noise(trimmed) {
+            return;
+        }
+        let Some((simhash, excerpt)) = fingerprint_error_block(trimmed) else {
+            return;
+        };
+        if excerpt.trim().len() < 12 || is_transient_or_env_noise(&excerpt) {
+            return;
+        }
+        let clean_excerpt = SecretRedactor::global().redact(&excerpt);
+        self.total_failures_observed = self.total_failures_observed.saturating_add(1);
+
+        if let Some(existing) = self.open_failures.iter_mut().find(|f| {
+            AdaptiveSizer::hamming_distance(f.simhash, simhash) <= MISTAKE_SIMHASH_MAX_HAMMING
+        }) {
+            existing.failed_cycles = existing.failed_cycles.saturating_add(1);
+            existing.error_excerpt = clean_excerpt;
+            existing.tool_name = tool_name.to_string();
+            return;
+        }
+
+        if self.open_failures.len() >= MAX_OPEN_FAILURES {
+            self.open_failures.remove(0);
+        }
+        self.open_failures.push(OpenFailure {
+            simhash,
+            error_excerpt: clean_excerpt,
+            tool_name: tool_name.to_string(),
+            failed_cycles: 1,
+            recorded_edits: Vec::new(),
+        });
+    }
+
+    /// Formats a concise redacted digest of mid-turn recoveries & barrier heal deltas for the
+    /// bounded Hermes post-turn skill reflection pass.
+    #[must_use]
+    pub fn format_reflection_digest(&self) -> String {
+        let mut lines = Vec::new();
+        for (idx, rec) in self.verified_recoveries.iter().take(4).enumerate() {
+            let fix_str = format_fix_deltas(&rec.fix_deltas);
+            lines.push(format!(
+                "{}. Error ({} cycle(s)): `{}`\n   Verified Fix: {}",
+                idx + 1,
+                rec.cycles,
+                rec.error_excerpt,
+                fix_str
+            ));
+        }
+        if !self.recent_heal_deltas.is_empty() {
+            lines.push(format!(
+                "Barrier Heal Edits: {}",
+                format_fix_deltas(&self.recent_heal_deltas)
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Inputs evaluated by [`should_trigger_skill_reflection`] after a turn completes cleanly.
+#[derive(Debug, Clone)]
+pub struct ReflectionTriggerInput<'a> {
+    pub enabled: bool,
+    pub turn_id: usize,
+    pub last_reflection_turn_id: Option<usize>,
+    pub tool_calls_count: usize,
+    pub modified_files_count: usize,
+    pub heal_attempts: usize,
+    pub mid_turn_recoveries: usize,
+    pub loop_guard_interventions: usize,
+    pub already_authored_skill_or_gotcha: bool,
+    pub degraded_active_skills: &'a [(String, SkillOutcomeStats)],
+    pub context_utilization_ratio: f32,
+}
+
+/// Reason why a bounded Hermes post-turn skill reflection pass was selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReflectionReason {
+    DegradedSkills(Vec<String>),
+    HardDebuggingRecovery {
+        recoveries: usize,
+        heal_attempts: usize,
+    },
+    ComplexMultiStepTrajectory {
+        tool_calls: usize,
+        files_modified: usize,
+    },
+}
+
+/// Minimum continuous log-linear learning-value score required to trigger a routine
+/// post-turn Hermes reflection pass.
+const REFLECTION_UTILITY_THRESHOLD: f64 = 4.5;
+
+/// Computes a continuous, monotonic learning-value score over turn signals (recoveries, heals,
+/// loop-guard interventions, files modified, and tool steps) without brittle step-cliff cutoffs.
+#[must_use]
+pub fn reflection_learning_score(input: &ReflectionTriggerInput<'_>) -> f64 {
+    let total_recoveries = input
+        .mid_turn_recoveries
+        .saturating_add(usize::from(input.heal_attempts > 0));
+    (total_recoveries as f64) * 2.0
+        + (input.heal_attempts as f64) * 1.25
+        + (input.loop_guard_interventions as f64) * 2.5
+        + ((input.modified_files_count as f64) + 1.0).ln() * 1.4
+        + ((input.tool_calls_count as f64) + 1.0).ln() * 0.85
+}
+
+/// Pure algorithmic gate deciding whether a completed turn warrants a bounded Hermes skill
+/// reflection pass. Guarantees zero overhead on simple turns, respects cooldowns, and skips
+/// whenever the agent already wrote a skill/gotcha or context headroom is tight (`>= 80%`).
+#[must_use]
+pub fn should_trigger_skill_reflection(
+    input: &ReflectionTriggerInput<'_>,
+) -> Option<ReflectionReason> {
+    if !input.enabled || input.already_authored_skill_or_gotcha {
+        return None;
+    }
+    if input.context_utilization_ratio >= 0.80 {
+        return None;
+    }
+
+    // Degraded active skills always qualify (even during cooldown, as long as not same turn)
+    if !input.degraded_active_skills.is_empty() {
+        let names: Vec<String> = input
+            .degraded_active_skills
+            .iter()
+            .take(3)
+            .map(|(n, _)| n.clone())
+            .collect();
+        return Some(ReflectionReason::DegradedSkills(names));
+    }
+
+    // Cooldown: require at least 2 turns between routine reflection passes
+    if let Some(last_turn) = input.last_reflection_turn_id {
+        if input.turn_id.saturating_sub(last_turn) < 2 {
+            return None;
+        }
+    }
+
+    let total_recoveries = input
+        .mid_turn_recoveries
+        .saturating_add(usize::from(input.heal_attempts > 0));
+    if input.modified_files_count == 0
+        && total_recoveries == 0
+        && input.loop_guard_interventions == 0
+    {
+        return None;
+    }
+
+    if reflection_learning_score(input) < REFLECTION_UTILITY_THRESHOLD {
+        return None;
+    }
+
+    if total_recoveries > 0 || input.heal_attempts > 0 || input.loop_guard_interventions > 0 {
+        Some(ReflectionReason::HardDebuggingRecovery {
+            recoveries: total_recoveries,
+            heal_attempts: input.heal_attempts,
+        })
+    } else {
+        Some(ReflectionReason::ComplexMultiStepTrajectory {
+            tool_calls: input.tool_calls_count,
+            files_modified: input.modified_files_count,
+        })
+    }
+}
+
+/// Builds a compact (~600–900 token) standalone reflection prompt for the bounded post-turn pass.
+#[must_use]
+pub fn build_skill_reflection_prompt(
+    reason: &ReflectionReason,
+    task_headline: &str,
+    modified_files: &[String],
+    recovery_digest: &str,
+    active_skills: &[String],
+    degraded_skills: &[(String, SkillOutcomeStats)],
+) -> String {
+    let redactor = SecretRedactor::global();
+    let clean_headline = redactor.redact(task_headline);
+    let files_list = if modified_files.is_empty() {
+        "none".to_string()
+    } else {
+        modified_files
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let reason_line = match reason {
+        ReflectionReason::DegradedSkills(names) => format!(
+            "Degraded active skill telemetry detected: `{}`",
+            names.join("`, `")
+        ),
+        ReflectionReason::HardDebuggingRecovery {
+            recoveries,
+            heal_attempts,
+        } => format!(
+            "Non-trivial debugging recovery ({} verified recovery cycle(s), {} barrier heal(s))",
+            recoveries, heal_attempts
+        ),
+        ReflectionReason::ComplexMultiStepTrajectory {
+            tool_calls,
+            files_modified,
+        } => format!(
+            "Complex multi-step trajectory ({} tool calls across {} files)",
+            tool_calls, files_modified
+        ),
+    };
+
+    let mut prompt = format!(
+        "Hermes Post-Turn Skill & Knowledge Review (silent background pass — your answer was already delivered to the user; do NOT repeat it).\n\n\
+         - **Trigger**: {}\n\
+         - **Completed Task**: {}\n\
+         - **Modified Files**: {}\n",
+        reason_line, clean_headline, files_list
+    );
+
+    if !active_skills.is_empty() {
+        prompt.push_str(&format!(
+            "- **Active Session Skills**: {}\n",
+            active_skills
+                .iter()
+                .take(6)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+
+    if !degraded_skills.is_empty() {
+        prompt.push_str("\n### Degraded Skills Requiring Review\n");
+        for (name, stats) in degraded_skills.iter().take(3) {
+            prompt.push_str(&format!(
+                "- `{}`: {} fail, {} after-heal, {} clean first-pass (inspect via `vault_show` and surgically patch via `vault_update` if instructions are outdated or misleading)\n",
+                name, stats.verify_failures, stats.verify_after_heal, stats.verify_first_pass
+            ));
+        }
+    }
+
+    if !recovery_digest.trim().is_empty() {
+        prompt.push_str(&format!(
+            "\n### Verified Mistake → Fix Recoveries Observed\n{}\n",
+            redactor.redact(recovery_digest)
+        ));
+    }
+
+    prompt.push_str(
+        "\n### Decision Rule (Strict Signal-to-Noise Discipline)\n\
+         1. If a degraded skill had outdated/misleading instructions for this repo, call `vault_show` then `vault_update(name=..., search_block=..., replace_block=...)` to fix it.\n\
+         2. If this turn uncovered a genuinely reusable multi-step workflow or non-obvious architectural pitfall NOT already covered by existing skills, call `vault_create` (concise project skill) or `vault_gotcha_add` (at most 1–2 tool calls total).\n\
+         3. Never save trivial one-off edits, generic advice, or secrets. If nothing is genuinely worth persisting, reply ONLY with `NO_SKILL_UPDATE`.",
+    );
+
+    prompt
+}
 
 /// Autonomous post-verification continual learning engine.
 pub struct ContinualSkillHarvester;
@@ -38,6 +520,177 @@ impl ContinualSkillHarvester {
             heal_attempts,
             last_verification_failure,
         );
+    }
+
+    /// Harvests **both** Verification Barrier recoveries (grounded with actual `EditFixDelta`s)
+    /// and mid-turn fail → diff → pass recoveries tracked by [`TurnMistakeTracker`].
+    pub fn harvest_turn_recoveries(
+        workspace_root: &Path,
+        turn_files_modified: &[String],
+        heal_attempts: usize,
+        last_verification_failure: Option<&(String, String)>,
+        tracker: &TurnMistakeTracker,
+    ) -> usize {
+        if heal_attempts == 0 && tracker.verified_recoveries().is_empty() {
+            return 0;
+        }
+        let store = VaultStore::new(workspace_root);
+        Self::harvest_turn_recoveries_with_store(
+            &store,
+            turn_files_modified,
+            heal_attempts,
+            last_verification_failure,
+            tracker,
+        )
+    }
+
+    /// Testable entry point harvesting both barrier heals and mid-turn recoveries against an explicit [`VaultStore`].
+    pub fn harvest_turn_recoveries_with_store(
+        store: &VaultStore,
+        turn_files_modified: &[String],
+        heal_attempts: usize,
+        last_verification_failure: Option<&(String, String)>,
+        tracker: &TurnMistakeTracker,
+    ) -> usize {
+        let mut harvested_count = 0usize;
+
+        // 1. Pre-completion Verification Barrier recovery (enriched with actual diff deltas!)
+        if heal_attempts > 0
+            && Self::harvest_barrier_recovery_with_deltas(
+                store,
+                turn_files_modified,
+                heal_attempts,
+                last_verification_failure,
+                tracker.heal_fix_deltas(),
+            )
+        {
+            harvested_count += 1;
+        }
+
+        // 2. Mid-turn fail → code-diff → pass recoveries
+        for rec in tracker.verified_recoveries() {
+            let files = if rec.modified_files.is_empty() {
+                turn_files_modified
+            } else {
+                &rec.modified_files
+            };
+            let tech_scope = Self::resolve_dominant_tech_scope(files);
+            let files_summary = summarize_file_list(files);
+            let redactor = SecretRedactor::global();
+            let clean_trigger = redactor.redact(&rec.error_excerpt);
+            let clean_fix = redactor.redact(&format!(
+                "{} (verified after {} recovery cycle(s))",
+                format_fix_deltas(&rec.fix_deltas),
+                rec.cycles
+            ));
+
+            let gotcha = GlobalGotcha {
+                id: format!("gotcha-{}", uuid::Uuid::new_v4().simple()),
+                trigger: clean_trigger.clone(),
+                context_scope: tech_scope.clone(),
+                failed_attempt: format!("Mid-turn failure on {}: {}", files_summary, clean_trigger),
+                verified_fix: clean_fix,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                occurrence_count: 1,
+            };
+
+            match store.upsert_global_gotcha(gotcha) {
+                Ok(persisted) => {
+                    harvested_count += 1;
+                    if rec.cycles >= 2 || persisted.occurrence_count >= 2 {
+                        tracing::info!(
+                            scope = %tech_scope,
+                            cycles = rec.cycles,
+                            occurrences = persisted.occurrence_count,
+                            "Autonomous ContinualSkillHarvester: promoted mid-turn diff-grounded recovery"
+                        );
+                        Self::synthesize_or_update_project_skill(store, &persisted, files);
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!("Failed to persist mid-turn auto-learned gotcha: {}", e);
+                }
+            }
+        }
+
+        harvested_count
+    }
+
+    /// Automatically records a concise, redacted, deduplicated episode into `.minicode/episodic_memory.json`
+    /// whenever a turn completes cleanly with workspace mutations.
+    pub fn record_turn_episode(
+        workspace_root: &Path,
+        session_id: &str,
+        user_prompt: &str,
+        plan_goal: Option<&str>,
+        turn_files_modified: &[String],
+        tracker: &TurnMistakeTracker,
+    ) -> Option<String> {
+        if turn_files_modified.is_empty() {
+            return None;
+        }
+        let raw_title = plan_goal
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| crate::git::GitCommitService::extract_meaningful_headline(user_prompt))
+            .unwrap_or_else(|| crate::utils::strings::truncate_words(user_prompt.trim(), 100));
+        let title = crate::utils::strings::truncate_ellipsis(raw_title.trim(), 110);
+        if title.len() < 6 {
+            return None;
+        }
+
+        let tech_scope = Self::resolve_dominant_tech_scope(turn_files_modified);
+        let files_summary = summarize_file_list(turn_files_modified);
+
+        let mut summary = format!(
+            "Updated {} ({} file(s), scope: {}).",
+            files_summary,
+            turn_files_modified.len(),
+            tech_scope
+        );
+        if let Some(first_rec) = tracker.verified_recoveries().first() {
+            let fix_str = format_fix_deltas(&first_rec.fix_deltas);
+            summary.push_str(&format!(
+                " Resolved `{}` via: {}",
+                crate::utils::strings::truncate_ellipsis(&first_rec.error_excerpt, 100),
+                crate::utils::strings::truncate_ellipsis(&fix_str, 140)
+            ));
+        } else if !tracker.heal_fix_deltas().is_empty() {
+            summary.push_str(&format!(
+                " Healed via: {}",
+                crate::utils::strings::truncate_ellipsis(
+                    &format_fix_deltas(tracker.heal_fix_deltas()),
+                    140
+                )
+            ));
+        }
+
+        let mut tags = BTreeSet::new();
+        tags.insert(tech_scope.to_ascii_lowercase());
+        for f in turn_files_modified.iter().take(6) {
+            if let Some(tag) = extract_structural_module_tag(Path::new(f)) {
+                tags.insert(tag);
+            }
+        }
+        if !tracker.verified_recoveries().is_empty() {
+            tags.insert("bugfix".to_string());
+        }
+
+        let mut mem =
+            crate::context::memory::episodic::EpisodicMemory::load(workspace_root).ok()?;
+        let ep_id = mem.record_episode_deduped(
+            &title,
+            &summary,
+            tags.into_iter().take(8).collect(),
+            turn_files_modified.iter().take(10).cloned().collect(),
+            session_id,
+        );
+        if let Err(e) = mem.save(workspace_root) {
+            tracing::debug!("Failed to save automatic turn episode: {}", e);
+            return None;
+        }
+        Some(ep_id)
     }
 
     /// Computes the dominant technology scope across `turn_files_modified` by plurality vote,
@@ -68,8 +721,24 @@ impl ContinualSkillHarvester {
         heal_attempts: usize,
         last_verification_failure: Option<&(String, String)>,
     ) {
+        let _ = Self::harvest_barrier_recovery_with_deltas(
+            store,
+            turn_files_modified,
+            heal_attempts,
+            last_verification_failure,
+            &[],
+        );
+    }
+
+    fn harvest_barrier_recovery_with_deltas(
+        store: &VaultStore,
+        turn_files_modified: &[String],
+        heal_attempts: usize,
+        last_verification_failure: Option<&(String, String)>,
+        heal_deltas: &[EditFixDelta],
+    ) -> bool {
         if heal_attempts == 0 {
-            return;
+            return false;
         }
 
         // Skip transient filesystem/binary-stream read diagnostics and single-attempt unattributed retries
@@ -77,42 +746,55 @@ impl ContinualSkillHarvester {
             if fail_reason.contains("Failed to read modified file")
                 || fail_reason.contains("stream did not contain valid UTF-8")
             {
-                return;
+                return false;
             }
         } else if heal_attempts < 2 {
-            return;
+            return false;
         }
 
         let tech_scope = Self::resolve_dominant_tech_scope(turn_files_modified);
+        let files_summary = summarize_file_list(turn_files_modified);
+        let redactor = SecretRedactor::global();
 
-        let files_summary = if turn_files_modified.is_empty() {
-            "workspace".to_string()
+        let concrete_delta_note = if heal_deltas.is_empty() {
+            None
         } else {
-            turn_files_modified
-                .iter()
-                .take(4)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
+            Some(redactor.redact(&format_fix_deltas(heal_deltas)))
         };
 
-        let redactor = SecretRedactor::global();
         let (trigger, failed_attempt, verified_fix) =
             if let Some((fail_reason, remediation)) = last_verification_failure {
                 let clean_fail = redactor.redact(fail_reason);
                 let clean_rem = redactor.redact(remediation);
+                let fix_desc = match concrete_delta_note {
+                    Some(delta_str) => format!(
+                        "{} (verified all gates pass on {})",
+                        delta_str, files_summary
+                    ),
+                    None => format!(
+                        "Applied remediation ({}) and verified all gates pass on {}.",
+                        clean_rem, files_summary
+                    ),
+                };
                 (
                     clean_fail.clone(),
                     format!(
                         "Edit on {} failed verification: {}",
                         files_summary, clean_fail
                     ),
-                    format!(
-                        "Applied remediation ({}) and verified all gates pass on {}.",
-                        clean_rem, files_summary
-                    ),
+                    fix_desc,
                 )
             } else {
+                let fix_desc = match concrete_delta_note {
+                    Some(delta_str) => format!(
+                        "{} (verified all gates pass on {})",
+                        delta_str, files_summary
+                    ),
+                    None => format!(
+                        "Verified all tests, lints, and compiler diagnostics pass on {}.",
+                        files_summary
+                    ),
+                };
                 (
                     format!(
                         "Modifications to {} required {} verification recovery iteration(s)",
@@ -122,10 +804,7 @@ impl ContinualSkillHarvester {
                         "Initial edit did not pass verification gates on {}",
                         files_summary
                     ),
-                    format!(
-                        "Verified all tests, lints, and compiler diagnostics pass on {}.",
-                        files_summary
-                    ),
+                    fix_desc,
                 )
             };
 
@@ -158,7 +837,7 @@ impl ContinualSkillHarvester {
             }
             Err(e) => {
                 tracing::debug!("Failed to persist auto-learned gotcha: {}", e);
-                return;
+                return false;
             }
         };
 
@@ -167,6 +846,7 @@ impl ContinualSkillHarvester {
         if heal_attempts >= 2 || persisted.occurrence_count >= 2 {
             Self::synthesize_or_update_project_skill(store, &persisted, turn_files_modified);
         }
+        true
     }
 
     fn synthesize_or_update_project_skill(
@@ -282,23 +962,215 @@ impl ContinualSkillHarvester {
     }
 }
 
-/// Deduplicates and bounds learned invariant bullets using Jaccard stem-set similarity
-/// ($J(A, B) = |A \cap B| / |A \cup B| \ge 0.60$) so semantically equivalent compiler/test
-/// diagnostics replace stale entries in place rather than accumulating unbounded duplicates.
+fn summarize_file_list(files: &[String]) -> String {
+    if files.is_empty() {
+        "workspace".to_string()
+    } else {
+        files.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// Selects the highest-specificity module identifier from a file path by comparing the leaf file
+/// stem against its owning directory component(s) (favoring higher character-length information
+/// content rather than maintaining hardcoded per-language entrypoint filename lists).
+fn extract_structural_module_tag(path: &Path) -> Option<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        let clean = stem.to_ascii_lowercase();
+        if clean.len() >= 3 && clean.chars().any(|c| c.is_ascii_alphabetic()) {
+            candidates.push(clean);
+        }
+    }
+    if let Some(parent) = path.parent() {
+        for comp in parent.components().rev().take(2) {
+            if let std::path::Component::Normal(os) = comp {
+                if let Some(seg) = os.to_str() {
+                    let clean = seg.to_ascii_lowercase();
+                    if clean.len() >= 4
+                        && !clean.starts_with('.')
+                        && clean.chars().any(|c| c.is_ascii_alphabetic())
+                    {
+                        candidates.push(clean);
+                    }
+                }
+            }
+        }
+    }
+    candidates.into_iter().max_by_key(|s| s.len())
+}
+
+/// Filters out transient binary/cancellation noise and environment/missing-binary shell errors
+/// (delegated directly to `micro_skills::detect_environment_failure_hint` so `MicroSkillStore`
+/// and `TurnMistakeTracker` stay mutually exclusive by construction).
+fn is_transient_or_env_noise(text: &str) -> bool {
+    if crate::context::budget::economy::micro_skills::detect_environment_failure_hint(text)
+        .is_some()
+    {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.contains("failed to read modified file")
+        || lower.contains("stream did not contain valid utf-8")
+        || lower.contains("rejected by user")
+        || lower.contains("cancelled by user")
+}
+
+fn push_unique_delta(buf: &mut Vec<EditFixDelta>, delta: EditFixDelta, cap: usize) {
+    if let Some(existing) = buf.iter_mut().find(|d| d.path == delta.path) {
+        existing.summary = delta.summary;
+        return;
+    }
+    if buf.len() >= cap {
+        buf.remove(0);
+    }
+    buf.push(delta);
+}
+
+fn format_fix_deltas(deltas: &[EditFixDelta]) -> String {
+    if deltas.is_empty() {
+        return "Applied verified code fix".to_string();
+    }
+    deltas
+        .iter()
+        .take(3)
+        .map(|d| format!("{}: {}", d.path, d.summary))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Extracts a concise, redacted code-change summary (`-old` -> `+new`) directly from a file
+/// mutation tool's arguments or before/after file snapshot.
+fn summarize_mutation_delta(
+    tool_name: &str,
+    args: &serde_json::Value,
+    file_before: Option<&str>,
+    workspace_root: &Path,
+) -> Option<EditFixDelta> {
+    let path = crate::tools::param::opt_path(args)?.trim().to_string();
+    if path.is_empty() || path.starts_with(".minicode/") || path.contains("/.minicode/") {
+        return None;
+    }
+    let redactor = SecretRedactor::global();
+
+    // 1. Structured search/replace patch (`patch_file` / `edit_file`)
+    let search_block = args
+        .get("search_block")
+        .or_else(|| args.get("old_str"))
+        .or_else(|| args.get("target"))
+        .and_then(serde_json::Value::as_str);
+    let updated_code = args
+        .get("updated_code")
+        .or_else(|| args.get("new_str"))
+        .or_else(|| args.get("replacement"))
+        .and_then(serde_json::Value::as_str);
+
+    if let (Some(old_s), Some(new_s)) = (search_block, updated_code) {
+        let diff_str = compact_line_diff(old_s, new_s);
+        return Some(EditFixDelta {
+            path,
+            summary: redactor.redact(&diff_str),
+        });
+    }
+
+    // 2. AST symbol replacement (`ast_replace_node` / `ast_refactor`)
+    if let Some(sym) = args
+        .get("symbol")
+        .or_else(|| args.get("symbol_name"))
+        .or_else(|| args.get("node_name"))
+        .and_then(serde_json::Value::as_str)
+    {
+        if !sym.trim().is_empty() {
+            return Some(EditFixDelta {
+                path,
+                summary: redactor.redact(&format!(
+                    "updated symbol `{}` via `{}`",
+                    sym.trim(),
+                    tool_name
+                )),
+            });
+        }
+    }
+
+    // 3. Before/after snapshot diff (e.g. `write_file` overwrite or `multi_edit`)
+    if let Some(before) = file_before {
+        let after_owned = args
+            .get("content")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .or_else(|| std::fs::read_to_string(workspace_root.join(&path)).ok());
+        if let Some(after) = after_owned {
+            let diff_str = compact_line_diff(before, &after);
+            return Some(EditFixDelta {
+                path,
+                summary: redactor.redact(&diff_str),
+            });
+        }
+    }
+
+    Some(EditFixDelta {
+        path,
+        summary: format!("updated via `{}`", tool_name),
+    })
+}
+
+/// Computes a concise, single-line summary of the first minimal changed hunk between `before`
+/// and `after` using Myers diff (`similar::TextDiff::from_lines`).
+fn compact_line_diff(before: &str, after: &str) -> String {
+    use similar::{ChangeTag, TextDiff};
+
+    let diff = TextDiff::from_lines(before, after);
+    for group in diff.grouped_ops(0) {
+        let mut removed: Option<&str> = None;
+        let mut added: Option<&str> = None;
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                let line = change.value().trim();
+                if line.is_empty() {
+                    continue;
+                }
+                match change.tag() {
+                    ChangeTag::Delete if removed.is_none() => removed = Some(line),
+                    ChangeTag::Insert if added.is_none() => added = Some(line),
+                    _ => {}
+                }
+            }
+        }
+        match (removed, added) {
+            (Some(r), Some(a)) => {
+                return format!(
+                    "changed `{}` -> `{}`",
+                    crate::utils::strings::truncate_ellipsis(r, 72),
+                    crate::utils::strings::truncate_ellipsis(a, 72)
+                );
+            }
+            (None, Some(a)) => {
+                return format!(
+                    "added `{}`",
+                    crate::utils::strings::truncate_ellipsis(a, 110)
+                );
+            }
+            (Some(r), None) => {
+                return format!(
+                    "removed `{}`",
+                    crate::utils::strings::truncate_ellipsis(r, 110)
+                );
+            }
+            (None, None) => {}
+        }
+    }
+
+    "updated code block".to_string()
+}
+
+/// Deduplicates and bounds learned invariant bullets using shared digit-insensitive Jaccard
+/// stem similarity ($J(A, B) = |A \cap B| / |A \cup B| \ge 0.60$) so semantically equivalent
+/// compiler/test diagnostics replace stale entries in place rather than accumulating duplicates.
 fn merge_learned_invariant_bullet(
     context_scope: &str,
     existing_instructions: &str,
     new_bullet: &str,
 ) -> String {
     const MAX_BULLETS: usize = 12;
-
-    let stem_set = |text: &str| -> BTreeSet<u64> {
-        crate::vault::ranking::tokenize_with_stems(text)
-            .into_iter()
-            .filter(|(raw, _)| !raw.chars().all(|c| c.is_ascii_digit()))
-            .map(|(_, h)| h)
-            .collect()
-    };
 
     let mut bullets: Vec<String> = existing_instructions
         .split("\n- **Trigger")
@@ -314,13 +1186,9 @@ fn merge_learned_invariant_bullet(
         })
         .collect();
 
-    let new_stems = stem_set(new_bullet);
     let mut replaced = false;
     for existing_b in &mut bullets {
-        let ex_stems = stem_set(existing_b);
-        let inter = new_stems.intersection(&ex_stems).count();
-        let union = new_stems.union(&ex_stems).count().max(1);
-        if (inter as f64 / union as f64) >= 0.60 {
+        if crate::vault::ranking::jaccard_stem_similarity(existing_b, new_bullet) >= 0.60 {
             *existing_b = new_bullet.to_string();
             replaced = true;
             break;
@@ -347,6 +1215,7 @@ fn merge_learned_invariant_bullet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use tempfile::tempdir;
 
     #[test]
@@ -410,5 +1279,295 @@ mod tests {
         let recalled = store.find_relevant_gotchas("TS6133 unused import Sparkles");
         assert_eq!(recalled.len(), 1);
         assert_eq!(recalled[0].context_scope, "TypeScript/React");
+    }
+
+    #[test]
+    fn test_mid_turn_mistake_tracker_captures_diff_grounded_recovery_and_promotes_skill() {
+        let ws = tempdir().unwrap();
+        let global_vault = tempdir().unwrap();
+        let store =
+            VaultStore::new(ws.path()).with_custom_global_vault(global_vault.path().to_path_buf());
+
+        let mut tracker = TurnMistakeTracker::new();
+
+        // Cycle 1: mid-turn test fails on line 14
+        tracker.observe_tool_result(
+            "exec_cmd",
+            &json!({"command": "cargo test"}),
+            false,
+            "error[E0308]: mismatched types at src/billing.rs:14:9 expected `u64`, found `i64`",
+            None,
+            ws.path(),
+        );
+        // Edit 1 (still fails on line 16)
+        tracker.observe_tool_result(
+            "patch_file",
+            &json!({
+                "path": "src/billing.rs",
+                "search_block": "let total: u64 = raw_cents;",
+                "updated_code": "let total: u64 = raw_cents as i64;"
+            }),
+            true,
+            "Patched src/billing.rs",
+            None,
+            ws.path(),
+        );
+        // Cycle 2: same SimHash cluster on line 16
+        tracker.observe_tool_result(
+            "exec_cmd",
+            &json!({"command": "cargo test"}),
+            false,
+            "error[E0308]: mismatched types at src/billing.rs:16:9 expected `u64`, found `i64`",
+            None,
+            ws.path(),
+        );
+        // Edit 2: real fix
+        tracker.observe_tool_result(
+            "patch_file",
+            &json!({
+                "path": "src/billing.rs",
+                "search_block": "let total: u64 = raw_cents as i64;",
+                "updated_code": "let total: u64 = u64::try_from(raw_cents).unwrap_or(0);"
+            }),
+            true,
+            "Patched src/billing.rs",
+            None,
+            ws.path(),
+        );
+        // Verification passes!
+        tracker.observe_tool_result(
+            "exec_cmd",
+            &json!({"command": "cargo test"}),
+            true,
+            "test result: ok. 12 passed; 0 failed",
+            None,
+            ws.path(),
+        );
+
+        assert_eq!(tracker.verified_recoveries().len(), 1);
+        let rec = &tracker.verified_recoveries()[0];
+        assert_eq!(rec.cycles, 2);
+        assert!(rec.fix_deltas[0]
+            .summary
+            .contains("u64::try_from(raw_cents)"));
+
+        // Harvest even when heal_attempts == 0!
+        let harvested = ContinualSkillHarvester::harvest_turn_recoveries_with_store(
+            &store,
+            &["src/billing.rs".to_string()],
+            0,
+            None,
+            &tracker,
+        );
+        assert_eq!(harvested, 1);
+
+        let recalled = store.find_relevant_gotchas("E0308 mismatched types billing");
+        assert_eq!(recalled.len(), 1);
+        assert!(
+            recalled[0]
+                .verified_fix
+                .contains("u64::try_from(raw_cents)"),
+            "verified_fix must capture actual code diff, got: {}",
+            recalled[0].verified_fix
+        );
+
+        // Because cycles == 2, it autonomously synthesizes `.minicode/skills/learned-rust-invariants/SKILL.md`
+        let skill = store.get_skill("learned-rust-invariants").unwrap();
+        assert!(skill.instructions.contains("u64::try_from(raw_cents)"));
+    }
+
+    #[test]
+    fn test_barrier_heal_uses_actual_diff_delta_instead_of_generic_remediation() {
+        let ws = tempdir().unwrap();
+        let global_vault = tempdir().unwrap();
+        let store =
+            VaultStore::new(ws.path()).with_custom_global_vault(global_vault.path().to_path_buf());
+
+        let mut tracker = TurnMistakeTracker::new();
+        tracker.begin_barrier_heal_cycle();
+        tracker.observe_tool_result(
+            "patch_file",
+            &json!({
+                "path": "src/api.ts",
+                "search_block": "return resp.json;",
+                "updated_code": "return await resp.json();"
+            }),
+            true,
+            "Patched src/api.ts",
+            None,
+            ws.path(),
+        );
+
+        let failure = (
+            "src/api.ts:9: error TS2322: Type '() => Promise<any>' is not assignable to type 'User'.".to_string(),
+            "Resolve the compiler/type error reported by LSP diagnostics.".to_string(),
+        );
+        let harvested = ContinualSkillHarvester::harvest_turn_recoveries_with_store(
+            &store,
+            &["src/api.ts".to_string()],
+            1,
+            Some(&failure),
+            &tracker,
+        );
+        assert_eq!(harvested, 1);
+        let recalled = store.find_relevant_gotchas("TS2322 Promise assignable");
+        assert_eq!(recalled.len(), 1);
+        assert!(recalled[0].verified_fix.contains("await resp.json()"));
+        assert!(!recalled[0]
+            .verified_fix
+            .contains("Resolve the compiler/type error"));
+    }
+
+    #[test]
+    fn test_auto_episodic_memory_capture_dedup_and_recall() {
+        let ws = tempdir().unwrap();
+        let mut tracker = TurnMistakeTracker::new();
+        tracker.observe_tool_result(
+            "exec_cmd",
+            &json!({"command": "cargo test"}),
+            false,
+            "error[E0599]: no method named `parse_cookie` found for struct `HeaderMap`",
+            None,
+            ws.path(),
+        );
+        tracker.observe_tool_result(
+            "patch_file",
+            &json!({
+                "path": "src/http/cookies.rs",
+                "search_block": "headers.parse_cookie()",
+                "updated_code": "parse_cookie_header(&headers)"
+            }),
+            true,
+            "ok",
+            None,
+            ws.path(),
+        );
+        tracker.observe_tool_result(
+            "exec_cmd",
+            &json!({"command": "cargo test"}),
+            true,
+            "test result: ok. 5 passed",
+            None,
+            ws.path(),
+        );
+
+        let ep1 = ContinualSkillHarvester::record_turn_episode(
+            ws.path(),
+            "sess-1",
+            "Fix HTTP cookie header parsing in auth middleware",
+            None,
+            &["src/http/cookies.rs".to_string()],
+            &tracker,
+        );
+        assert!(ep1.is_some());
+
+        // Recording the exact same solved task again deduplicates in place
+        let ep2 = ContinualSkillHarvester::record_turn_episode(
+            ws.path(),
+            "sess-2",
+            "Fix HTTP cookie header parsing in auth middleware",
+            None,
+            &["src/http/cookies.rs".to_string()],
+            &tracker,
+        );
+        assert_eq!(ep1, ep2);
+
+        let loaded = crate::context::memory::episodic::EpisodicMemory::load(ws.path()).unwrap();
+        assert_eq!(loaded.episodes.len(), 1);
+        assert!(loaded.episodes[0]
+            .summary
+            .contains("parse_cookie_header(&headers)"));
+
+        let recalled =
+            loaded.format_recall_prompt_block("cookie header parsing auth middleware", 2, 0.30);
+        assert!(recalled.is_some());
+        assert!(recalled.unwrap().contains("<past_session_episodes>"));
+    }
+
+    #[test]
+    fn test_reflection_trigger_gate_is_strict_and_respects_degraded_skills() {
+        let degraded = vec![(
+            "legacy-api".to_string(),
+            SkillOutcomeStats {
+                activations: 5,
+                verify_first_pass: 0,
+                verify_after_heal: 1,
+                verify_failures: 2,
+                last_used_unix_secs: 1_700_000_000,
+                patches_applied: 0,
+            },
+        )];
+        assert!(degraded[0].1.is_degraded());
+
+        // Simple normal turn -> None (zero extra LLM overhead)
+        let simple = ReflectionTriggerInput {
+            enabled: true,
+            turn_id: 3,
+            last_reflection_turn_id: None,
+            tool_calls_count: 4,
+            modified_files_count: 1,
+            heal_attempts: 0,
+            mid_turn_recoveries: 0,
+            loop_guard_interventions: 0,
+            already_authored_skill_or_gotcha: false,
+            degraded_active_skills: &[],
+            context_utilization_ratio: 0.25,
+        };
+        assert_eq!(should_trigger_skill_reflection(&simple), None);
+
+        // Hard debugging turn (2+ recoveries) -> HardDebuggingRecovery
+        let mut hard = simple.clone();
+        hard.mid_turn_recoveries = 2;
+        assert!(matches!(
+            should_trigger_skill_reflection(&hard),
+            Some(ReflectionReason::HardDebuggingRecovery { recoveries: 2, .. })
+        ));
+
+        // Cooldown blocks routine re-trigger on consecutive turn
+        hard.last_reflection_turn_id = Some(2);
+        assert_eq!(should_trigger_skill_reflection(&hard), None);
+
+        // Degraded skill bypasses routine cooldown so outdated skills get patched
+        let mut with_degraded = hard.clone();
+        with_degraded.degraded_active_skills = &degraded;
+        assert!(matches!(
+            should_trigger_skill_reflection(&with_degraded),
+            Some(ReflectionReason::DegradedSkills(_))
+        ));
+
+        // Tight context window (>= 80%) always skips reflection
+        with_degraded.context_utilization_ratio = 0.85;
+        assert_eq!(should_trigger_skill_reflection(&with_degraded), None);
+    }
+
+    #[test]
+    fn test_myers_diff_and_structural_module_tag_without_hardcoded_lists() {
+        // Multi-hunk Myers diff isolates the first real changed hunk cleanly
+        let before = "fn a() {}\nlet x = 1;\nfn middle() {}\nlet y = 2;\n";
+        let after = "fn a() {}\nlet x: u64 = 1;\nfn middle() {}\nlet y: u64 = 2;\n";
+        let summary = compact_line_diff(before, after);
+        assert_eq!(summary, "changed `let x = 1;` -> `let x: u64 = 1;`");
+
+        // Structural path-specificity selects informative module names across any language
+        assert_eq!(
+            extract_structural_module_tag(Path::new("src/auth/mod.rs")).as_deref(),
+            Some("auth")
+        );
+        assert_eq!(
+            extract_structural_module_tag(Path::new("src/billing/index.ts")).as_deref(),
+            Some("billing")
+        );
+        assert_eq!(
+            extract_structural_module_tag(Path::new("app/checkout/page.tsx")).as_deref(),
+            Some("checkout")
+        );
+        assert_eq!(
+            extract_structural_module_tag(Path::new("src/http/cookies.rs")).as_deref(),
+            Some("cookies")
+        );
+        assert_eq!(
+            extract_structural_module_tag(Path::new("crates/minibrowse/src/lib.rs")).as_deref(),
+            Some("minibrowse")
+        );
     }
 }

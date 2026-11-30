@@ -32,6 +32,9 @@ pub struct ScoredEpisode {
     pub score: f32,
 }
 
+/// Maximum persisted episodes retained in `.minicode/episodic_memory.json`.
+pub const MAX_EPISODIC_ITEMS: usize = 120;
+
 /// Persistent Episodic Vector Memory for cross-session knowledge recall.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EpisodicMemory {
@@ -54,8 +57,11 @@ impl EpisodicMemory {
         code_references: Vec<String>,
         session_id: &str,
     ) -> String {
+        let redactor = crate::sandbox::redact::SecretRedactor::global();
+        let clean_title = redactor.redact(title);
+        let clean_summary = redactor.redact(summary);
         let id = format!("ep-{}", uuid::Uuid::new_v4().simple());
-        let full_text = format!("{} {} {}", title, summary, tags.join(" "));
+        let full_text = format!("{} {} {}", clean_title, clean_summary, tags.join(" "));
         let vector = SemanticIndex::embed(&full_text);
 
         let now = Utc::now().to_rfc3339();
@@ -63,8 +69,8 @@ impl EpisodicMemory {
             id: id.clone(),
             session_id: session_id.to_string(),
             timestamp: now.clone(),
-            title: title.to_string(),
-            summary: summary.to_string(),
+            title: clean_title,
+            summary: clean_summary,
             tags,
             code_references,
             vector,
@@ -73,7 +79,133 @@ impl EpisodicMemory {
         };
 
         self.episodes.push(item);
+        if self.episodes.len() > MAX_EPISODIC_ITEMS {
+            let drain_n = self.episodes.len() - MAX_EPISODIC_ITEMS;
+            self.episodes.drain(0..drain_n);
+        }
         id
+    }
+
+    /// Records or updates an episode in place when a recent episode (last 10 entries) has near-identical
+    /// dense semantics (`cosine >= 0.88`) with overlapping code references or the same title.
+    pub fn record_episode_deduped(
+        &mut self,
+        title: &str,
+        summary: &str,
+        tags: Vec<String>,
+        code_references: Vec<String>,
+        session_id: &str,
+    ) -> String {
+        let redactor = crate::sandbox::redact::SecretRedactor::global();
+        let clean_title = redactor.redact(title).trim().to_string();
+        let clean_summary = redactor.redact(summary).trim().to_string();
+        let full_text = format!("{} {} {}", clean_title, clean_summary, tags.join(" "));
+        let cand_vec = SemanticIndex::embed(&full_text);
+
+        let recent_start = self.episodes.len().saturating_sub(10);
+        let title_lower = clean_title.to_ascii_lowercase();
+        let ref_set: HashSet<String> = code_references
+            .iter()
+            .map(|r| r.to_ascii_lowercase())
+            .collect();
+
+        if let Some(existing) = self.episodes[recent_start..].iter_mut().rev().find(|ep| {
+            if ep.invalid_at.is_some() {
+                return false;
+            }
+            if ep.title.trim().eq_ignore_ascii_case(&title_lower) {
+                return true;
+            }
+            let sim = SemanticIndex::cosine_similarity(&cand_vec, &ep.vector);
+            if sim < 0.88 {
+                return false;
+            }
+            ref_set.is_empty()
+                || ep
+                    .code_references
+                    .iter()
+                    .any(|r| ref_set.contains(&r.to_ascii_lowercase()))
+        }) {
+            let now = Utc::now().to_rfc3339();
+            existing.session_id = session_id.to_string();
+            existing.timestamp = now;
+            existing.title = clean_title;
+            existing.summary = clean_summary;
+            for t in tags {
+                if !existing.tags.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+                    existing.tags.push(t);
+                }
+            }
+            for r in code_references {
+                if !existing
+                    .code_references
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(&r))
+                {
+                    existing.code_references.push(r);
+                }
+            }
+            existing.vector = cand_vec;
+            return existing.id.clone();
+        }
+
+        self.record_episode(
+            &clean_title,
+            &clean_summary,
+            tags,
+            code_references,
+            session_id,
+        )
+    }
+
+    /// Formats up to `max_items` high-confidence recalled episodes (`score >= min_score`) as a
+    /// compact `<past_session_episodes>` XML prompt block for turn-start context enrichment.
+    #[must_use]
+    pub fn format_recall_prompt_block(
+        &self,
+        query: &str,
+        max_items: usize,
+        min_score: f32,
+    ) -> Option<String> {
+        let trimmed = query.trim();
+        if trimmed.len() < 8 || self.episodes.is_empty() || max_items == 0 {
+            return None;
+        }
+        let hits: Vec<ScoredEpisode> = self
+            .search(trimmed, max_items.saturating_mul(2))
+            .into_iter()
+            .filter(|h| h.item.invalid_at.is_none() && h.score >= min_score)
+            .take(max_items)
+            .collect();
+        if hits.is_empty() {
+            return None;
+        }
+        let mut out = String::from("<past_session_episodes>\n");
+        out.push_str("  Relevant Solved Episodes from Previous Sessions in This Workspace:\n");
+        for hit in hits {
+            let files_part = if hit.item.code_references.is_empty() {
+                String::new()
+            } else {
+                let sample: Vec<&str> = hit
+                    .item
+                    .code_references
+                    .iter()
+                    .take(4)
+                    .map(String::as_str)
+                    .collect();
+                format!(" [files: {}]", sample.join(", "))
+            };
+            let compact_summary = crate::utils::strings::truncate_ellipsis(&hit.item.summary, 200);
+            out.push_str(&format!(
+                "  • {} ({:.0}% match){} — {}\n",
+                hit.item.title,
+                (hit.score * 100.0).clamp(0.0, 100.0),
+                files_part,
+                compact_summary
+            ));
+        }
+        out.push_str("</past_session_episodes>");
+        Some(out)
     }
 
     /// Finds historical episodes linked to a file path, symbol, tag, or topic (newest first).

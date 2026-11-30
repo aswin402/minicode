@@ -646,6 +646,9 @@ impl VaultStore {
             let _ = self.add_to_manifest_active_skills(&existing.name);
         }
 
+        // Give the refined skill a clean empirical telemetry slate after patching
+        self.reset_skill_telemetry_after_patch(&existing.name);
+
         Ok(materialized)
     }
 

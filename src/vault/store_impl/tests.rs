@@ -1512,3 +1512,98 @@ fn test_minitest71_sync_project_active_skills_excludes_episodic_workflows_and_br
     assert!(!stack_resolved.contains(&"speckit".to_string()));
     assert!(!stack_resolved.contains(&"design-md".to_string()));
 }
+
+#[test]
+fn test_degraded_skill_annotation_reset_and_jaccard_gotcha_coalescing() {
+    let ws = tempdir().unwrap();
+    let global = tempdir().unwrap();
+    let store = VaultStore::new(ws.path()).with_custom_global_vault(global.path().to_path_buf());
+
+    // 1. Digit-insensitive Jaccard coalescing merges shifted line-number gotchas in place
+    let g1 = crate::vault::models::GlobalGotcha {
+        id: "g1".to_string(),
+        trigger: "src/auth.rs:14:9 error[E0382]: borrow of moved value `session_token`".to_string(),
+        context_scope: "Rust".to_string(),
+        failed_attempt: "passed session_token by value".to_string(),
+        verified_fix: "borrow &session_token".to_string(),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        occurrence_count: 1,
+    };
+    let g2 = crate::vault::models::GlobalGotcha {
+        id: "g2".to_string(),
+        trigger: "src/auth.rs:88:12 error[E0382]: borrow of moved value `session_token`"
+            .to_string(),
+        context_scope: "Rust".to_string(),
+        failed_attempt: "passed session_token by value again".to_string(),
+        verified_fix: "changed `verify(session_token)` -> `verify(&session_token)`".to_string(),
+        created_at: "2026-01-02T00:00:00Z".to_string(),
+        occurrence_count: 1,
+    };
+    let p1 = store.upsert_global_gotcha(g1).unwrap();
+    assert_eq!(p1.occurrence_count, 1);
+    let p2 = store.upsert_global_gotcha(g2).unwrap();
+    assert_eq!(p2.occurrence_count, 2);
+    assert_eq!(store.load_global_gotchas().len(), 1);
+    assert!(store.load_global_gotchas()[0]
+        .verified_fix
+        .contains("verify(&session_token)"));
+
+    // 2. Degraded skill surfaces warning annotation and resets cleanly after `patch_skill_full`
+    store
+        .create_skill(
+            SkillScope::Project,
+            "deploy-playbook",
+            "Use when deploying staging services with custom helm flags.",
+            Some("devops"),
+            Some("workflow"),
+            "# Deploy Playbook\n\nRun `helm upgrade --legacy`.\n",
+            vec!["deploy-playbook".to_string(), "helm".to_string()],
+            vec![],
+        )
+        .unwrap();
+    store.record_skill_activations(["deploy-playbook"]);
+    store.record_skill_verification_outcome(["deploy-playbook"], false, 1);
+    store.record_skill_verification_outcome(["deploy-playbook"], false, 1);
+    assert_eq!(store.find_degraded_skills(["deploy-playbook"]).len(), 1);
+
+    let static_block = store.format_prompt_skills_context(None, None, &Vec::<String>::new());
+    assert!(
+        static_block.contains("Stale-Skill Telemetry"),
+        "Expected stale-skill telemetry warning in static prompt block:\n{}",
+        static_block
+    );
+
+    // Also verify dynamic turn skill activation surfaces stale-skill telemetry when not already excluded
+    let (dyn_block, _) = store
+        .format_dynamic_turn_skills_with_names(
+            Some("Run deploy-playbook for helm staging"),
+            None,
+            &Vec::<String>::new(),
+            &["unrelated-baseline-skill".to_string()],
+        )
+        .expect("expected dynamic skill block");
+    assert!(
+        dyn_block.contains("Stale-Skill Telemetry") || dyn_block.contains("stale telemetry"),
+        "Expected stale-skill telemetry warning in dynamic prompt block:\n{}",
+        dyn_block
+    );
+
+    store
+        .patch_skill_full(
+            SkillScope::Project,
+            "deploy-playbook",
+            None,
+            Some("Run `helm upgrade --legacy`."),
+            Some("Run `helm upgrade --atomic`."),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(store.find_degraded_skills(["deploy-playbook"]).is_empty());
+    let stats = store.load_skill_telemetry();
+    assert_eq!(stats.get("deploy-playbook").unwrap().patches_applied, 1);
+}

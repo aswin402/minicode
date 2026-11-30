@@ -303,6 +303,7 @@ impl VaultStore {
         }
 
         let stack_tokens = self.detect_workspace_package_tokens();
+        let telemetry = self.load_skill_telemetry();
         let matched = self.match_from_loaded_skills(
             &all_skills,
             &stack_tokens,
@@ -402,6 +403,19 @@ impl VaultStore {
 
                     let is_fork =
                         skill.frontmatter.context_mode() == crate::vault::models::SkillContextMode::Fork;
+                    let stale_line = telemetry
+                        .get(&skill.name.to_ascii_lowercase())
+                        .filter(|st| st.is_degraded())
+                        .map(|st| {
+                            format!(
+                                "\n> ⚠ Stale-Skill Telemetry ({} fail, {} heal, {} clean pass): verify these instructions against the current codebase and surgically patch via `vault_update(name=\"{}\", search_block=..., replace_block=...)` if outdated.\n",
+                                st.verify_failures,
+                                st.verify_after_heal,
+                                st.verify_first_pass,
+                                skill.name
+                            )
+                        })
+                        .unwrap_or_default();
 
                     if !is_fork
                         && body.len() <= max_inline_skill_chars
@@ -409,11 +423,12 @@ impl VaultStore {
                     {
                         used_level2_chars = used_level2_chars.saturating_add(body.len());
                         out.push_str(&format!(
-                            "## Skill `{}` ({})\n_{}_{}\n\n{}\n\n",
+                            "## Skill `{}` ({})\n_{}_{}{}\n\n{}\n\n",
                             skill.name,
                             skill.category(),
                             skill.description,
                             bundled_line,
+                            stale_line,
                             body
                         ));
                     } else if !is_fork
@@ -439,11 +454,12 @@ impl VaultStore {
                             .map(|p| format!(" or `read_file(\"{}\")`", p.display()))
                             .unwrap_or_default();
                         out.push_str(&format!(
-                            "## Skill `{}` ({}) [Progressive Level-2 Summary]\n_{}_{}\n\n{}\n\n> Full specification available on-demand via `vault_show(\"{}\")`{}.\n\n",
+                            "## Skill `{}` ({}) [Progressive Level-2 Summary]\n_{}_{}{}\n\n{}\n\n> Full specification available on-demand via `vault_show(\"{}\")`{}.\n\n",
                             skill.name,
                             skill.category(),
                             skill.description,
                             bundled_line,
+                            stale_line,
                             preview,
                             skill.name,
                             path_hint
@@ -659,6 +675,17 @@ impl VaultStore {
                     conf_pct,
                     skill.description
                 ));
+                if let Some(stats) = telemetry.get(&skill.name.to_ascii_lowercase()) {
+                    if stats.is_degraded() {
+                        out.push_str(&format!(
+                            "    ⚠ Stale-Skill Telemetry ({} fail, {} heal, {} clean pass): verify these instructions against the current codebase and surgically patch via `vault_update(name=\"{}\", search_block=..., replace_block=...)` if outdated.\n",
+                            stats.verify_failures,
+                            stats.verify_after_heal,
+                            stats.verify_first_pass,
+                            skill.name
+                        ));
+                    }
+                }
                 let bundled = skill.discover_bundled_resources();
                 if !bundled.is_empty() {
                     let skill_dir = skill.base_dir(&self.workspace_root);
@@ -708,27 +735,39 @@ impl VaultStore {
                 } else {
                     format!(" [resources: {}]", bundled.join(", "))
                 };
+                let degraded_note = telemetry
+                    .get(&skill.name.to_ascii_lowercase())
+                    .filter(|st| st.is_degraded())
+                    .map(|st| {
+                        format!(
+                            " [stale telemetry: {} fail/{} clean — verify & patch via `vault_update` if outdated]",
+                            st.verify_failures, st.verify_first_pass
+                        )
+                    })
+                    .unwrap_or_default();
                 if skill.frontmatter.context_mode() == crate::vault::models::SkillContextMode::Fork
                 {
                     let role = skill.frontmatter.agent.as_deref().unwrap_or("scout");
                     out.push_str(&format!(
-                        "  • `{}` ({} | {}% | context: fork): {}{} -> Run isolated via `delegate_task(role=\"{}\", load_skills=[\"{}\"], task=\"...\")`.\n",
+                        "  • `{}` ({} | {}% | context: fork): {}{}{} -> Run isolated via `delegate_task(role=\"{}\", load_skills=[\"{}\"], task=\"...\")`.\n",
                         skill.name,
                         skill.category(),
                         conf_pct,
                         skill.description,
                         res_note,
+                        degraded_note,
                         role,
                         skill.name
                     ));
                 } else {
                     out.push_str(&format!(
-                        "  • `{}` ({} | {}%): {}{} -> Inspect via `vault_show(name=\"{}\")`.\n",
+                        "  • `{}` ({} | {}%): {}{}{} -> Inspect via `vault_show(name=\"{}\")`.\n",
                         skill.name,
                         skill.category(),
                         conf_pct,
                         skill.description,
                         res_note,
+                        degraded_note,
                         skill.name
                     ));
                 }

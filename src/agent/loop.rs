@@ -60,6 +60,10 @@ pub struct AgentLoop {
     pub economy_loop_guard: crate::context::budget::economy::EditTestLoopGuard,
     /// Per-turn command fail→recover tracker feeding cross-session corroborated micro-skills.
     pub(super) turn_command_tracker: crate::context::budget::economy::TurnCommandTracker,
+    /// Per-turn mid-turn mistake → code-diff → verified-recovery tracker for continual learning.
+    pub(super) turn_mistake_tracker: crate::agent::continual_learning::TurnMistakeTracker,
+    /// Last turn ID that executed a bounded Hermes post-turn skill reflection pass (cooldown guard).
+    pub(super) last_reflection_turn_id: Option<usize>,
     /// Number of cold tool schemas pruned by MiniEconomy during the current turn.
     pub(super) turn_pruned_tools_count: std::sync::atomic::AtomicUsize,
     /// Estimated prompt tokens saved by MiniEconomy schema pruning during the current turn.
@@ -221,6 +225,8 @@ impl AgentLoop {
             stuck_detector: crate::agent::stuck_detector::StuckDetector::new(),
             economy_loop_guard: crate::context::budget::economy::EditTestLoopGuard::new(),
             turn_command_tracker: crate::context::budget::economy::TurnCommandTracker::new(),
+            turn_mistake_tracker: crate::agent::continual_learning::TurnMistakeTracker::new(),
+            last_reflection_turn_id: None,
             turn_pruned_tools_count: std::sync::atomic::AtomicUsize::new(0),
             turn_pruned_tokens_saved: std::sync::atomic::AtomicUsize::new(0),
             fetch_tracker: crate::context::budget::dedup::FetchCallTracker::new(),
@@ -911,6 +917,7 @@ impl AgentLoop {
         self.stuck_detector.reset();
         self.economy_loop_guard.reset();
         self.turn_command_tracker.reset();
+        self.turn_mistake_tracker.reset();
         self.turn_pruned_tools_count
             .store(0, std::sync::atomic::Ordering::Relaxed);
         self.turn_pruned_tokens_saved
@@ -1081,6 +1088,7 @@ impl AgentLoop {
         };
         let mut iteration = 0;
         let mut heal_attempts = 0;
+        let mut harvested_recoveries_this_turn = false;
         let mut verification_passed: Option<bool> = None;
         let mut last_verification_failure: Option<(String, String)> = None;
         let mut plan_continuation_nudges: usize = initial_boulder
@@ -2768,7 +2776,16 @@ impl AgentLoop {
                             last_verification_failure = Some(summary);
                         }
                         heal_attempts += 1;
+                        self.turn_mistake_tracker.begin_barrier_heal_cycle();
                         if heal_attempts >= crate::constants::VERIFICATION_MAX_ATTEMPTS {
+                            if !self.session_active_skills.is_empty() {
+                                crate::vault::store::VaultStore::new(&self.workspace_root)
+                                    .record_skill_verification_outcome(
+                                        &self.session_active_skills,
+                                        false,
+                                        heal_attempts,
+                                    );
+                            }
                             tracing::warn!(
                                 "Pre-completion verification barrier failed after {} attempts. Preserving workspace changes and committing transaction snapshot.",
                                 heal_attempts
@@ -2884,15 +2901,19 @@ impl AgentLoop {
                         }
 
                         // Autonomous Continual Learning & Skill Harvesting (Zero `/commands`):
-                        // Distills verified self-healing recoveries into BM25-indexed GlobalGotchas
-                        // and promotes multi-iteration / recurring fixes into `.minicode/skills/`.
-                        if heal_attempts > 0 {
-                            crate::agent::continual_learning::ContinualSkillHarvester::harvest_verified_recovery(
+                        // Distills both Verification Barrier heals (with actual diff deltas) and
+                        // mid-turn mistake->diff->pass recoveries into GlobalGotchas & `.minicode/skills/`.
+                        if heal_attempts > 0
+                            || !self.turn_mistake_tracker.verified_recoveries().is_empty()
+                        {
+                            crate::agent::continual_learning::ContinualSkillHarvester::harvest_turn_recoveries(
                                 &self.workspace_root,
                                 &turn_files_modified,
                                 heal_attempts,
                                 last_verification_failure.as_ref(),
+                                &self.turn_mistake_tracker,
                             );
+                            harvested_recoveries_this_turn = true;
                         }
                     }
                 } else if !turn_files_modified.is_empty()
@@ -2926,6 +2947,7 @@ impl AgentLoop {
                                 ));
                             }
                             heal_attempts += 1;
+                            self.turn_mistake_tracker.begin_barrier_heal_cycle();
                             let error_feedback = format!(
                                 "Automatic compiler check detected {} errors after changes. Please review and fix:\n{}",
                                 diag_report.errors.len(),
@@ -3405,6 +3427,92 @@ impl AgentLoop {
                         "Cleaned up temporary QA dev server / headless browser while read-only background subagent finishes"
                     );
                 }
+            }
+        }
+
+        if !was_cancelled
+            && !circuit_tripped
+            && !hit_iteration_limit
+            && !background_still_in_flight
+            && verification_passed != Some(false)
+        {
+            // Catch any mid-turn mistake->diff->pass recoveries on turns that bypassed the
+            // Verification Barrier (e.g., LSP-healed turns or test-only fixes).
+            if !harvested_recoveries_this_turn
+                && (heal_attempts > 0
+                    || !self.turn_mistake_tracker.verified_recoveries().is_empty())
+            {
+                crate::agent::continual_learning::ContinualSkillHarvester::harvest_turn_recoveries(
+                    &self.workspace_root,
+                    &turn_files_modified,
+                    heal_attempts,
+                    last_verification_failure.as_ref(),
+                    &self.turn_mistake_tracker,
+                );
+            }
+
+            // Automatic cross-session episodic memory capture (`.minicode/episodic_memory.json`)
+            let wm_for_ep =
+                crate::context::memory::working_memory::WorkingMemory::new(&self.workspace_root);
+            let plan_goal_ep = wm_for_ep.recent_or_active_plan_goal(Some(turn_started_at));
+            if !turn_files_modified.is_empty() {
+                let _ =
+                    crate::agent::continual_learning::ContinualSkillHarvester::record_turn_episode(
+                        &self.workspace_root,
+                        &self.session_id,
+                        user_prompt,
+                        plan_goal_ep.as_deref(),
+                        &turn_files_modified,
+                        &self.turn_mistake_tracker,
+                    );
+            }
+
+            // Bounded Hermes post-turn skill reflection pass (silent, <=2 rounds, ~1K-token context)
+            let already_authored_skill_or_gotcha = turn_tool_calls.iter().any(|tc| {
+                crate::tools::registry::vault_tools::is_knowledge_authoring_tool(&tc.name)
+            });
+            let degraded_active_skills = if self.session_active_skills.is_empty() {
+                Vec::new()
+            } else {
+                crate::vault::store::VaultStore::new(&self.workspace_root)
+                    .find_degraded_skills(&self.session_active_skills)
+            };
+            let ctx_limit_f = self.compactor.model_token_limit().max(1) as f32;
+            let ctx_ratio = (final_active_context as f32) / ctx_limit_f;
+            let trigger_input = crate::agent::continual_learning::ReflectionTriggerInput {
+                enabled: self.config.agent.self_improve_reflection,
+                turn_id,
+                last_reflection_turn_id: self.last_reflection_turn_id,
+                tool_calls_count: turn_tool_calls.len(),
+                modified_files_count: turn_files_modified.len(),
+                heal_attempts,
+                mid_turn_recoveries: self.turn_mistake_tracker.verified_recoveries().len(),
+                loop_guard_interventions: self.economy_loop_guard.interventions_emitted(),
+                already_authored_skill_or_gotcha,
+                degraded_active_skills: &degraded_active_skills,
+                context_utilization_ratio: ctx_ratio,
+            };
+            if let Some(reason) =
+                crate::agent::continual_learning::should_trigger_skill_reflection(&trigger_input)
+            {
+                let headline = plan_goal_ep.unwrap_or_else(|| {
+                    crate::git::GitCommitService::extract_meaningful_headline(user_prompt)
+                        .unwrap_or_else(|| {
+                            crate::utils::strings::truncate_words(user_prompt.trim(), 100)
+                        })
+                });
+                self.last_reflection_turn_id = Some(turn_id);
+                let _ = self
+                    .run_post_turn_skill_reflection(
+                        turn_id,
+                        &reason,
+                        &headline,
+                        &turn_files_modified,
+                        &degraded_active_skills,
+                        &event_sender,
+                        cancel_token.as_ref(),
+                    )
+                    .await;
             }
         }
 

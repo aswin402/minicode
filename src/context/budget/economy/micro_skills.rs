@@ -366,7 +366,7 @@ fn normalize_command_prefix(raw_cmd: &str) -> Option<String> {
     Some(parts.join(" "))
 }
 
-fn detect_environment_failure_hint(output: &str) -> Option<&'static str> {
+pub(crate) fn detect_environment_failure_hint(output: &str) -> Option<&'static str> {
     let lower = output.to_ascii_lowercase();
     if lower.contains("command not found") || lower.contains("not recognized as an internal") {
         Some("command not found")

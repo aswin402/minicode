@@ -11,6 +11,16 @@ use crate::vault::store::VaultStore;
 use serde_json::json;
 use std::path::Path;
 
+/// Single source of truth for whether a tool name (canonical or aliased) authors or refines
+/// persistent MiniVault knowledge (`vault_create`, `vault_update`, `vault_gotcha_add`).
+#[must_use]
+pub fn is_knowledge_authoring_tool(name: &str) -> bool {
+    matches!(
+        crate::tools::meta::canonical_name(name),
+        "vault_create" | "vault_update" | "vault_patch" | "vault_gotcha_add"
+    )
+}
+
 /// Returns the 13 tool schemas for MiniVault.
 pub fn get_schemas() -> Vec<ToolSchema> {
     vec![

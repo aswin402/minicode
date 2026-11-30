@@ -198,7 +198,7 @@ impl EditTestLoopGuard {
 /// or `git diff` between an edit and a test does not disrupt the edit→verify cycle state.
 /// Unwraps trailing formatting pipes (`| tail`, `| head`, `| tee`) first so piped test/build runs
 /// like `python3 -m unittest 2>&1 | tail -30` are inspected by their actual upstream binary.
-fn is_passive_inspection_command(cmd: &str) -> bool {
+pub(crate) fn is_passive_inspection_command(cmd: &str) -> bool {
     let unwrapped = super::unwrap_trailing_formatting_pipes(cmd);
     let primary = crate::tools::compactor::extract_primary_command(unwrapped);
     let mut parts = primary.split_whitespace();
@@ -239,7 +239,7 @@ fn is_passive_inspection_command(cmd: &str) -> bool {
 /// Computes a 64-bit SimHash over the top normalized diagnostic lines of `output`, collapsing
 /// volatile digits, hex addresses, file line/col spans, and paths so shifted line numbers or
 /// minor wording changes after edits still cluster within `ERROR_SIMHASH_MAX_HAMMING`.
-fn fingerprint_error_block(output: &str) -> Option<(u64, String)> {
+pub(crate) fn fingerprint_error_block(output: &str) -> Option<(u64, String)> {
     let mut scored_lines: Vec<(u8, &str)> = Vec::new();
     for line in output.lines().map(str::trim) {
         if line.len() < 8 {
@@ -339,7 +339,7 @@ fn normalize_diagnostic_tokens(line: &str, out: &mut String) {
 
 /// Returns `true` when a piped verification command exited 0 via a downstream formatter (`| tail`,
 /// `| head`) while stdout/stderr clearly reports test or compiler failure with no passing summary.
-fn output_indicates_masked_pipe_failure(cmd: &str, output: &str) -> bool {
+pub(crate) fn output_indicates_masked_pipe_failure(cmd: &str, output: &str) -> bool {
     if !cmd.contains('|') {
         return false;
     }

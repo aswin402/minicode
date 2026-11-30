@@ -63,6 +63,27 @@ pub fn tokenize_with_stems(text: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// Computes digit-insensitive Jaccard similarity $J(A, B) = |A \cap B| / |A \cup B| \in [0.0, 1.0]$
+/// over normalized stem hashes (ignoring pure numeric spans so shifted line/column numbers coalesce).
+#[must_use]
+pub fn jaccard_stem_similarity(a: &str, b: &str) -> f64 {
+    let stem_set = |text: &str| -> HashSet<u64> {
+        tokenize_with_stems(text)
+            .into_iter()
+            .filter(|(raw, _)| !raw.chars().all(|c| c.is_ascii_digit()))
+            .map(|(_, h)| h)
+            .collect()
+    };
+    let set_a = stem_set(a);
+    let set_b = stem_set(b);
+    if set_a.is_empty() || set_b.is_empty() {
+        return 0.0;
+    }
+    let inter = set_a.intersection(&set_b).count();
+    let union = set_a.union(&set_b).count().max(1);
+    inter as f64 / union as f64
+}
+
 /// Returns `true` when an identifier segment represents a pure numeric or `v<digits>` version tag
 /// (e.g. `"v4"`, `"19"`, `"2024"`).
 #[inline]

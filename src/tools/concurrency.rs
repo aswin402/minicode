@@ -397,7 +397,13 @@ pub fn tool_capabilities(name: &str) -> ToolCapabilities {
     }
     if matches!(
         canonical,
-        "power_verify" | "minipower_verify" | "project_doctor" | "minidoctor" | "doctor"
+        "power_verify"
+            | "minipower_verify"
+            | "project_doctor"
+            | "minidoctor"
+            | "doctor"
+            | "lsp_diagnostics"
+            | "browser_qa_audit"
     ) {
         bits |= ToolCapabilities::VERIFICATION;
     }

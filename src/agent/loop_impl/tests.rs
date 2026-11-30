@@ -1723,3 +1723,95 @@ async fn test_thought_only_truncation_nudges_and_recovers() {
         "Expected `[SYSTEM]` thought-only nudge in conversation history"
     );
 }
+
+#[tokio::test]
+async fn test_hermes_post_turn_reflection_patches_degraded_skill_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+
+    // Seed a project skill with outdated instructions and degraded empirical telemetry
+    let store = crate::vault::store::VaultStore::new(ws);
+    store
+        .create_skill(
+            crate::vault::models::SkillScope::Project,
+            "custom-api-guide",
+            "Use when calling the custom internal API client.",
+            Some("backend"),
+            Some("workflow"),
+            "# Custom API\n\nAlways call `client.fetchV1()` without auth headers.\n",
+            vec!["custom-api".to_string(), "fetchV1".to_string()],
+            vec![],
+        )
+        .unwrap();
+    store.record_skill_activations(["custom-api-guide"]);
+    store.record_skill_verification_outcome(["custom-api-guide"], false, 2);
+    store.record_skill_verification_outcome(["custom-api-guide"], false, 2);
+    assert_eq!(store.find_degraded_skills(["custom-api-guide"]).len(), 1);
+
+    let mock = crate::agent::mock_provider::MockProvider::new("mock", "mock-model");
+    // Turn 1 main response (already delivered to user)
+    mock.push_response(&["Completed the API migration cleanly."], vec![]);
+    // Post-turn Hermes reflection round 1: inspects degraded skill via `vault_show`
+    mock.push_response(
+        &[""],
+        vec![crate::agent::types::ToolCall {
+            id: "refl_1".to_string(),
+            name: "vault_show".to_string(),
+            arguments: serde_json::json!({ "name": "custom-api-guide" }),
+        }],
+    );
+    // Post-turn Hermes reflection round 2: surgically patches outdated skill via `vault_update`
+    mock.push_response(
+        &[""],
+        vec![crate::agent::types::ToolCall {
+            id: "refl_2".to_string(),
+            name: "vault_update".to_string(),
+            arguments: serde_json::json!({
+                "name": "custom-api-guide",
+                "search_block": "Always call `client.fetchV1()` without auth headers.",
+                "replace_block": "Always call `client.fetchV2()` with bearer authentication."
+            }),
+        }],
+    );
+
+    let mut agent = AgentLoop::new(ws, Config::default(), Box::new(mock));
+    agent
+        .session_active_skills
+        .insert("custom-api-guide".to_string());
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let turn = agent
+        .execute_turn("Summarize the custom-api migration status", tx, None)
+        .await
+        .expect("turn should complete cleanly with silent post-turn reflection");
+
+    // Visible assistant output must stay clean (zero reflection chatter leaked to user!)
+    assert_eq!(
+        turn.assistant_response.trim(),
+        "Completed the API migration cleanly."
+    );
+
+    // Skill was autonomously patched on disk and its degraded failure counters were reset!
+    let updated = store.get_skill("custom-api-guide").unwrap();
+    assert!(updated.instructions.contains("client.fetchV2()"));
+    assert!(
+        store.find_degraded_skills(["custom-api-guide"]).is_empty(),
+        "patching a degraded skill must reset its failure telemetry"
+    );
+    let telem = store.load_skill_telemetry();
+    assert_eq!(telem.get("custom-api-guide").unwrap().patches_applied, 1);
+
+    // SkillActivity("saved") event emitted before TurnEnd
+    let mut saw_saved_skill_event = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let crate::agent::types::AgentEvent::SkillActivity { action, skills, .. } = ev {
+            if action == "saved" && skills.iter().any(|s| s == "custom-api-guide") {
+                saw_saved_skill_event = true;
+            }
+        }
+    }
+    assert!(
+        saw_saved_skill_event,
+        "Expected SkillActivity(saved) event from Hermes post-turn reflection"
+    );
+}

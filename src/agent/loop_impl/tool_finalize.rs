@@ -337,6 +337,15 @@ impl AgentLoop {
                 );
             }
         }
+        // Continual Learning: track mid-turn failure -> actual file diff -> verified recovery
+        self.turn_mistake_tracker.observe_tool_result(
+            &tool_call.name,
+            &tool_call.arguments,
+            tool_result.success,
+            &tool_result.output,
+            file_before.as_deref(),
+            &self.workspace_root,
+        );
         match self.economy_loop_guard.observe(
             &tool_call.name,
             &tool_call.arguments,

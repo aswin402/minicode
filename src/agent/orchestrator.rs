@@ -448,6 +448,13 @@ impl WorkflowRouter {
             sections.push(gotcha_block);
         }
 
+        // 7. Automatic Cross-Session Episodic Recall (`.minicode/episodic_memory.json`)
+        if let Ok(ep_mem) = crate::context::memory::episodic::EpisodicMemory::load(workspace_root) {
+            if let Some(ep_block) = ep_mem.format_recall_prompt_block(prompt, 2, 0.42) {
+                sections.push(ep_block);
+            }
+        }
+
         if sections.is_empty() {
             (None, newly_inlined)
         } else {
