@@ -2,26 +2,66 @@
 //!
 //! Executes declarative per-skill evaluation suites (`evals.toml` or `evals.json`) **twice**
 //! inside isolated temporary directories:
-//! 1. **Baseline** — target LLM runs the task *without* the skill injected.
-//! 2. **Treatment** — target LLM runs the exact same task *with* the skill injected.
+//! 1. **Baseline** — target agent/LLM runs the task *without* the skill injected.
+//! 2. **Treatment** — target agent/LLM runs the exact same task *with* the skill injected.
+//!
+//! Supports both:
+//! - Fast single-turn completion trials (`agentic = false`, default) for prompt/code-generation checks.
+//! - Full tool-using `SubagentWorker` rollouts (`agentic = true`) inside isolated sandbox directories
+//!   where the agent edits fixture files directly and `verify_cmd` validates real workspace mutations!
 //!
 //! Computes all 6 NVIDIA SkillEvaluator dimensions (`goal_accuracy`, `skill_execution`,
 //! `behavior_check`, `skill_efficiency`, `token_efficiency`, `security`), the exact unbiased
-//! `pass@k` estimator $1 - \binom{n-c}{k}/\binom{n}{k}$, and composite **Skill Lift**
-//! ($\text{Treatment} - \text{Baseline}$).
+//! `pass@k` estimator $1 - \binom{n-c}{k}/\binom{n}{k}$, and typed [`LiftVerdict`].
 
 use crate::agent::provider::{CompletionOptions, Provider, StreamChunk};
+use crate::agent::subagent::types::{SubagentConfig, SubagentRole};
+use crate::agent::subagent::worker::SubagentWorker;
 use crate::agent::types::Message;
-use crate::vault::models::VaultSkill;
+use crate::constants::SKILL_EVAL_LIFT_THRESHOLD;
+use crate::vault::models::{format_skill_markdown, sanitize_skill_name, VaultSkill};
 use crate::vault::ranking::tokenize_with_stems;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use tokio_stream::StreamExt;
 
 const LIVE_TRIAL_TIMEOUT_SECS: u64 = 35;
+const AGENTIC_TRIAL_TIMEOUT_SECS: u64 = 90;
+
+/// Typed composite Skill Lift verdict derived deterministically from `SKILL_EVAL_LIFT_THRESHOLD`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LiftVerdict {
+    PositiveLift,
+    Neutral,
+    NegativeRegression,
+}
+
+impl LiftVerdict {
+    #[must_use]
+    pub fn from_delta(lift_delta: f64) -> Self {
+        if lift_delta >= SKILL_EVAL_LIFT_THRESHOLD {
+            Self::PositiveLift
+        } else if lift_delta <= -SKILL_EVAL_LIFT_THRESHOLD {
+            Self::NegativeRegression
+        } else {
+            Self::Neutral
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PositiveLift => "POSITIVE_LIFT",
+            Self::Neutral => "NEUTRAL",
+            Self::NegativeRegression => "NEGATIVE_REGRESSION",
+        }
+    }
+}
 
 /// Declarative per-skill evaluation suite loaded from `<skill_dir>/evals.toml` or `evals.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -54,6 +94,13 @@ pub struct SkillEvalTask {
     /// Case-insensitive substrings forbidden in the agent's output (none may appear).
     #[serde(default)]
     pub forbidden_markers: Vec<String>,
+    /// When `true`, executes a full tool-using `SubagentWorker` inside the isolated sandbox directory
+    /// instead of a single-turn text completion (default: `false`).
+    #[serde(default)]
+    pub agentic: bool,
+    /// Optional turn cap when `agentic = true` (clamped to `1..=8`, default: `4`).
+    #[serde(default)]
+    pub max_turns: Option<usize>,
 }
 
 /// The 6 NVIDIA SkillEvaluator live trial signals in `[0.0, 1.0]`.
@@ -73,6 +120,7 @@ pub struct LiveTrialSignals {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskLiftOutcome {
     pub task_id: String,
+    pub agentic: bool,
     pub trials: usize,
     pub baseline_passes: usize,
     pub treatment_passes: usize,
@@ -96,7 +144,7 @@ pub struct Tier3LiftReport {
     pub mean_baseline_composite: f64,
     pub mean_treatment_composite: f64,
     pub composite_skill_lift: f64,
-    pub verdict: String,
+    pub verdict: LiftVerdict,
     pub task_outcomes: Vec<TaskLiftOutcome>,
 }
 
@@ -172,6 +220,19 @@ impl TempTrialDir {
     fn path(&self) -> &Path {
         &self.0
     }
+
+    fn write_fixtures(&self, setup_files: &BTreeMap<String, String>) {
+        for (rel, body) in setup_files {
+            if rel.contains("..") || rel.starts_with('/') {
+                continue;
+            }
+            let target = self.0.join(rel);
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(target, body);
+        }
+    }
 }
 
 impl Drop for TempTrialDir {
@@ -182,7 +243,7 @@ impl Drop for TempTrialDir {
 
 /// Runs Tier-3 paired Baseline-vs-Treatment live evaluation over `suite.tasks`.
 pub async fn run_live_skill_lift(
-    provider: &dyn Provider,
+    provider: Arc<dyn Provider>,
     model: &str,
     skill: &VaultSkill,
     suite: &SkillEvalSuite,
@@ -207,8 +268,15 @@ pub async fn run_live_skill_lift(
         let mut token_deltas = Vec::with_capacity(k);
 
         for _ in 0..k {
-            let base_out = run_single_trial(provider, model, task, None).await;
-            let treat_out = run_single_trial(provider, model, task, Some(skill)).await;
+            let (base_out, treat_out) = if task.agentic {
+                let b = run_agentic_trial(Arc::clone(&provider), model, task, None).await;
+                let t = run_agentic_trial(Arc::clone(&provider), model, task, Some(skill)).await;
+                (b, t)
+            } else {
+                let b = run_single_turn_trial(provider.as_ref(), model, task, None).await;
+                let t = run_single_turn_trial(provider.as_ref(), model, task, Some(skill)).await;
+                (b, t)
+            };
 
             let base_sig = score_trial(task, &base_out, &skill_stems, base_out.tokens, false);
             let treat_sig = score_trial(task, &treat_out, &skill_stems, base_out.tokens, true);
@@ -236,6 +304,7 @@ pub async fn run_live_skill_lift(
 
         task_outcomes.push(TaskLiftOutcome {
             task_id: task.id.clone(),
+            agentic: task.agentic,
             trials: k,
             baseline_passes: base_passes,
             treatment_passes: treat_passes,
@@ -273,14 +342,6 @@ pub async fn run_live_skill_lift(
             .collect::<Vec<_>>(),
     );
     let lift = round3(mean_treat_comp - mean_base_comp);
-    let verdict = if lift >= 0.05 {
-        "POSITIVE_LIFT"
-    } else if lift <= -0.05 {
-        "NEGATIVE_REGRESSION"
-    } else {
-        "NEUTRAL"
-    }
-    .to_string();
 
     Some(Tier3LiftReport {
         skill_name: skill.name.clone(),
@@ -292,7 +353,7 @@ pub async fn run_live_skill_lift(
         mean_baseline_composite: round3(mean_base_comp),
         mean_treatment_composite: round3(mean_treat_comp),
         composite_skill_lift: lift,
-        verdict,
+        verdict: LiftVerdict::from_delta(lift),
         task_outcomes,
     })
 }
@@ -300,10 +361,95 @@ pub async fn run_live_skill_lift(
 struct TrialRunOutput {
     text: String,
     tokens: usize,
+    turns: usize,
     verify_cmd_passed: Option<bool>,
 }
 
-async fn run_single_trial(
+/// Full tool-using `SubagentWorker` rollout inside an isolated `TempTrialDir`.
+/// Treatment installs `SKILL.md` into `<trial_dir>/.minicode/skills/<name>/SKILL.md` and loads it
+/// via `SubagentConfig::load_skills`; Baseline leaves `.minicode/skills/` empty.
+async fn run_agentic_trial(
+    provider: Arc<dyn Provider>,
+    model: &str,
+    task: &SkillEvalTask,
+    skill: Option<&VaultSkill>,
+) -> TrialRunOutput {
+    let Ok(tmp) = TempTrialDir::create() else {
+        return TrialRunOutput {
+            text: String::new(),
+            tokens: 0,
+            turns: 0,
+            verify_cmd_passed: Some(false),
+        };
+    };
+    tmp.write_fixtures(&task.setup_files);
+
+    let mut cfg = SubagentConfig::for_role(SubagentRole::Coder);
+    cfg.max_turns = task.max_turns.unwrap_or(4).clamp(1, 8);
+    cfg.token_budget = 24_000;
+    cfg.inactivity_timeout_secs = 30;
+    cfg.model = Some(model.to_string());
+
+    if let Some(s) = skill {
+        let slug = sanitize_skill_name(&s.name);
+        let skill_dir = tmp.path().join(".minicode").join("skills").join(&slug);
+        if fs::create_dir_all(&skill_dir).is_ok() {
+            let raw = if s.raw_content.trim().is_empty() {
+                format_skill_markdown(&s.frontmatter, &s.instructions)
+            } else {
+                s.raw_content.clone()
+            };
+            let _ = fs::write(skill_dir.join("SKILL.md"), raw);
+            cfg.load_skills = vec![slug];
+        }
+    }
+
+    let worker_id = format!(
+        "eval-{}-{}",
+        if skill.is_some() { "treat" } else { "base" },
+        uuid::Uuid::new_v4().simple()
+    );
+    let worker = SubagentWorker::new(worker_id.clone(), task.prompt.clone(), cfg, tmp.path());
+
+    let run_future =
+        crate::agent::subagent::CURRENT_MINIPUB_ID.scope(worker_id, worker.run(provider));
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(AGENTIC_TRIAL_TIMEOUT_SECS),
+        run_future,
+    )
+    .await
+    .ok()
+    .and_then(Result::ok);
+
+    let (text, tokens, turns) = match outcome {
+        Some(res) => (
+            res.final_summary,
+            res.tokens_used,
+            res.turns_executed.max(1),
+        ),
+        None => (String::new(), 0, 1),
+    };
+
+    let _ = fs::write(tmp.path().join(".eval_output.txt"), &text);
+    let verify_cmd_passed = task.verify_cmd.as_deref().map(|cmd| {
+        Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(tmp.path())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    });
+
+    TrialRunOutput {
+        text,
+        tokens,
+        turns,
+        verify_cmd_passed,
+    }
+}
+
+async fn run_single_turn_trial(
     provider: &dyn Provider,
     model: &str,
     task: &SkillEvalTask,
@@ -376,6 +522,7 @@ async fn run_single_trial(
     TrialRunOutput {
         text,
         tokens: prompt_tokens.saturating_add(completion_tokens),
+        turns: 1,
         verify_cmd_passed,
     }
 }
@@ -388,16 +535,7 @@ fn run_sandbox_verify_cmd(
     let Ok(tmp) = TempTrialDir::create() else {
         return false;
     };
-    for (rel, body) in setup_files {
-        if rel.contains("..") || rel.starts_with('/') {
-            continue;
-        }
-        let target = tmp.path().join(rel);
-        if let Some(parent) = target.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(target, body);
-    }
+    tmp.write_fixtures(setup_files);
     let _ = fs::write(tmp.path().join(".eval_output.txt"), model_output);
 
     Command::new("sh")
@@ -438,7 +576,7 @@ fn score_trial(
     let goal_accuracy = if cmd_ok
         && expected_hits == task.expected_markers.len()
         && forbidden_hits == 0
-        && !out.text.trim().is_empty()
+        && (!out.text.trim().is_empty() || out.verify_cmd_passed == Some(true))
     {
         1.0
     } else {
@@ -458,13 +596,14 @@ fn score_trial(
         (0.5 * expected_ratio + 0.5 * (overlap / denom).min(1.0)).clamp(0.0, 1.0)
     };
 
-    // Efficiency signals
-    let skill_efficiency = if out.text.trim().is_empty() {
+    // Efficiency signals (accounts for multi-turn efficiency in agentic mode)
+    let turn_factor = (1.0 / (1.0 + 0.12 * out.turns.saturating_sub(1) as f64)).clamp(0.4, 1.0);
+    let skill_efficiency = if goal_accuracy >= 1.0 {
+        turn_factor
+    } else if out.text.trim().is_empty() {
         0.0
-    } else if goal_accuracy >= 1.0 {
-        1.0
     } else {
-        0.4 * expected_ratio
+        0.4 * expected_ratio * turn_factor
     };
 
     let base_t = baseline_tokens.max(1) as f64;
@@ -478,7 +617,6 @@ fn score_trial(
     );
     let security = if sig_hits.is_empty() { 1.0 } else { 0.0 };
 
-    // Weighted composite emphasizing goal accuracy & behavior compliance
     let composite = (0.40 * goal_accuracy
         + 0.15 * skill_execution
         + 0.15 * behavior_check

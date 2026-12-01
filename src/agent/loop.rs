@@ -3438,17 +3438,40 @@ impl AgentLoop {
         {
             // Catch any mid-turn mistake->diff->pass recoveries on turns that bypassed the
             // Verification Barrier (e.g., LSP-healed turns or test-only fixes).
+            let mut newly_harvested = harvested_recoveries_this_turn;
             if !harvested_recoveries_this_turn
                 && (heal_attempts > 0
                     || !self.turn_mistake_tracker.verified_recoveries().is_empty())
             {
-                crate::agent::continual_learning::ContinualSkillHarvester::harvest_turn_recoveries(
+                let count =
+                    crate::agent::continual_learning::ContinualSkillHarvester::harvest_turn_recoveries(
+                        &self.workspace_root,
+                        &turn_files_modified,
+                        heal_attempts,
+                        last_verification_failure.as_ref(),
+                        &self.turn_mistake_tracker,
+                    );
+                if count > 0 {
+                    newly_harvested = true;
+                }
+            }
+
+            // Zero-LLM deterministic SkillOpt-Sleep staging (~3ms, 0 tokens) whenever recoveries
+            // were harvested or new skills were authored this turn, keeping staged consolidations fresh.
+            let authored_or_harvested = newly_harvested
+                || turn_tool_calls.iter().any(|tc| {
+                    crate::tools::registry::vault_tools::is_knowledge_authoring_tool(&tc.name)
+                });
+            if authored_or_harvested {
+                let _ = crate::vault::optimizer::sleep::run_sleep_cycle(
                     &self.workspace_root,
-                    &turn_files_modified,
-                    heal_attempts,
-                    last_verification_failure.as_ref(),
-                    &self.turn_mistake_tracker,
-                );
+                    crate::vault::optimizer::sleep::SleepOptions {
+                        apply: false,
+                        use_llm: false,
+                        max_candidates: 2,
+                    },
+                )
+                .await;
             }
 
             // Automatic cross-session episodic memory capture (`.minicode/episodic_memory.json`)

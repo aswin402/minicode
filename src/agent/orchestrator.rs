@@ -447,6 +447,30 @@ impl WorkflowRouter {
             sections.push(q_block);
         }
 
+        let staged_updates = crate::vault::optimizer::sleep::list_staged_updates(workspace_root);
+        if !staged_updates.is_empty() {
+            let mut s_block = String::from("<staged_skill_updates>\n");
+            s_block.push_str(
+                "  SkillOpt-Sleep has validation-gated skill optimization(s) ready for review:\n",
+            );
+            for u in staged_updates.iter().take(4) {
+                s_block.push_str(&format!(
+                    "  • `{}` (Quality {}→{}, Redundancy {:.2}→{:.2}) — {}\n",
+                    u.skill_name,
+                    u.quality_before,
+                    u.quality_after,
+                    u.redundancy_before,
+                    u.redundancy_after,
+                    u.rationale
+                ));
+            }
+            s_block.push_str(
+                "  Directive: Mention these staged optimizations if relevant; promote only on user approval via `vault_sleep(action=\"accept\")` or `minicode skill sleep --accept`.\n",
+            );
+            s_block.push_str("</staged_skill_updates>");
+            sections.push(s_block);
+        }
+
         let lower = prompt.to_ascii_lowercase();
         let relevant_gotchas = store.find_relevant_gotchas(&lower);
         if !relevant_gotchas.is_empty() {

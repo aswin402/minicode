@@ -2164,48 +2164,43 @@ Include a Markdown table of CLI flags, API endpoints, or keyboard shortcuts (`| 
         name: "skillspector",
         content: r##"---
 name: skillspector
-description: Use when auditing agent skills (`SKILL.md` and bundled scripts), scanning third-party skills before installation, or investigating prompt injection, taint flows, Shannon entropy obfuscation, and least-privilege violations.
-version: 1.0.0
-author: minicode (inspired by NVIDIA/skillspector)
+description: Use when auditing agent skills (`SKILL.md` and bundled scripts) for security (`vault_scan`), 3-tier quality/overlap/Skill Lift evaluation (`vault_eval`), or validation-gated SkillOpt-Sleep consolidation & rollback (`vault_sleep`).
+version: 1.1.0
+author: minicode (inspired by NVIDIA/skillspector, NVIDIA/SkillEvaluator & microsoft/SkillOpt)
 category: security
 kind: workflow
-triggers: [skillspector, scan-skill, skill-audit, skill-security, taint-analysis, tool-poisoning]
+triggers: [skillspector, skillevaluator, skillopt, scan-skill, eval-skill, skill-audit, skill-quality, skill-sleep, skill-security, taint-analysis, tool-poisoning]
 globs: ["**/SKILL.md", ".minicode/skills/**/*", "minikit_docs/skills/**/*"]
 always_apply: false
-allowed-tools: [vault_scan, vault_show, vault_search, read_file]
+allowed-tools: [vault_scan, vault_eval, vault_sleep, vault_show, vault_search, read_file]
 ---
 
-# SkillSpector — Algorithmic Static & Taint-Flow Security Auditor (`NVIDIA/skillspector`)
+# SkillSpector, SkillEvaluator & SkillOpt — Complete Skill Trust, Quality & Optimization Lifecycle
 
-Every agent skill is an executable trust boundary combining natural-language instructions (`SKILL.md`) with bundled Level-3 scripts (`scripts/*.py`, `*.sh`, `*.js`, `*.ts`, `*.rs`). Use `vault_scan` to audit skills across 17 security categories before activating untrusted third-party skills.
+Every agent skill is an executable trust and context-efficiency boundary combining natural-language instructions (`SKILL.md`) with bundled Level-3 scripts (`scripts/*`), references (`references/*`), and optional `evals.toml` suites.
 
-## 1. Algorithmic Detection Engines
+## 1. Security Auditing & Runtime Quarantine (`vault_scan` / `minicode skill scan`)
 1. **Tree-sitter CST/AST & `petgraph` Dataflow Taint Reachability (`AST1`–`AST4`, `TT1`–`TT4`, `SBX1`)**:
-   - Parses bundled Python, JavaScript, TypeScript, and Rust scripts into Concrete Syntax Trees.
-   - Resolves module import aliases and constructs an intraprocedural `DiGraph` linking taint sources (`os.environ`, `process.env`, credential files, network inputs) through variable bindings to execution/network sinks (`eval`, `exec`, `subprocess`, `requests.post`, `fetch`).
-   - Uses `petgraph::algo::astar` graph reachability to prove source-to-sink exfiltration and remote network-to-exec chains.
-2. **Information-Theoretic Shannon Entropy & Binary Magic Classifier (`SC3`, `SC8`, `SC9`, `CRED1`, `P9`)**:
-   - Computes exact Shannon entropy $H(X) = -\sum P(x_i) \log_2 P(x_i)$ over token byte streams to detect Base64/encrypted payloads ($H \ge 5.15$ bits/byte) and hardcoded live credentials ($H \ge 4.10$ bits/byte).
-   - Inspects file headers against native binary/archive magic tables (`ELF`, `Mach-O`, `PE`, `Wasm`, `.pyc`, `ZIP`, `GZIP`) and horizontal whitespace run-length padding ($\ge 64$ columns).
-3. **Unicode Script-Partition & Stealth Automaton (`TP1`, `TP2`)**:
-   - Detects invisible zero-width joiners, Bidirectional text overrides (`U+202A..U+202E`), and Unicode Language Tag block smuggling (`U+E0000..U+E007F`).
-   - Computes per-identifier script bitmasks (`Latin | Cyrillic | Greek`) to flag homoglyph tool poisoning.
-4. **`pulldown-cmark` Markdown AST, Least-Privilege Set Algebra & Intent Vectors (`P1`, `P2`, `P6`, `AR1`, `MP1`, `EA1`, `LP1`–`LP3`, `TR1`–`TR3`)**:
-   - Computes set difference $\Delta = \text{ExercisedCapabilities} \setminus \text{DeclaredCapabilities}$ against `frontmatter.allowed_tools`.
-   - Evaluates sliding-window stem co-occurrence vectors and SSRF cloud metadata URLs (`169.254.169.254`).
+   - Parses bundled Python, JavaScript, TypeScript, and Rust scripts into Concrete Syntax Trees and proves source-to-sink exfiltration or remote network-to-exec chains via `petgraph::algo::astar`.
+2. **Behavioral Malware Signatures, Symlink & ZIP Boundary Guards (`YAR1`–`YAR4`, `SBX2`, `SBX3`)**:
+   - Detects reverse shells, cryptominers, staged decode-to-exec droppers, keychain dumpers, symlink directory escapes, and Zip Slip traversal inside pure-Rust `.zip` bundles.
+3. **Shannon Entropy, Unicode Stealth, Least-Privilege & OSV CVEs (`SC3`, `SC4`, `SC8`, `CRED1`, `TP1`–`TP2`, `LP1`–`LP3`)**:
+   - Flags high-entropy obfuscated payloads/credentials, Bidi/homoglyph poisoning, undeclared capability escalations, and vulnerable pinned dependencies via OSV.dev (24h cached).
+4. **Cached Runtime Quarantine & Fail-Safe Stage-2 LLM Judge**:
+   - Any non-builtin disk skill failing `safe_to_install` (`DO_NOT_INSTALL`, or any active `Critical` finding) is automatically quarantined from orchestrator prompts, `vault_show`, and subagents. Optional `use_llm: true` escalates subtle social-engineering attacks and never downgrades deterministic `Critical` hits.
 
-## 2. Deterministic Risk Score & Pre-Install Gate
-- **Formula**: $\text{score} = \min(100, \lfloor (\sum w(\text{severity})) \times M_{\text{script}} \rfloor)$, where $w(\text{Critical})=50, w(\text{High})=25, w(\text{Medium})=10, w(\text{Low})=5$, and $M_{\text{script}} = 1.3$ when executable scripts are bundled.
-- **Verdicts**:
-  - `0..=20` (`LOW` / `SAFE`): Safe to install.
-  - `21..=50` (`MEDIUM` / `CAUTION`): Review findings before use.
-  - `51..=100` (`HIGH`..`CRITICAL` / `DO_NOT_INSTALL`): Automatically blocked by `VaultStore` during `vault_import_url`, `vault_ingest_source`, and `vault_load`.
+## 2. 3-Tier Quality, Overlap & Skill Lift Evaluation (`vault_eval` / `minicode skill eval`)
+- **Tier 1 (Offline `0–100` Quality Score)**: Evaluates frontmatter discoverability (Smooth-IDF trigger specificity), `pulldown-cmark` AST actionability, smooth trapezoidal token-budget efficiency, bundled `SKILL_RESOURCE_DIRS` link integrity, and live `ToolRegistry` harness compatibility.
+- **Tier 2 (Zero-LLM Distinctiveness & Routing F1)**: Detects inter-skill catalog overlap, intra-skill redundant sections, and BM25F trigger routing Precision/Recall/F1 against `evals.toml` or maximally orthogonal catalog skills.
+- **Tier 3 (Live Paired Skill Lift & `pass@k`)**: Runs `evals.toml` tasks paired (*Baseline without skill* vs. *Treatment with skill*, supporting both fast prompt trials and `agentic = true` full `SubagentWorker` tool runs) to measure real composite Skill Lift.
 
-## 3. Workflow & Tool Usage
-- **Audit any vault skill, local directory, or remote URL**:
-  `vault_scan(target="skill-name-or-path-or-url", format="markdown" | "json" | "sarif")`
-- **Baseline Suppression**:
-  Pass `suppress_fingerprints=["sp-..."]` to `vault_scan` after manually verifying a benign finding to record its FNV-1a evidence fingerprint in `.minicode/vault/skillspector_baseline.json`.
+## 3. Anti-Drift Optimization & Offline Consolidation (`vault_sleep` / `minicode skill sleep`)
+- **Bounded Text-Space Edits & Pareto Validation Gate**: Limits autonomous edits to `<= 4` ops (`+350` token cap) and gates candidates via unified scalar Pareto utility $U(s)$ + SkillSpector security + Rejected-Edit Buffer (`.minicode/vault/rejected_edits.json`).
+- **`best_skill.md` Snapshots & Auto-Rollback**: Snapshots skills before updates and automatically rolls back if empirical verification pass rates regress.
+- **Workflow Commands**:
+  - Security audit: `vault_scan(target="...", format="markdown"|"json"|"sarif", check_osv=true, use_llm=false)`
+  - Quality/Overlap/Lift audit: `vault_eval(target="..." | all=true, live=false, k=1)`
+  - Offline consolidation / staging / promotion / rollback: `vault_sleep(action="run"|"list"|"accept"|"rollback"|"rejected")`
 "##,
     },
     BuiltinSkillDef {

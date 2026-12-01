@@ -2,21 +2,24 @@
 //!
 //! Computes a deterministic, zero-LLM `0..=100` Quality Score directly from a skill's
 //! `SKILL.md` (via `pulldown-cmark` AST), frontmatter metadata, live `ToolRegistry` schema,
-//! and on-disk bundled resources (`scripts/`, `references/`, `assets/`, `templates/`).
+//! corpus Smooth-IDF trigger specificity, and on-disk bundled resources (`SKILL_RESOURCE_DIRS`).
 //!
-//! Zero regexes: all structural, lexical, and reference checks use AST events and token algebra.
+//! Zero regexes, zero hardcoded stopword lists, and continuous smooth scoring curves.
 
-use crate::vault::models::{parse_skill_markdown, VaultSkill};
-use crate::vault::ranking::tokenize_with_stems;
+use crate::constants::{
+    SKILL_EVAL_BLOATED_MAX_TOKENS, SKILL_EVAL_OPTIMAL_MAX_TOKENS, SKILL_EVAL_OPTIMAL_MIN_TOKENS,
+    SKILL_RESOURCE_DIRS,
+};
+use crate::vault::models::{parse_skill_markdown, SkillContextMode, VaultSkill};
+use crate::vault::ranking::{fnv1a64, tokenize_with_stems};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::str::FromStr;
 
-/// Optimal inline token count window modeled after SkillOpt / SkillEvaluator best practices.
-const OPTIMAL_MIN_TOKENS: usize = 80;
-const OPTIMAL_MAX_TOKENS: usize = 2_000;
-const BLOATED_MAX_TOKENS: usize = 3_600;
+/// Declarative letter-grade band table `(min_score_inclusive, letter)`.
+const GRADE_BAND_TABLE: &[(u8, &str)] = &[(90, "A"), (80, "B"), (70, "C"), (55, "D"), (0, "F")];
 
 /// Actionable quality diagnostic emitted by Tier-1 static inspection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,13 +35,13 @@ pub struct QualitySuggestion {
 pub struct QualityDimensions {
     /// Frontmatter completeness, description specificity, triggers & globs (`0..=20`).
     pub metadata_discoverability: u8,
-    /// Headings, concrete lists/steps, code examples, verification cues (`0..=25`).
+    /// Headings, concrete lists/steps, code examples, verification/constraint cues (`0..=25`).
     pub structure_actionability: u8,
-    /// Token efficiency within optimal inline context window (`0..=20`).
+    /// Continuous trapezoidal token-budget efficiency (`0..=20`).
     pub context_efficiency: u8,
     /// Validated bundled Level-3 resource links with zero dangling paths (`0..=15`).
     pub resource_integrity: u8,
-    /// Validated tool names, glob syntax, `context` mode, and `agent` role aliases (`0..=20`).
+    /// Validated tool names, glob syntax, and `SkillContextMode` (`0..=20`).
     pub harness_compatibility: u8,
 }
 
@@ -60,9 +63,87 @@ pub struct Tier1QualityReport {
     pub suggestions: Vec<QualitySuggestion>,
 }
 
+/// Continuous trapezoidal token-efficiency score in `4..=20` centered on
+/// `[SKILL_EVAL_OPTIMAL_MIN_TOKENS, SKILL_EVAL_OPTIMAL_MAX_TOKENS]`.
+#[must_use]
+fn score_token_efficiency_curve(tokens: usize) -> u8 {
+    let t = tokens as f64;
+    let lo = SKILL_EVAL_OPTIMAL_MIN_TOKENS as f64;
+    let hi = SKILL_EVAL_OPTIMAL_MAX_TOKENS as f64;
+    let cap = SKILL_EVAL_BLOATED_MAX_TOKENS as f64;
+    let raw = if t < lo {
+        4.0 + 16.0 * (t / lo).clamp(0.0, 1.0)
+    } else if t <= hi {
+        20.0
+    } else {
+        let span = (cap - hi).max(1.0);
+        20.0 - 16.0 * ((t - hi) / span).clamp(0.0, 1.0)
+    };
+    (raw.round() as u8).clamp(4, 20)
+}
+
+/// Computes corpus Smooth-IDF document frequency across catalog trigger/name/description tokens
+/// so overly ubiquitous triggers are filtered mathematically rather than via hardcoded stopword lists.
+fn build_trigger_idf_table(catalog: &[VaultSkill]) -> (HashMap<u64, usize>, usize) {
+    let mut df: HashMap<u64, usize> = HashMap::new();
+    for s in catalog {
+        let mut uniq = HashSet::new();
+        for tok in s
+            .frontmatter
+            .triggers
+            .iter()
+            .map(String::as_str)
+            .chain(s.name.split(['-', '_']))
+        {
+            let clean = tok.trim().to_ascii_lowercase();
+            if clean.len() >= 2 {
+                uniq.insert(fnv1a64(clean.as_bytes()));
+            }
+        }
+        for (_, h) in tokenize_with_stems(&s.description) {
+            uniq.insert(h);
+        }
+        for h in uniq {
+            *df.entry(h).or_insert(0) += 1;
+        }
+    }
+    (df, catalog.len())
+}
+
+fn is_trigger_informative(
+    trigger: &str,
+    catalog_df: Option<&(HashMap<u64, usize>, usize)>,
+) -> bool {
+    let clean = trigger.trim().to_ascii_lowercase();
+    if clean.len() < 3 || clean.contains('*') {
+        return false;
+    }
+    if let Some((df, n)) = catalog_df {
+        if *n >= 4 {
+            // Smooth IDF threshold: reject triggers present in >45% of all catalog skills
+            let doc_freq = *df.get(&fnv1a64(clean.as_bytes())).unwrap_or(&0);
+            let ratio = doc_freq as f64 / (*n as f64);
+            if ratio > 0.45 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Evaluates Tier-1 static quality (`0..=100`) for a [`VaultSkill`] without LLM calls.
 #[must_use]
 pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier1QualityReport {
+    evaluate_tier1_quality_with_catalog(skill, None, workspace_root)
+}
+
+/// Catalog-aware Tier-1 static quality evaluator using live Smooth-IDF trigger specificity.
+#[must_use]
+pub fn evaluate_tier1_quality_with_catalog(
+    skill: &VaultSkill,
+    catalog: Option<&[VaultSkill]>,
+    workspace_root: &Path,
+) -> Tier1QualityReport {
     let raw = if skill.raw_content.trim().is_empty() {
         skill.instructions.as_str()
     } else {
@@ -80,21 +161,21 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
         }
     });
 
+    let catalog_df = catalog.map(build_trigger_idf_table);
     let mut suggestions = Vec::new();
 
     // -------------------------------------------------------------------------
     // 1. Metadata & Discoverability (0..=20)
     // -------------------------------------------------------------------------
-    let mut meta_score: u8 = 0;
-    if !fm.name.trim().is_empty() {
-        meta_score += 3;
-    }
-    let desc_tokens = tokenize_with_stems(&fm.description);
-    let unique_desc_stems: HashSet<u64> = desc_tokens.iter().map(|(_, h)| *h).collect();
-    if fm.description.trim().len() >= 24 && unique_desc_stems.len() >= 5 {
-        meta_score += 8;
-    } else if fm.description.trim().len() >= 10 {
-        meta_score += 4;
+    let mut meta_score: u8 = if fm.name.trim().is_empty() { 0 } else { 3 };
+    let unique_desc_stems: HashSet<u64> = tokenize_with_stems(&fm.description)
+        .into_iter()
+        .map(|(_, h)| h)
+        .collect();
+    let desc_len = fm.description.trim().len();
+    let desc_pts = if desc_len >= 24 && unique_desc_stems.len() >= 5 {
+        8
+    } else if desc_len >= 10 {
         suggestions.push(QualitySuggestion {
             dimension: "metadata_discoverability".to_string(),
             severity: "warning".to_string(),
@@ -103,6 +184,7 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
                 "Write a 1-2 sentence description specifying WHEN to invoke the skill and concrete technical cues."
                     .to_string(),
         });
+        4
     } else {
         suggestions.push(QualitySuggestion {
             dimension: "metadata_discoverability".to_string(),
@@ -112,15 +194,14 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
                 "Add a concise YAML frontmatter `description:` so BM25F routing discovers this skill accurately."
                     .to_string(),
         });
-    }
+        0
+    };
+    meta_score += desc_pts;
 
     let specific_triggers = fm
         .triggers
         .iter()
-        .filter(|t| {
-            let clean = t.trim().to_ascii_lowercase();
-            clean.len() >= 3 && !matches!(clean.as_str(), "all" | "any" | "help" | "code" | "file")
-        })
+        .filter(|t| is_trigger_informative(t, catalog_df.as_ref()))
         .count();
     let specific_globs = fm
         .globs
@@ -131,37 +212,39 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
         })
         .count();
 
-    if specific_triggers >= 2 || specific_globs >= 1 {
-        meta_score += 6;
-    } else if specific_triggers == 1 {
-        meta_score += 3;
-        suggestions.push(QualitySuggestion {
-            dimension: "metadata_discoverability".to_string(),
-            severity: "info".to_string(),
-            message: "Only 1 specific trigger and no file globs declared.".to_string(),
-            remediation:
-                "Add 2-5 domain-specific `triggers:` or file `globs:` for sharper routing precision."
+    let routing_pts = match (specific_triggers, specific_globs, fm.always_apply) {
+        (t, g, _) if t >= 2 || g >= 1 => 6,
+        (1, 0, _) => {
+            suggestions.push(QualitySuggestion {
+                dimension: "metadata_discoverability".to_string(),
+                severity: "info".to_string(),
+                message: "Only 1 specific trigger and no file globs declared.".to_string(),
+                remediation:
+                    "Add 2-5 domain-specific `triggers:` or file `globs:` for sharper routing precision."
+                        .to_string(),
+            });
+            3
+        }
+        (0, 0, true) => 4,
+        _ => {
+            suggestions.push(QualitySuggestion {
+                dimension: "metadata_discoverability".to_string(),
+                severity: "warning".to_string(),
+                message: "No specific `triggers` or `globs` declared on a non-always-apply skill."
                     .to_string(),
-        });
-    } else if !fm.always_apply {
-        suggestions.push(QualitySuggestion {
-            dimension: "metadata_discoverability".to_string(),
-            severity: "warning".to_string(),
-            message: "No specific `triggers` or `globs` declared on a non-always-apply skill."
-                .to_string(),
-            remediation:
-                "Declare explicit `triggers:` and/or `globs:` in YAML frontmatter to avoid missed activations."
-                    .to_string(),
-        });
-    } else {
-        meta_score += 4;
-    }
-
-    if fm.category.is_some() && fm.kind.is_some() {
-        meta_score += 3;
-    } else if fm.category.is_some() || fm.kind.is_some() {
-        meta_score += 2;
-    }
+                remediation:
+                    "Declare explicit `triggers:` and/or `globs:` in YAML frontmatter to avoid missed activations."
+                        .to_string(),
+            });
+            0
+        }
+    };
+    meta_score += routing_pts;
+    meta_score += match (fm.category.is_some(), fm.kind.is_some()) {
+        (true, true) => 3,
+        (true, false) | (false, true) => 2,
+        (false, false) => 0,
+    };
 
     // -------------------------------------------------------------------------
     // 2. Structure & Actionability via pulldown-cmark AST (0..=25)
@@ -171,7 +254,7 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
     let mut code_block_count = 0usize;
     let mut inline_codes: Vec<String> = Vec::new();
     let mut link_dests: Vec<String> = Vec::new();
-    let mut plain_words = Vec::new();
+    let mut plain_stems: HashSet<u64> = HashSet::new();
     let mut in_code_block = false;
 
     for event in Parser::new(&body) {
@@ -190,50 +273,48 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
                 inline_codes.push(code.to_string());
             }
             Event::Text(text) if !in_code_block => {
-                for tok in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-                {
-                    if tok.len() >= 3 {
-                        plain_words.push(tok.to_ascii_lowercase());
-                    }
+                for (_, stem_hash) in tokenize_with_stems(&text) {
+                    plain_stems.insert(stem_hash);
                 }
             }
             _ => {}
         }
     }
 
-    let mut struct_score: u8 = 0;
-    if heading_count >= 2 {
-        struct_score += 7;
-    } else if heading_count == 1 {
-        struct_score += 4;
-    } else {
-        suggestions.push(QualitySuggestion {
-            dimension: "structure_actionability".to_string(),
-            severity: "warning".to_string(),
-            message: "Skill instructions have no Markdown section headings.".to_string(),
-            remediation:
-                "Organize instructions with clear headings (e.g., Workflow, Invariants, Verification)."
-                    .to_string(),
-        });
-    }
+    let heading_pts = match heading_count {
+        0 => {
+            suggestions.push(QualitySuggestion {
+                dimension: "structure_actionability".to_string(),
+                severity: "warning".to_string(),
+                message: "Skill instructions have no Markdown section headings.".to_string(),
+                remediation:
+                    "Organize instructions with clear headings (e.g., Workflow, Invariants, Verification)."
+                        .to_string(),
+            });
+            0
+        }
+        1 => 4,
+        _ => 7,
+    };
 
-    if list_item_count >= 3 {
-        struct_score += 7;
-    } else if list_item_count >= 1 {
-        struct_score += 4;
-    } else {
-        suggestions.push(QualitySuggestion {
-            dimension: "structure_actionability".to_string(),
-            severity: "info".to_string(),
-            message: "No bulleted or numbered procedural steps detected.".to_string(),
-            remediation:
-                "Convert prose paragraphs into concise, scannable checklist steps or numbered procedures."
-                    .to_string(),
-        });
-    }
+    let list_pts = match list_item_count {
+        0 => {
+            suggestions.push(QualitySuggestion {
+                dimension: "structure_actionability".to_string(),
+                severity: "info".to_string(),
+                message: "No bulleted or numbered procedural steps detected.".to_string(),
+                remediation:
+                    "Convert prose paragraphs into concise, scannable checklist steps or numbered procedures."
+                        .to_string(),
+            });
+            0
+        }
+        1..=2 => 4,
+        _ => 7,
+    };
 
-    if code_block_count >= 1 || inline_codes.len() >= 3 {
-        struct_score += 5;
+    let code_pts = if code_block_count >= 1 || inline_codes.len() >= 3 {
+        5
     } else {
         suggestions.push(QualitySuggestion {
             dimension: "structure_actionability".to_string(),
@@ -242,21 +323,26 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
             remediation: "Include concrete commands, API snippets, or exact file/tool references."
                 .to_string(),
         });
-    }
+        0
+    };
 
-    // Check for actionable verification / constraint guidance via clean declarative cue sets
-    const VERIFY_CUES: &[&str] = &[
-        "verify", "check", "test", "assert", "validate", "lint", "compile", "confirm", "ensure",
-    ];
-    const CONSTRAINT_CUES: &[&str] = &[
-        "never", "avoid", "must", "always", "before", "after", "only", "do-not", "prefer",
-    ];
-    let word_set: HashSet<&str> = plain_words.iter().map(String::as_str).collect();
-    let has_verify = VERIFY_CUES.iter().any(|c| word_set.contains(c));
-    let has_constraints = CONSTRAINT_CUES.iter().any(|c| word_set.contains(c));
-    if has_verify {
-        struct_score += 3;
-    } else {
+    // Evaluate verification presence by reusing `VERIFICATION_PHASE_TOKENS` + morphological stems
+    let verify_stems: HashSet<u64> = crate::constants::VERIFICATION_PHASE_TOKENS
+        .iter()
+        .chain(["test", "check", "assert", "compile", "confirm", "ensure"].iter())
+        .flat_map(|w| tokenize_with_stems(w).into_iter().map(|(_, h)| h))
+        .collect();
+    let has_verify = !plain_stems.is_disjoint(&verify_stems);
+
+    let modal_stems: HashSet<u64> = [
+        "never", "avoid", "must", "always", "before", "after", "only", "prefer",
+    ]
+    .iter()
+    .flat_map(|w| tokenize_with_stems(w).into_iter().map(|(_, h)| h))
+    .collect();
+    let has_constraints = !plain_stems.is_disjoint(&modal_stems);
+
+    if !has_verify {
         suggestions.push(QualitySuggestion {
             dimension: "structure_actionability".to_string(),
             severity: "info".to_string(),
@@ -266,76 +352,52 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
                     .to_string(),
         });
     }
-    if has_constraints {
-        struct_score += 3;
-    }
+    let struct_score = heading_pts
+        + list_pts
+        + code_pts
+        + if has_verify { 3 } else { 0 }
+        + if has_constraints { 3 } else { 0 };
 
     // -------------------------------------------------------------------------
-    // 3. Context / Token Efficiency (0..=20)
+    // 3. Context / Token Efficiency (0..=20) — continuous trapezoidal curve
     // -------------------------------------------------------------------------
     let estimated_tokens = raw.chars().count().div_ceil(4);
-    let context_score: u8 = if (OPTIMAL_MIN_TOKENS..=OPTIMAL_MAX_TOKENS).contains(&estimated_tokens)
-    {
-        20
-    } else if estimated_tokens < OPTIMAL_MIN_TOKENS {
-        if estimated_tokens < 25 {
-            suggestions.push(QualitySuggestion {
-                dimension: "context_efficiency".to_string(),
-                severity: "warning".to_string(),
-                message: format!(
-                    "Skill is skeletal (~{} tokens) and may lack actionable procedure.",
-                    estimated_tokens
-                ),
-                remediation: "Add concrete step-by-step guidance, examples, and pitfalls."
-                    .to_string(),
-            });
-            6
-        } else {
-            14
-        }
-    } else if estimated_tokens <= BLOATED_MAX_TOKENS {
-        suggestions.push(QualitySuggestion {
-            dimension: "context_efficiency".to_string(),
-            severity: "info".to_string(),
-            message: format!(
-                "Skill is large (~{} tokens; optimal inline band is {}-{} tokens).",
-                estimated_tokens, OPTIMAL_MIN_TOKENS, OPTIMAL_MAX_TOKENS
-            ),
-            remediation:
-                "Move deep reference tables or examples into bundled Level-3 `references/*.md` files."
-                    .to_string(),
-        });
-        13
-    } else {
+    let context_score = score_token_efficiency_curve(estimated_tokens);
+    if estimated_tokens < SKILL_EVAL_OPTIMAL_MIN_TOKENS / 2 {
         suggestions.push(QualitySuggestion {
             dimension: "context_efficiency".to_string(),
             severity: "warning".to_string(),
             message: format!(
-                "Skill is bloated (~{} tokens), risking context pollution and slower routing.",
+                "Skill is skeletal (~{} tokens) and may lack actionable procedure.",
                 estimated_tokens
             ),
+            remediation: "Add concrete step-by-step guidance, examples, and pitfalls.".to_string(),
+        });
+    } else if estimated_tokens > SKILL_EVAL_OPTIMAL_MAX_TOKENS {
+        suggestions.push(QualitySuggestion {
+            dimension: "context_efficiency".to_string(),
+            severity: if estimated_tokens > SKILL_EVAL_BLOATED_MAX_TOKENS {
+                "warning"
+            } else {
+                "info"
+            }
+            .to_string(),
+            message: format!(
+                "Skill is large (~{} tokens; optimal inline band is {}-{} tokens).",
+                estimated_tokens, SKILL_EVAL_OPTIMAL_MIN_TOKENS, SKILL_EVAL_OPTIMAL_MAX_TOKENS
+            ),
             remediation:
-                "Trim repetitive prose and offload bulk documentation into Level-3 `references/` files."
+                "Trim repetitive prose or offload deep reference material into Level-3 `references/*.md` files."
                     .to_string(),
         });
-        6
-    };
+    }
 
     // -------------------------------------------------------------------------
-    // 4. Bundled Level-3 Resource Integrity (0..=15)
+    // 4. Bundled Level-3 Resource Integrity (0..=15) — single SKILL_RESOURCE_DIRS source
     // -------------------------------------------------------------------------
     let mut referenced_resources = Vec::new();
     let mut broken_resources = Vec::new();
     let mut seen_refs = HashSet::new();
-    const RESOURCE_PREFIXES: &[&str] = &[
-        "scripts/",
-        "references/",
-        "reference/",
-        "assets/",
-        "templates/",
-        "themes/",
-        "examples/",
-    ];
 
     for candidate in inline_codes.iter().chain(link_dests.iter()) {
         let trimmed = candidate
@@ -345,9 +407,10 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
             .next()
             .unwrap_or("")
             .trim();
-        let is_resource = RESOURCE_PREFIXES
-            .iter()
-            .any(|pref| trimmed.starts_with(pref))
+        let has_resource_prefix = trimmed
+            .split_once('/')
+            .is_some_and(|(dir, rest)| !rest.is_empty() && SKILL_RESOURCE_DIRS.contains(&dir));
+        let is_resource = has_resource_prefix
             && !trimmed.contains('*')
             && !trimmed.contains('<')
             && !trimmed.contains('{')
@@ -446,10 +509,7 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
         });
     }
     if let Some(ref ctx) = fm.context {
-        if !matches!(
-            ctx.trim().to_ascii_lowercase().as_str(),
-            "inline" | "fork" | "subagent" | ""
-        ) {
+        if SkillContextMode::from_str(ctx).is_err() {
             compat_score = compat_score.saturating_sub(5);
             suggestions.push(QualitySuggestion {
                 dimension: "harness_compatibility".to_string(),
@@ -462,14 +522,12 @@ pub fn evaluate_tier1_quality(skill: &VaultSkill, workspace_root: &Path) -> Tier
 
     let quality_score =
         (meta_score + struct_score + context_score + resource_score + compat_score).min(100);
-    let grade = match quality_score {
-        90..=100 => "A",
-        80..=89 => "B",
-        70..=79 => "C",
-        55..=69 => "D",
-        _ => "F",
-    }
-    .to_string();
+    let grade = GRADE_BAND_TABLE
+        .iter()
+        .find(|(min_score, _)| quality_score >= *min_score)
+        .map(|(_, letter)| *letter)
+        .unwrap_or("F")
+        .to_string();
 
     Tier1QualityReport {
         skill_name: skill.name.clone(),

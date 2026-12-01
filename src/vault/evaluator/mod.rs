@@ -88,7 +88,7 @@ impl SkillEvalReport {
                 l.model,
                 l.trials_per_task,
                 l.composite_skill_lift,
-                l.verdict,
+                l.verdict.as_str(),
                 l.baseline_pass_at_k,
                 l.treatment_pass_at_k
             ));
@@ -202,7 +202,8 @@ impl SkillEvaluatorEngine {
             active_findings: scan.findings.len(),
         };
 
-        let tier1_quality = quality::evaluate_tier1_quality(skill, workspace_root);
+        let tier1_quality =
+            quality::evaluate_tier1_quality_with_catalog(skill, Some(catalog), workspace_root);
         let suite = lift::load_eval_suite_for_skill(skill);
         let (pos, neg) = suite
             .as_ref()
@@ -250,7 +251,7 @@ impl SkillEvaluatorEngine {
                     let (provider, model) =
                         SkillSpectorEngine::resolve_llm_runtime(workspace_root).await;
                     if let Some(lift_rep) = lift::run_live_skill_lift(
-                        provider.as_ref(),
+                        provider,
                         &model,
                         &skill,
                         &suite,
@@ -258,7 +259,7 @@ impl SkillEvaluatorEngine {
                     )
                     .await
                     {
-                        if lift_rep.verdict == "NEGATIVE_REGRESSION" {
+                        if lift_rep.verdict == lift::LiftVerdict::NegativeRegression {
                             report.overall_pass = false;
                         }
                         report.tier3_lift = Some(lift_rep);

@@ -15,7 +15,12 @@
 
 pub mod sleep;
 
-use crate::vault::evaluator::{overlap, quality, SkillEvaluatorEngine};
+use crate::constants::{
+    SKILL_OPT_MAX_NET_TOKEN_GROWTH, SKILL_OPT_MAX_OPS_PER_STEP, SKILL_OPT_MAX_SKILL_TOKENS,
+    SKILL_OPT_PARETO_WEIGHT_QUALITY, SKILL_OPT_PARETO_WEIGHT_REDUNDANCY,
+    SKILL_OPT_PARETO_WEIGHT_ROUTING, SKILL_OPT_ROLLBACK_PASS_RATE_DELTA,
+};
+use crate::vault::evaluator::{quality, SkillEvaluatorEngine};
 use crate::vault::models::{
     format_skill_markdown, parse_skill_markdown, sanitize_skill_name, SkillOutcomeStats,
     SkillScope, VaultSkill,
@@ -28,15 +33,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Maximum discrete edit operations allowed per autonomous optimization step ("textual learning rate").
-pub const MAX_OPS_PER_STEP: usize = 4;
+pub const MAX_OPS_PER_STEP: usize = SKILL_OPT_MAX_OPS_PER_STEP;
 /// Maximum net token increase permitted in a single autonomous skill update.
-pub const MAX_NET_TOKEN_GROWTH: usize = 350;
+pub const MAX_NET_TOKEN_GROWTH: usize = SKILL_OPT_MAX_NET_TOKEN_GROWTH;
 /// Hard ceiling on total skill tokens after autonomous edits.
-pub const MAX_SKILL_TOKENS: usize = 2_400;
+pub const MAX_SKILL_TOKENS: usize = SKILL_OPT_MAX_SKILL_TOKENS;
 /// Maximum historical rejected-edit records kept in `.minicode/vault/rejected_edits.json`.
 const MAX_REJECTED_EDITS: usize = 64;
 /// Filename for the persistent rejected-edit buffer.
 const REJECTED_EDITS_FILE: &str = "rejected_edits.json";
+
+/// Continuous Pareto utility scalar governing SkillOpt validation-gate acceptance:
+/// $U(s) = w_Q \cdot (Q / 100) + w_F \cdot F_1 - w_R \cdot R_{\text{intra}}$.
+#[must_use]
+pub fn compute_skill_pareto_utility(
+    quality_score: u8,
+    routing_f1: f64,
+    intra_redundancy: f64,
+) -> f64 {
+    SKILL_OPT_PARETO_WEIGHT_QUALITY * (f64::from(quality_score) / 100.0)
+        + SKILL_OPT_PARETO_WEIGHT_ROUTING * routing_f1.clamp(0.0, 1.0)
+        - SKILL_OPT_PARETO_WEIGHT_REDUNDANCY * intra_redundancy.clamp(0.0, 1.0)
+}
 
 /// A single bounded text-space edit operation on a skill document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -431,7 +449,7 @@ pub fn maybe_auto_rollback_on_regression(
         return None;
     }
     let current_rate = stats.smoothed_pass_rate();
-    if current_rate + 0.08 < meta.pre_edit_pass_rate {
+    if current_rate + SKILL_OPT_ROLLBACK_PASS_RATE_DELTA < meta.pre_edit_pass_rate {
         let reason = format!(
             "Post-edit telemetry regressed (smoothed pass rate {:.2} < pre-edit {:.2}, {} failures)",
             current_rate, meta.pre_edit_pass_rate, stats.verify_failures
@@ -452,12 +470,14 @@ pub struct ValidationGateDecision {
     pub redundancy_after: f64,
     pub routing_f1_before: f64,
     pub routing_f1_after: f64,
+    pub utility_before: f64,
+    pub utility_after: f64,
     pub security_safe: bool,
 }
 
 /// Runs the strict SkillOpt validation gate across SkillSpector Security, Rejected-Edit Buffer,
-/// Tier-1 Quality, Tier-2 Intra-Skill Redundancy, and Routing F1.
-/// When rejected, automatically records the edit in `.minicode/vault/rejected_edits.json`.
+/// and the unified Pareto utility objective $U(s)$ over Tier-1 Quality, Tier-2 Redundancy,
+/// and Routing F1. Rejections are logged into `.minicode/vault/rejected_edits.json`.
 #[allow(clippy::too_many_arguments)]
 pub fn validate_candidate_skill_edit(
     workspace_root: &Path,
@@ -480,6 +500,7 @@ pub fn validate_candidate_skill_edit(
     } else {
         (0, 0.0, 0.0)
     };
+    let u_before = compute_skill_pareto_utility(q_before, f1_before, r_before);
 
     // 1. Rejected-Edit Buffer gate
     if rej_buf.contains_fingerprint(patch_fingerprint) {
@@ -495,6 +516,8 @@ pub fn validate_candidate_skill_edit(
             redundancy_after: r_before,
             routing_f1_before: f1_before,
             routing_f1_after: f1_before,
+            utility_before: u_before,
+            utility_after: u_before,
             security_safe: true,
         };
     }
@@ -529,55 +552,47 @@ pub fn validate_candidate_skill_edit(
     let q_after = after_eval.tier1_quality.quality_score;
     let r_after = after_eval.tier2_overlap.max_intra_section_redundancy;
     let f1_after = after_eval.tier2_overlap.routing.f1;
+    let u_after = compute_skill_pareto_utility(q_after, f1_after, r_after);
 
-    let mut reject_reason: Option<String> = None;
-
-    if !security_safe {
-        reject_reason = Some(format!(
+    let reject_reason: Option<String> = if !security_safe {
+        Some(format!(
             "SkillSpector security gate blocked candidate (risk {}/100, {})",
             scan_filtered.risk_score,
             scan_filtered.recommendation.as_str()
-        ));
+        ))
     } else if !after_eval.tier1_quality.broken_resources.is_empty() {
-        reject_reason = Some(format!(
+        Some(format!(
             "Candidate introduces broken resource link(s): {}",
             after_eval.tier1_quality.broken_resources.join(", ")
-        ));
+        ))
+    } else if after_eval.tier2_overlap.routing.source == "evals.toml" && f1_after + 0.01 < f1_before
+    {
+        Some(format!(
+            "Candidate regressed evals.toml routing F1 ({:.2} → {:.2})",
+            f1_before, f1_after
+        ))
     } else if current_skill.is_some() {
-        let improved_quality = q_after > q_before;
-        let reduced_redundancy = (r_after + 0.05 < r_before && q_after >= q_before)
-            || (r_after + 0.12 < r_before && q_after + 4 >= q_before);
-        let improved_routing = f1_after > f1_before + 0.01 && q_after >= q_before;
-
-        if strict_improvement && !(improved_quality || reduced_redundancy || improved_routing) {
-            reject_reason = Some(format!(
-                "Strict validation gate requires measurable gain (quality {}→{}, redundancy {:.2}→{:.2}, routing F1 {:.2}→{:.2})",
-                q_before, q_after, r_before, r_after, f1_before, f1_after
-            ));
-        } else if !strict_improvement && q_after + 2 < q_before {
-            reject_reason = Some(format!(
-                "Candidate regressed Tier-1 quality score ({} → {})",
-                q_before, q_after
-            ));
-        } else if r_after > r_before.max(overlap::INTRA_SECTION_REDUNDANCY_THRESHOLD) + 0.08 {
-            reject_reason = Some(format!(
-                "Candidate spiked intra-skill redundancy ({:.2} → {:.2})",
-                r_before, r_after
-            ));
-        } else if after_eval.tier2_overlap.routing.source == "evals.toml"
-            && f1_after + 0.01 < f1_before
-        {
-            reject_reason = Some(format!(
-                "Candidate regressed evals.toml routing F1 ({:.2} → {:.2})",
-                f1_before, f1_after
-            ));
+        let min_required = if strict_improvement {
+            u_before + 0.005
+        } else {
+            u_before - 0.025
+        };
+        if u_after < min_required {
+            Some(format!(
+                "Pareto utility gate rejected candidate (U {:.3} → {:.3} | quality {}→{}, redundancy {:.2}→{:.2}, F1 {:.2}→{:.2})",
+                u_before, u_after, q_before, q_after, r_before, r_after, f1_before, f1_after
+            ))
+        } else {
+            None
         }
     } else if q_after < 55 {
-        reject_reason = Some(format!(
+        Some(format!(
             "New candidate skill quality score too low ({}/100 < 55)",
             q_after
-        ));
-    }
+        ))
+    } else {
+        None
+    };
 
     if let Some(reason) = reject_reason {
         rej_buf.record(RejectedEditRecord {
@@ -599,6 +614,8 @@ pub fn validate_candidate_skill_edit(
             redundancy_after: r_after,
             routing_f1_before: f1_before,
             routing_f1_after: f1_after,
+            utility_before: u_before,
+            utility_after: u_after,
             security_safe,
         };
     }
@@ -606,8 +623,8 @@ pub fn validate_candidate_skill_edit(
     ValidationGateDecision {
         accepted: true,
         reason: format!(
-            "Passed all gates (quality {}→{}, redundancy {:.2}→{:.2}, routing F1 {:.2}→{:.2})",
-            q_before, q_after, r_before, r_after, f1_before, f1_after
+            "Passed all gates (U {:.3} → {:.3} | quality {}→{}, redundancy {:.2}→{:.2}, F1 {:.2}→{:.2})",
+            u_before, u_after, q_before, q_after, r_before, r_after, f1_before, f1_after
         ),
         quality_before: q_before,
         quality_after: q_after,
@@ -615,6 +632,8 @@ pub fn validate_candidate_skill_edit(
         redundancy_after: r_after,
         routing_f1_before: f1_before,
         routing_f1_after: f1_after,
+        utility_before: u_before,
+        utility_after: u_after,
         security_safe,
     }
 }

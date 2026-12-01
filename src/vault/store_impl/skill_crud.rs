@@ -302,17 +302,7 @@ impl VaultStore {
         if let Some(ref source_path) = source_skill.path {
             if source_path.file_name().and_then(|s| s.to_str()) == Some("SKILL.md") {
                 if let Some(source_dir) = source_path.parent() {
-                    const RESOURCE_DIRS: &[&str] = &[
-                        "scripts",
-                        "references",
-                        "reference",
-                        "assets",
-                        "templates",
-                        "themes",
-                        "examples",
-                        "ooxml",
-                    ];
-                    for subdir_name in RESOURCE_DIRS {
+                    for subdir_name in crate::constants::SKILL_RESOURCE_DIRS {
                         let src_sub = source_dir.join(subdir_name);
                         if src_sub.is_dir() {
                             let dst_sub = target_dir.join(subdir_name);

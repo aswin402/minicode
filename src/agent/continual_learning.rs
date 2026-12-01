@@ -490,7 +490,7 @@ pub fn build_skill_reflection_prompt(
 
     prompt.push_str(
         "\n### Decision Rule (Strict Signal-to-Noise Discipline)\n\
-         1. If a degraded skill had outdated/misleading instructions for this repo, call `vault_show` then `vault_update(name=..., search_block=..., replace_block=...)` to fix it.\n\
+         1. If a degraded skill had outdated/misleading instructions for this repo, call `vault_eval` + `vault_show` then `vault_update(name=..., search_block=..., replace_block=...)` to fix it cleanly.\n\
          2. If this turn uncovered a genuinely reusable multi-step workflow or non-obvious architectural pitfall NOT already covered by existing skills, call `vault_create` (concise project skill) or `vault_gotcha_add` (at most 1–2 tool calls total).\n\
          3. Never save trivial one-off edits, generic advice, or secrets. If nothing is genuinely worth persisting, reply ONLY with `NO_SKILL_UPDATE`.",
     );
@@ -942,7 +942,8 @@ impl ContinualSkillHarvester {
             .ok()
             .filter(|s| s.scope == SkillScope::Project);
 
-        let (instructions, merged_globs, merged_triggers) = match existing_project.as_ref() {
+        let (instructions, merged_globs, merged_triggers): (String, Vec<String>, Vec<String>) =
+            match existing_project.as_ref() {
             Some(existing) => {
                 for g in &existing.frontmatter.globs {
                     globs.insert(g.clone());
@@ -978,26 +979,60 @@ impl ContinualSkillHarvester {
             gotcha.context_scope
         );
 
-        // SkillOpt anti-drift snapshot + Rejected-Edit Buffer check before updating existing project skill
+        // SkillOpt anti-drift Pareto validation gate + snapshot before persisting project skill
         let patch_fp = format!(
             "harv-{:016x}",
             crate::vault::ranking::fnv1a64(format!("{}::{}", skill_name, entry_bullet).as_bytes())
         );
-        let rej_buf = crate::vault::optimizer::RejectedEditBuffer::load(store.workspace_root());
-        if rej_buf.contains_fingerprint(&patch_fp) {
+        let edit_summary = format!("Auto-harvested {} invariant", gotcha.context_scope);
+        let candidate_fm = crate::vault::models::SkillFrontmatter {
+            name: skill_name.clone(),
+            description: description.clone(),
+            version: "1.0.0".to_string(),
+            author: Some("minicode".to_string()),
+            category: Some("quality".to_string()),
+            kind: Some("workflow".to_string()),
+            globs: merged_globs.clone(),
+            triggers: merged_triggers.clone(),
+            always_apply: false,
+            allowed_tools: vec![
+                "read_file".to_string(),
+                "patch_file".to_string(),
+                "power_verify".to_string(),
+            ],
+            ..Default::default()
+        };
+        let candidate_raw =
+            crate::vault::models::format_skill_markdown(&candidate_fm, &instructions);
+        let candidate_skill = crate::vault::models::VaultSkill {
+            name: skill_name.clone(),
+            description: description.clone(),
+            scope: SkillScope::Project,
+            frontmatter: candidate_fm,
+            instructions: instructions.clone(),
+            raw_content: candidate_raw,
+            path: existing_project.as_ref().and_then(|s| s.path.clone()),
+            is_active_in_project: true,
+        };
+        let catalog = store.list_all_skills_unfiltered();
+        let decision = crate::vault::optimizer::validate_candidate_skill_edit(
+            store.workspace_root(),
+            existing_project.as_ref(),
+            &candidate_skill,
+            &patch_fp,
+            &edit_summary,
+            false,
+            &catalog,
+        );
+        if !decision.accepted {
             tracing::debug!(
                 skill = %skill_name,
-                fingerprint = %patch_fp,
-                "Skipped autonomous skill update present in SkillOpt Rejected-Edit Buffer"
+                reason = %decision.reason,
+                "SkillOpt validation gate rejected autonomous skill update"
             );
             return;
         }
         if let Some(ref existing) = existing_project {
-            let cur_q = crate::vault::evaluator::quality::evaluate_tier1_quality(
-                existing,
-                store.workspace_root(),
-            )
-            .quality_score;
             let pre_rate = store
                 .load_skill_telemetry()
                 .get(&skill_name)
@@ -1006,9 +1041,9 @@ impl ContinualSkillHarvester {
             let _ = crate::vault::optimizer::save_best_skill_snapshot(
                 store.workspace_root(),
                 existing,
-                cur_q,
+                decision.quality_before,
                 pre_rate,
-                &format!("Auto-harvested {} invariant", gotcha.context_scope),
+                &edit_summary,
                 &patch_fp,
             );
         }

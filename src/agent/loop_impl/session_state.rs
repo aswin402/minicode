@@ -1492,6 +1492,7 @@ impl AgentLoop {
         const ALLOWED_REFLECTION_TOOLS: &[&str] = &[
             "vault_search",
             "vault_show",
+            "vault_eval",
             "vault_create",
             "vault_update",
             "vault_gotcha_add",

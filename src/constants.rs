@@ -1444,6 +1444,40 @@ pub const SKILLSPECTOR_ENTROPY_CREDENTIAL_THRESHOLD: f64 = 4.10;
 pub const SKILLSPECTOR_WHITESPACE_PADDING_RUN_LEN: usize = 64;
 /// Sliding token window width for semantic co-occurrence intent vector scoring
 pub const SKILLSPECTOR_INTENT_WINDOW_TOKENS: usize = 14;
+/// Canonical Level-3 bundled resource directory names inside a skill package (`scripts/`, `references/`, etc.)
+pub const SKILL_RESOURCE_DIRS: &[&str] = &[
+    "scripts",
+    "references",
+    "reference",
+    "assets",
+    "templates",
+    "themes",
+    "examples",
+    "ooxml",
+];
+/// SkillEvaluator optimal minimum inline token count for actionable procedures
+pub const SKILL_EVAL_OPTIMAL_MIN_TOKENS: usize = 80;
+/// SkillEvaluator optimal maximum inline token count before offloading details to Level-3 `references/`
+pub const SKILL_EVAL_OPTIMAL_MAX_TOKENS: usize = 2_000;
+/// SkillEvaluator upper token count beyond which inline context efficiency reaches minimum score
+pub const SKILL_EVAL_BLOATED_MAX_TOKENS: usize = 3_600;
+/// SkillEvaluator Tier-3 Skill Lift delta threshold separating `PositiveLift` / `NegativeRegression` from `Neutral`
+pub const SKILL_EVAL_LIFT_THRESHOLD: f64 = 0.05;
+/// SkillOpt maximum discrete edit operations per autonomous optimization step ("textual learning rate")
+pub const SKILL_OPT_MAX_OPS_PER_STEP: usize = 4;
+/// SkillOpt maximum net token growth permitted in a single autonomous edit step
+pub const SKILL_OPT_MAX_NET_TOKEN_GROWTH: usize = 350;
+/// SkillOpt hard ceiling on total skill tokens after autonomous edits
+pub const SKILL_OPT_MAX_SKILL_TOKENS: usize = 2_400;
+/// SkillOpt minimum pass-rate drop below pre-edit snapshot required to trigger automatic rollback
+pub const SKILL_OPT_ROLLBACK_PASS_RATE_DELTA: f64 = 0.08;
+/// SkillOpt Pareto utility weight for normalized Tier-1 quality score (`Q / 100`)
+pub const SKILL_OPT_PARETO_WEIGHT_QUALITY: f64 = 0.60;
+/// SkillOpt Pareto utility weight for Tier-2 BM25F routing F1
+pub const SKILL_OPT_PARETO_WEIGHT_ROUTING: f64 = 0.25;
+/// SkillOpt Pareto utility penalty weight for Tier-2 intra-skill section redundancy
+pub const SKILL_OPT_PARETO_WEIGHT_REDUNDANCY: f64 = 0.30;
+
 /// Baseline suppression filename inside `.minicode/vault/`
 pub const SKILLSPECTOR_BASELINE_FILE_NAME: &str = "skillspector_baseline.json";
 /// Maximum directory recursion depth when walking a skill bundle

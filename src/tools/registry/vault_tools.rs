@@ -579,6 +579,41 @@ fn parse_delete_scope(args: &serde_json::Value, tool_name: &str) -> Result<Skill
     }
 }
 
+fn format_inline_skill_eval_feedback(
+    store: &VaultStore,
+    skill: &crate::vault::models::VaultSkill,
+    workspace_root: &Path,
+) -> String {
+    let catalog = store.list_all_skills_unfiltered();
+    let eval = crate::vault::evaluator::SkillEvaluatorEngine::evaluate_skill_static(
+        skill,
+        &catalog,
+        workspace_root,
+    );
+    let mut out = format!(
+        "\n📊 **SkillEvaluator Auto-Check**: Quality `{}/100` (Grade `{}` | ~`{}` tokens) · Max Overlap `{:.2}` · Redundancy `{:.2}` · Routing F1 `{:.2}`",
+        eval.tier1_quality.quality_score,
+        eval.tier1_quality.grade,
+        eval.tier1_quality.estimated_tokens,
+        eval.tier2_overlap.max_inter_skill_overlap,
+        eval.tier2_overlap.max_intra_section_redundancy,
+        eval.tier2_overlap.routing.f1
+    );
+    for s in eval.tier1_quality.suggestions.iter().take(2) {
+        out.push_str(&format!(
+            "\n  • [{}] {} — {}",
+            s.dimension, s.message, s.remediation
+        ));
+    }
+    if let Some(top_ov) = eval.tier2_overlap.inter_skill_overlaps.first() {
+        out.push_str(&format!(
+            "\n  • [catalog_overlap] Overlaps with `{}` (combined `{:.2}`) — consider sharpening triggers or consolidating.",
+            top_ov.other_skill, top_ov.combined_score
+        ));
+    }
+    out
+}
+
 /// Dispatches a tool invocation to the corresponding MiniVault handler.
 pub async fn dispatch(
     tool_name: &str,
@@ -901,24 +936,17 @@ pub async fn dispatch(
                 })?;
             let path_str = skill
                 .path
+                .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default();
-            let line_count = skill.instructions.lines().count();
-            let advisory = if line_count > 500 {
-                format!(
-                    "\n💡 Progressive Disclosure Advisory (`skill-creator`): `SKILL.md` is {} lines (>500). Consider moving deep reference tables or templates into `references/` or `scripts/` inside the skill folder.",
-                    line_count
-                )
-            } else {
-                String::new()
-            };
+            let eval_feedback = format_inline_skill_eval_feedback(&store, &skill, workspace_root);
             Ok(format!(
                 "✔ Successfully forged new skill `{}` [{:?}] at `{}` (triggers: `{}`).{}",
                 skill.name,
                 skill.scope,
                 path_str,
                 skill.frontmatter.triggers.join(", "),
-                advisory
+                eval_feedback
             ))
         })(),
 
@@ -1004,9 +1032,10 @@ pub async fn dispatch(
                 .map_err(|e| {
                     ToolError::ExecutionFailed(format!("Failed to update skill: {}", e))
                 })?;
+            let eval_feedback = format_inline_skill_eval_feedback(&store, &skill, workspace_root);
             Ok(format!(
-                "✔ Successfully updated skill `{}` in {:?} scope.",
-                skill.name, skill.scope
+                "✔ Successfully updated skill `{}` in {:?} scope.{}",
+                skill.name, skill.scope, eval_feedback
             ))
         })(),
 

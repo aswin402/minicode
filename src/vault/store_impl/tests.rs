@@ -2152,7 +2152,7 @@ async fn test_skillevaluator_tier3_live_skill_lift_and_pass_at_k() {
     };
     use crate::agent::types::Message;
     use crate::vault::evaluator::lift::{
-        compute_pass_at_k, run_live_skill_lift, SkillEvalSuite, SkillEvalTask,
+        compute_pass_at_k, run_live_skill_lift, LiftVerdict, SkillEvalSuite, SkillEvalTask,
     };
 
     // 1. Exact unbiased pass@k math
@@ -2218,12 +2218,20 @@ async fn test_skillevaluator_tier3_live_skill_lift_and_pass_at_k() {
             verify_cmd: Some("grep -q 'CONCURRENTLY' .eval_output.txt".to_string()),
             expected_markers: vec!["BEGIN TRANSACTION".to_string(), "CONCURRENTLY".to_string()],
             forbidden_markers: vec!["locks table".to_string()],
+            agentic: false,
+            max_turns: None,
         }],
     };
 
-    let lift_report = run_live_skill_lift(&MockLiftProvider, "mock-lift-v1", &skill, &suite, 2)
-        .await
-        .expect("expected Tier-3 lift report");
+    let lift_report = run_live_skill_lift(
+        std::sync::Arc::new(MockLiftProvider),
+        "mock-lift-v1",
+        &skill,
+        &suite,
+        2,
+    )
+    .await
+    .expect("expected Tier-3 lift report");
     assert_eq!(lift_report.baseline_pass_at_k, 0.0);
     assert_eq!(lift_report.treatment_pass_at_k, 1.0);
     assert!(
@@ -2231,7 +2239,91 @@ async fn test_skillevaluator_tier3_live_skill_lift_and_pass_at_k() {
         "Expected strong positive Skill Lift, got {:?}",
         lift_report
     );
-    assert_eq!(lift_report.verdict, "POSITIVE_LIFT");
+    assert_eq!(lift_report.verdict, LiftVerdict::PositiveLift);
+
+    // 3. Agentic Tier-3 mode (`agentic = true`) running full `SubagentWorker` with tool calls in isolated TempTrialDir
+    struct MockAgenticLiftProvider;
+    #[async_trait::async_trait]
+    impl Provider for MockAgenticLiftProvider {
+        fn name(&self) -> &str {
+            "mock-agentic-lift"
+        }
+        fn default_model(&self) -> &str {
+            "mock-agentic-v1"
+        }
+        async fn stream_completion(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolSchema],
+            options: &CompletionOptions,
+        ) -> crate::error::Result<ChunkStream> {
+            let already_wrote = messages
+                .iter()
+                .any(|m| m.role == crate::agent::types::Role::Tool);
+            let has_skill = options
+                .system_instruction
+                .as_deref()
+                .is_some_and(|s| s.contains("CONCURRENTLY"));
+            if !already_wrote && has_skill {
+                let tc = crate::agent::types::ToolCall {
+                    id: "call_write_sql".to_string(),
+                    name: "write_file".to_string(),
+                    arguments: serde_json::json!({
+                        "path": "migration.sql",
+                        "content": "BEGIN TRANSACTION;\nCREATE INDEX CONCURRENTLY idx_orders ON orders(user_id);\nCOMMIT;\n"
+                    }),
+                };
+                let stream = futures::stream::iter(vec![
+                    Ok(StreamChunk::ToolCallChunk(tc)),
+                    Ok(StreamChunk::Done),
+                ]);
+                return Ok(Box::pin(stream));
+            }
+            let summary = if has_skill {
+                "STATUS: DONE\nUpdated migration.sql with BEGIN TRANSACTION and CONCURRENTLY."
+            } else {
+                "STATUS: DONE\nNo changes made."
+            };
+            let stream = futures::stream::iter(vec![
+                Ok(StreamChunk::Delta(summary.to_string())),
+                Ok(StreamChunk::Done),
+            ]);
+            Ok(Box::pin(stream))
+        }
+    }
+
+    let mut fixtures = std::collections::BTreeMap::new();
+    fixtures.insert(
+        "migration.sql".to_string(),
+        "-- empty migration\n".to_string(),
+    );
+    let agentic_suite = SkillEvalSuite {
+        positive_triggers: vec![],
+        negative_triggers: vec![],
+        tasks: vec![SkillEvalTask {
+            id: "agentic-file-edit".to_string(),
+            prompt: "Edit migration.sql to add a safe concurrent index.".to_string(),
+            setup_files: fixtures,
+            verify_cmd: Some("grep -q 'CONCURRENTLY' migration.sql".to_string()),
+            expected_markers: vec![],
+            forbidden_markers: vec![],
+            agentic: true,
+            max_turns: Some(3),
+        }],
+    };
+    let agentic_rep = run_live_skill_lift(
+        std::sync::Arc::new(MockAgenticLiftProvider),
+        "mock-agentic-v1",
+        &skill,
+        &agentic_suite,
+        1,
+    )
+    .await
+    .expect("expected agentic lift report");
+    assert!(agentic_rep.task_outcomes[0].agentic);
+    assert_eq!(agentic_rep.baseline_pass_at_k, 0.0);
+    assert_eq!(agentic_rep.treatment_pass_at_k, 1.0);
+    assert_eq!(agentic_rep.verdict, LiftVerdict::PositiveLift);
 }
 
 #[tokio::test]
@@ -2391,7 +2483,7 @@ let val = {{ let g = lock.lock(); g.clone() }};\n\
 - {}\n",
         repeated, repeated
     );
-    fs::write(bloated_dir.join("SKILL.md"), bloated_md).unwrap();
+    fs::write(bloated_dir.join("SKILL.md"), &bloated_md).unwrap();
 
     // Seed a recurring verified gotcha (occurrence_count = 2)
     let gotcha = GlobalGotcha {
@@ -2463,4 +2555,63 @@ let val = {{ let g = lock.lock(); g.clone() }};\n\
     .unwrap()
     .unwrap();
     assert!(rej_md.contains("SkillOpt Rejected-Edit Buffer"));
+
+    // 6. Verify `vault_create` emits automatic inline `SkillEvaluator Auto-Check` feedback
+    //    with zero-hardcode catalog-orthogonal routing evaluation!
+    let create_out = crate::tools::registry::vault_tools::dispatch(
+        "vault_create",
+        &serde_json::json!({
+            "name": "graphql-cache",
+            "description": "Use when tuning GraphQL persisted query caching and dataloader batching.",
+            "category": "backend",
+            "kind": "workflow",
+            "triggers": ["graphql", "dataloader", "persisted-queries"],
+            "instructions": "# GraphQL Cache Guide\n\n## Steps\n\n- Batch database lookups with DataLoader per request.\n- Always verify cache keys with `cargo test`.\n```graphql\nquery GetUser($id: ID!) { user(id: $id) { id } }\n```\n"
+        }),
+        ws.path(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        create_out.contains("SkillEvaluator Auto-Check"),
+        "Expected automatic SkillEvaluator feedback in vault_create output:\n{}",
+        create_out
+    );
+
+    let gql_skill = store.get_skill("graphql-cache").unwrap();
+    let gql_eval = crate::vault::evaluator::SkillEvaluatorEngine::evaluate_skill_static(
+        &gql_skill,
+        &store.list_all_skills_unfiltered(),
+        ws.path(),
+    );
+    assert_eq!(gql_eval.tier2_overlap.routing.source, "catalog-orthogonal");
+
+    // 7. Verify Orchestrator surfaces `<staged_skill_updates>` when staged updates exist
+    fs::write(bloated_dir.join("SKILL.md"), &bloated_md).unwrap();
+    let _ = sleep::run_sleep_cycle_with_store(
+        &store,
+        sleep::SleepOptions {
+            apply: false,
+            use_llm: false,
+            max_candidates: 4,
+        },
+    )
+    .await;
+    let (enriched_opt, _) =
+        crate::agent::orchestrator::WorkflowRouter::enrich_state_driven_context_with_delta(
+            ws.path(),
+            "Refactor src/lib.rs error handling",
+            None,
+            None,
+            None,
+            crate::agent::orchestrator::SessionContextDeltaOptions::default(),
+        )
+        .await;
+    let enriched = enriched_opt.unwrap_or_default();
+    assert!(
+        enriched.contains("<staged_skill_updates>"),
+        "Expected Orchestrator to surface <staged_skill_updates> when staged updates exist:\n{}",
+        enriched
+    );
 }

@@ -240,8 +240,9 @@ pub fn evaluate_tier2_overlap(
     let target_vec = build_tfidf_vector(&target_text, &df, doc_count);
     let target_triggers = skill_trigger_set(target);
 
-    // 2. Inter-skill overlap detection
+    // 2. Inter-skill overlap detection (also captures maximally orthogonal skills for zero-hardcoding negative probes)
     let mut inter_overlaps = Vec::new();
+    let mut orthogonal_candidates: Vec<(f64, &VaultSkill)> = Vec::new();
     let mut max_inter = 0.0_f64;
 
     for (s, txt) in all_skills.iter().zip(texts.iter()) {
@@ -264,6 +265,9 @@ pub fn evaluate_tier2_overlap(
         let combined = (0.65 * content_cos + 0.35 * trig_jaccard).clamp(0.0, 1.0);
         if combined > max_inter {
             max_inter = combined;
+        }
+        if combined < 0.05 && shared.is_empty() && !s.description.trim().is_empty() {
+            orthogonal_candidates.push((combined, s));
         }
         if combined >= INTER_SKILL_OVERLAP_WARN {
             let mut sorted_shared = shared;
@@ -341,13 +345,25 @@ pub fn evaluate_tier2_overlap(
         });
     }
 
-    // 4. Zero-LLM BM25F Routing Precision/Recall/F1
+    // 4. Zero-LLM BM25F Routing Precision/Recall/F1 (orthogonal catalog skills supply zero-hardcode negative probes)
+    orthogonal_candidates.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.name.cmp(&b.1.name))
+    });
+    let orthogonal_neg_probes: Vec<String> = orthogonal_candidates
+        .into_iter()
+        .take(3)
+        .map(|(_, s)| format!("Help with {}: {}", s.name, s.description))
+        .collect();
+
     let routing = evaluate_routing_probes(
         target,
         &all_skills,
         workspace_root,
         positive_prompts,
         negative_prompts,
+        &orthogonal_neg_probes,
     );
 
     Tier2OverlapReport {
@@ -367,6 +383,7 @@ fn evaluate_routing_probes(
     workspace_root: &Path,
     declared_pos: &[String],
     declared_neg: &[String],
+    orthogonal_neg_probes: &[String],
 ) -> RoutingEvalReport {
     let (source, pos_probes, neg_probes) = if !declared_pos.is_empty() || !declared_neg.is_empty() {
         (
@@ -375,7 +392,7 @@ fn evaluate_routing_probes(
             declared_neg.to_vec(),
         )
     } else {
-        // Synthesize lightweight deterministic probes directly from the skill's own metadata
+        // Synthesize domain-agnostic probes dynamically from target metadata + maximally orthogonal catalog skills
         let mut auto_pos = Vec::new();
         auto_pos.push(format!(
             "Please help with {} {}",
@@ -384,11 +401,11 @@ fn evaluate_routing_probes(
         for trig in target.frontmatter.triggers.iter().take(3) {
             auto_pos.push(format!("Fix an issue involving {}", trig));
         }
-        let auto_neg = vec![
-            "Say hello and summarize the weather today".to_string(),
-            "Calculate fibonacci numbers in a standalone scratchpad".to_string(),
-        ];
-        ("auto-synthesized".to_string(), auto_pos, auto_neg)
+        (
+            "catalog-orthogonal".to_string(),
+            auto_pos,
+            orthogonal_neg_probes.to_vec(),
+        )
     };
 
     let corpus = SkillCorpusIndex::build(catalog);
