@@ -600,6 +600,28 @@ enum SkillCommands {
         /// File path to test (e.g. 'src/App.tsx', 'app/main.py', 'Cargo.toml')
         path: String,
     },
+
+    /// Audit a skill (vault name, local directory/file/.zip, or remote URL) with SkillSpector
+    Scan {
+        /// Skill name in MiniVault, local directory/file/.zip path, or remote HTTP/GitHub URL
+        target: String,
+
+        /// Output report format: markdown (default), json, or sarif
+        #[arg(short, long, default_value = "markdown")]
+        format: String,
+
+        /// Query OSV.dev for known dependency CVEs in bundled manifests (24h cached, offline-safe)
+        #[arg(long)]
+        osv: bool,
+
+        /// Run optional Stage-2 LLM semantic security judge (fail-safe: never downgrades Critical findings)
+        #[arg(long)]
+        llm: bool,
+
+        /// Ignore workspace suppression baseline (.minicode/vault/skillspector_baseline.json)
+        #[arg(long)]
+        no_baseline: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1370,6 +1392,39 @@ async fn handle_skill_cli(workspace: &Path, action: Option<SkillCommands>) -> an
                 "{}",
                 tools::minikit::MiniKitService::match_skills(workspace, &path).await?
             );
+        }
+        Some(SkillCommands::Scan {
+            target,
+            format,
+            osv,
+            llm,
+            no_baseline,
+        }) => {
+            let report = minicode::vault::skillspector::SkillSpectorEngine::scan_target_async(
+                workspace,
+                &target,
+                minicode::vault::skillspector::ScanTargetOptions {
+                    use_baseline: !no_baseline,
+                    check_osv: osv,
+                    use_llm: llm,
+                },
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+            let rendered = match format.to_ascii_lowercase().as_str() {
+                "json" => report.to_json(),
+                "sarif" => report.to_sarif(),
+                _ => report.to_markdown(),
+            };
+            println!("{}", rendered);
+            if !report.safe_to_install {
+                anyhow::bail!(
+                    "SkillSpector blocked '{}' (risk score {}/100, verdict: {})",
+                    report.skill_name,
+                    report.risk_score,
+                    report.recommendation.as_str()
+                );
+            }
         }
     }
     Ok(())

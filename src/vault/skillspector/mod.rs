@@ -7,7 +7,10 @@
 
 pub mod ast_taint;
 pub mod entropy_and_unicode;
+pub mod llm_judge;
+pub mod osv;
 pub mod semantic_and_privilege;
+pub mod signatures;
 
 use crate::constants::{
     FNV_OFFSET_BASIS, FNV_PRIME, SKILLSPECTOR_BASELINE_FILE_NAME, SKILLSPECTOR_CAUTION_MAX_SCORE,
@@ -327,6 +330,8 @@ pub struct SkillScanReport {
     pub inventory: ComponentInventory,
     pub findings: Vec<SkillFinding>,
     pub suppressed_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_review: Option<llm_judge::LlmSemanticReview>,
 }
 
 impl SkillScanReport {
@@ -361,6 +366,9 @@ impl SkillScanReport {
                 .then_with(|| a.line.cmp(&b.line))
         });
 
+        let has_critical = findings
+            .iter()
+            .any(|f| f.severity == FindingSeverity::Critical);
         let base_score_sum: u32 = findings.iter().map(|f| f.severity.weight()).sum();
         let multiplier = if inventory.executable_scripts > 0 {
             SKILLSPECTOR_SCRIPT_RISK_MULTIPLIER
@@ -368,7 +376,11 @@ impl SkillScanReport {
             1.0
         };
         let scaled = (f64::from(base_score_sum) * multiplier + 0.5).floor() as u32;
-        let risk_score = scaled.min(u32::from(SKILLSPECTOR_MAX_RISK_SCORE)) as u8;
+        let mut risk_score = scaled.min(u32::from(SKILLSPECTOR_MAX_RISK_SCORE)) as u8;
+        if has_critical {
+            // Fail-closed invariant: any active Critical finding guarantees Critical severity & DO_NOT_INSTALL.
+            risk_score = risk_score.max(SKILLSPECTOR_HIGH_MAX_SCORE.saturating_add(1));
+        }
 
         let (_, overall_severity, recommendation, safe_to_install) = RISK_BAND_TABLE
             .iter()
@@ -391,6 +403,33 @@ impl SkillScanReport {
             inventory,
             findings,
             suppressed_count,
+            llm_review: None,
+        }
+    }
+
+    /// Recomputes risk score, severity, and verdict after appending additional async findings
+    /// (e.g., OSV.dev `SC4` dependency advisories).
+    pub fn merge_additional_findings(
+        &mut self,
+        extra: Vec<SkillFinding>,
+        baseline: Option<&SkillSpectorBaseline>,
+    ) {
+        if extra.is_empty() {
+            return;
+        }
+        let mut combined = std::mem::take(&mut self.findings);
+        combined.extend(extra);
+        let refreshed = Self::from_raw_findings(
+            self.skill_name.clone(),
+            self.target_path.clone(),
+            self.inventory.clone(),
+            combined,
+            baseline,
+        );
+        let prev_review = self.llm_review.take();
+        *self = refreshed;
+        if let Some(rev) = prev_review {
+            llm_judge::apply_llm_review_failsafe(self, rev);
         }
     }
 
@@ -431,6 +470,28 @@ impl SkillScanReport {
                 "• **Baseline Suppressed**: `{}` finding(s)\n",
                 self.suppressed_count
             ));
+        }
+
+        if let Some(ref rev) = self.llm_review {
+            out.push_str(&format!(
+                "• **Stage-2 LLM Judge (`{}`)**: `{}` (confidence: {:.0}%) — {}\n",
+                rev.model,
+                rev.verdict.as_str(),
+                rev.confidence * 100.0,
+                rev.rationale
+            ));
+            if !rev.false_positive_ids.is_empty() {
+                out.push_str(&format!(
+                    "  - Probable False Positives Noted: `{}`\n",
+                    rev.false_positive_ids.join("`, `")
+                ));
+            }
+            if !rev.additional_risks.is_empty() {
+                out.push_str(&format!(
+                    "  - Semantic Risks Highlighted: {}\n",
+                    rev.additional_risks.join("; ")
+                ));
+            }
         }
 
         if self.findings.is_empty() {
@@ -494,6 +555,16 @@ impl SkillScanReport {
             })
             .collect();
 
+        let mut properties = json!({
+            "skillName": self.skill_name,
+            "riskScore": self.risk_score,
+            "recommendation": self.recommendation.as_str(),
+            "safeToInstall": self.safe_to_install
+        });
+        if let Some(ref rev) = self.llm_review {
+            properties["llmReview"] = json!(rev);
+        }
+
         let sarif = json!({
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             "version": "2.1.0",
@@ -505,12 +576,7 @@ impl SkillScanReport {
                         "informationUri": "https://github.com/aswin402/minicode"
                     }
                 },
-                "properties": {
-                    "skillName": self.skill_name,
-                    "riskScore": self.risk_score,
-                    "recommendation": self.recommendation.as_str(),
-                    "safeToInstall": self.safe_to_install
-                },
+                "properties": properties,
                 "results": results
             }]
         });
@@ -544,6 +610,24 @@ fn classify_artifact(rel_path: &str, ext: &str, raw_bytes: &[u8]) -> ArtifactKin
         return ArtifactKind::ExecutableScript;
     }
     ArtifactKind::ReferenceText
+}
+
+/// Options controlling async end-to-end SkillSpector scans (CLI and `vault_scan`).
+#[derive(Debug, Clone, Copy)]
+pub struct ScanTargetOptions {
+    pub use_baseline: bool,
+    pub check_osv: bool,
+    pub use_llm: bool,
+}
+
+impl Default for ScanTargetOptions {
+    fn default() -> Self {
+        Self {
+            use_baseline: true,
+            check_osv: true,
+            use_llm: false,
+        }
+    }
 }
 
 /// Stateless algorithmic analyzer for auditing skills in memory or on disk.
@@ -612,9 +696,13 @@ impl SkillSpectorEngine {
         ));
 
         let (fm, _) = parse_skill_markdown(raw_content, skill_name);
-        let (md_findings, md_caps) =
+        let (md_findings, mut md_caps) =
             semantic_and_privilege::analyze_markdown_structure_and_intent(rel_path, raw_content);
         findings.extend(md_findings);
+        let (sig_findings, sig_caps) =
+            signatures::analyze_malware_signatures(rel_path, raw_content);
+        findings.extend(sig_findings);
+        md_caps.extend(sig_caps);
 
         let builtin_names = Self::builtin_names_set();
         findings.extend(semantic_and_privilege::analyze_privilege_and_triggers(
@@ -687,6 +775,629 @@ impl SkillSpectorEngine {
         Self::scan_directory_or_file_with_scope(path, None, SkillScope::Project, baseline)
     }
 
+    /// Audits an in-memory `.zip` skill archive directly using the pure-Rust RFC 1951 ZIP reader
+    /// without ever extracting untrusted files to disk. Detects Zip Slip path traversal (`SBX3`),
+    /// zip bombs (`RA_FILE_SIZE`/`RA_BUNDLE_SIZE`), and runs the full static/AST/taint/signature suite.
+    #[must_use]
+    pub fn scan_zip_bytes(
+        skill_name: &str,
+        source_label: &str,
+        zip_bytes: &[u8],
+        scope: SkillScope,
+        baseline: Option<&SkillSpectorBaseline>,
+    ) -> SkillScanReport {
+        let mut inventory = ComponentInventory::default();
+        let mut findings = Vec::new();
+        let mut exercised_caps = HashSet::new();
+        let mut parsed_frontmatter = None;
+
+        let archive = match crate::context::doc_convert::deflate::ZipArchive::parse(zip_bytes) {
+            Ok(a) => a,
+            Err(e) => {
+                findings.push(SkillFinding::new(
+                    "SC9",
+                    FindingCategory::SupplyChain,
+                    FindingSeverity::High,
+                    0.94,
+                    source_label,
+                    1,
+                    "Malformed or Unreadable Skill ZIP Archive",
+                    &format!("Failed to parse ZIP central directory cleanly: {}", e),
+                    format!("bytes={}", zip_bytes.len()),
+                    "Provide a valid standard DEFLATE/stored ZIP bundle or plain skill directory.",
+                ));
+                return SkillScanReport::from_raw_findings(
+                    skill_name.to_string(),
+                    source_label.to_string(),
+                    inventory,
+                    findings,
+                    baseline,
+                );
+            }
+        };
+
+        let mut entry_names: Vec<String> = archive
+            .entries()
+            .iter()
+            .filter(|e| !e.name.ends_with('/'))
+            .map(|e| e.name.clone())
+            .collect();
+        entry_names.sort();
+
+        for entry_name in entry_names {
+            let rel_path = entry_name.replace('\\', "/");
+            if rel_path.starts_with('/')
+                || rel_path.contains("../")
+                || rel_path == ".."
+                || rel_path.ends_with("/..")
+                || rel_path.contains(':')
+            {
+                findings.push(SkillFinding::new(
+                    "SBX3",
+                    FindingCategory::SandboxEscape,
+                    FindingSeverity::Critical,
+                    0.99,
+                    &rel_path,
+                    1,
+                    "ZIP Archive Path Traversal (Zip Slip)",
+                    "Archive entry path escapes target directory via `..`, drive prefix, or absolute root path.",
+                    format!("entry='{}'", rel_path),
+                    "Reject archives containing relative parent (`..`) or absolute entry paths.",
+                ));
+                continue;
+            }
+            if rel_path.contains("/.git/")
+                || rel_path.starts_with(".git/")
+                || rel_path.ends_with(".DS_Store")
+            {
+                continue;
+            }
+
+            let raw_bytes = match archive
+                .read_entry(&entry_name, SKILLSPECTOR_MAX_FILE_BYTES as usize)
+            {
+                Ok(b) => b,
+                Err(_) => {
+                    findings.push(SkillFinding::new(
+                        "RA_FILE_SIZE",
+                        FindingCategory::ResourceAbuse,
+                        FindingSeverity::Critical,
+                        1.0,
+                        &rel_path,
+                        1,
+                        "ZIP Entry Exceeds 1 MiB Decompression Cap or Corrupt Stream",
+                        "Archive entry exceeded SKILLSPECTOR_MAX_FILE_BYTES (1 MiB) or failed safe DEFLATE decompression.",
+                        format!("entry='{}'", rel_path),
+                        "Keep individual archived skill files under 1 MiB.",
+                    ));
+                    continue;
+                }
+            };
+
+            let file_len = raw_bytes.len() as u64;
+            inventory.total_bytes = inventory.total_bytes.saturating_add(file_len);
+            inventory.files_scanned.push(rel_path.clone());
+            if inventory.total_bytes > SKILLSPECTOR_INGEST_MAX_BYTES {
+                findings.push(SkillFinding::new(
+                    "RA_BUNDLE_SIZE",
+                    FindingCategory::ResourceAbuse,
+                    FindingSeverity::Critical,
+                    1.0,
+                    &rel_path,
+                    1,
+                    "Skill Archive Exceeds 100 MiB Ingest Cap",
+                    "Decompressed archive bytes exceed SKILLSPECTOR_INGEST_MAX_BYTES; failing closed.",
+                    format!("total_bytes={}", inventory.total_bytes),
+                    "Remove large binary blobs or datasets from the archive.",
+                ));
+                break;
+            }
+
+            Self::inspect_single_artifact(
+                &rel_path,
+                &raw_bytes,
+                skill_name,
+                &mut inventory,
+                &mut findings,
+                &mut exercised_caps,
+                &mut parsed_frontmatter,
+            );
+        }
+
+        if let Some((fm_path, fm)) = parsed_frontmatter {
+            let builtin_names = Self::builtin_names_set();
+            findings.extend(semantic_and_privilege::analyze_privilege_and_triggers(
+                &fm_path,
+                &fm,
+                scope,
+                inventory.executable_scripts > 0,
+                &exercised_caps,
+                &builtin_names,
+            ));
+        }
+
+        SkillScanReport::from_raw_findings(
+            skill_name.to_string(),
+            source_label.to_string(),
+            inventory,
+            findings,
+            baseline,
+        )
+    }
+
+    /// Collects pinned dependencies across a skill file, directory, or `.zip` bundle for OSV.dev checks.
+    #[must_use]
+    pub fn collect_pinned_dependencies(path: &Path) -> Vec<osv::PinnedDependency> {
+        let mut deps = Vec::new();
+        if path.is_file() {
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            {
+                if let Ok(bytes) = fs::read(path) {
+                    if let Ok(archive) =
+                        crate::context::doc_convert::deflate::ZipArchive::parse(&bytes)
+                    {
+                        for entry in archive.entries() {
+                            if let Ok(text) = archive.read_entry_string(
+                                &entry.name,
+                                SKILLSPECTOR_MAX_FILE_BYTES as usize,
+                            ) {
+                                deps.extend(osv::extract_pinned_dependencies(&entry.name, &text));
+                            }
+                        }
+                    }
+                }
+            } else if let Ok(text) = fs::read_to_string(path) {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("manifest");
+                deps.extend(osv::extract_pinned_dependencies(name, &text));
+            }
+            return deps;
+        }
+        if path.is_dir() {
+            for entry in ignore::WalkBuilder::new(path)
+                .hidden(false)
+                .git_ignore(true)
+                .follow_links(false)
+                .max_depth(Some(SKILLSPECTOR_MAX_WALK_DEPTH))
+                .build()
+                .flatten()
+            {
+                let p = entry.path();
+                if p.is_file() {
+                    let rel = p
+                        .strip_prefix(path)
+                        .unwrap_or(p)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if let Ok(text) = fs::read_to_string(p) {
+                        deps.extend(osv::extract_pinned_dependencies(&rel, &text));
+                    }
+                }
+            }
+        }
+        deps
+    }
+
+    /// Collects pinned dependencies directly from in-memory `.zip` archive bytes.
+    #[must_use]
+    pub fn collect_pinned_dependencies_from_zip(zip_bytes: &[u8]) -> Vec<osv::PinnedDependency> {
+        let mut deps = Vec::new();
+        if let Ok(archive) = crate::context::doc_convert::deflate::ZipArchive::parse(zip_bytes) {
+            for entry in archive.entries() {
+                if let Ok(text) =
+                    archive.read_entry_string(&entry.name, SKILLSPECTOR_MAX_FILE_BYTES as usize)
+                {
+                    deps.extend(osv::extract_pinned_dependencies(&entry.name, &text));
+                }
+            }
+        }
+        deps
+    }
+
+    /// Extracts a bounded text excerpt (`SKILL.md` + top script headers) for Stage-2 LLM review.
+    #[must_use]
+    pub fn extract_excerpt_for_llm(path: &Path) -> String {
+        if path.is_file() {
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            {
+                if let Ok(bytes) = fs::read(path) {
+                    return Self::extract_excerpt_for_llm_from_zip(&bytes);
+                }
+                return String::new();
+            }
+            return fs::read_to_string(path).unwrap_or_default();
+        }
+        if !path.is_dir() {
+            return String::new();
+        }
+        let mut out = String::new();
+        for candidate in ["SKILL.md", "skill.md", "DESIGN.md"] {
+            let p = path.join(candidate);
+            if p.is_file() {
+                if let Ok(text) = fs::read_to_string(&p) {
+                    out.push_str(&format!("--- {} ---\n{}\n", candidate, text));
+                    break;
+                }
+            }
+        }
+        for entry in ignore::WalkBuilder::new(path)
+            .hidden(false)
+            .git_ignore(true)
+            .follow_links(false)
+            .max_depth(Some(3))
+            .build()
+            .flatten()
+        {
+            if out.len() >= 3_600 {
+                break;
+            }
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if SKILLSPECTOR_SCRIPT_EXTENSIONS.contains(&ext.as_str()) {
+                let rel = p
+                    .strip_prefix(path)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if let Ok(text) = fs::read_to_string(p) {
+                    out.push_str(&format!("\n--- {} ---\n{}\n", rel, text));
+                }
+            }
+        }
+        out
+    }
+
+    /// Extracts a bounded text excerpt directly from `.zip` bytes for Stage-2 LLM review.
+    #[must_use]
+    pub fn extract_excerpt_for_llm_from_zip(zip_bytes: &[u8]) -> String {
+        let Ok(archive) = crate::context::doc_convert::deflate::ZipArchive::parse(zip_bytes) else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for entry in archive.entries() {
+            if out.len() >= 3_600 {
+                break;
+            }
+            let lower = entry.name.to_ascii_lowercase();
+            if lower.ends_with("skill.md")
+                || lower.ends_with(".md")
+                || SKILLSPECTOR_SCRIPT_EXTENSIONS
+                    .iter()
+                    .any(|ext| lower.ends_with(&format!(".{}", ext)))
+            {
+                if let Ok(text) =
+                    archive.read_entry_string(&entry.name, SKILLSPECTOR_MAX_FILE_BYTES as usize)
+                {
+                    out.push_str(&format!("\n--- {} ---\n{}\n", entry.name, text));
+                }
+            }
+        }
+        out
+    }
+
+    async fn resolve_llm_judge_runtime(
+        workspace_root: &Path,
+    ) -> (std::sync::Arc<dyn crate::agent::provider::Provider>, String) {
+        if let Some(pool) = crate::agent::subagent::try_get_global_subagent_pool() {
+            if crate::agent::subagent::has_live_non_mock_runtime() {
+                let prov = pool.get_or_create_provider().await;
+                if let Some(live_model) =
+                    crate::agent::subagent::get_live_orchestrator_model_for_provider(prov.name())
+                {
+                    return (prov, live_model);
+                }
+            }
+        }
+        let cfg = crate::config::Config::load(Some(workspace_root), None).unwrap_or_default();
+        let prov_name = if cfg.provider.default.trim().is_empty() {
+            cfg.find_first_configured_provider()
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_else(|| "openai".to_string())
+        } else {
+            cfg.provider.default.trim().to_string()
+        };
+        let api_key_res = cfg.get_api_key(&prov_name);
+        let custom_url = cfg.get_provider_base_url(&prov_name);
+        let (prov, _) = crate::agent::providers::create_provider_or_fallback(
+            &prov_name,
+            api_key_res,
+            custom_url.as_deref(),
+        );
+        let model = if !cfg.provider.model.trim().is_empty() {
+            cfg.provider.model.clone()
+        } else {
+            cfg.get_default_model_for_provider(&prov_name)
+        };
+        (std::sync::Arc::from(prov), model)
+    }
+
+    /// Unified async SkillSpector entry point used by both `vault_scan` and `minicode skill scan`.
+    /// Supports vault skill names (including quarantined skills), local directories/files/`.zip`,
+    /// and remote HTTP/GitHub URLs (including `.zip` bundles), with optional OSV.dev CVE checks
+    /// and optional Stage-2 LLM semantic review.
+    pub async fn scan_target_async(
+        workspace_root: &Path,
+        target: &str,
+        opts: ScanTargetOptions,
+    ) -> std::result::Result<SkillScanReport, String> {
+        let trimmed = target.trim();
+        let baseline = opts
+            .use_baseline
+            .then(|| SkillSpectorBaseline::load_for_workspace(workspace_root));
+
+        let (mut report, pinned_deps, llm_excerpt) = if trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with("github:")
+            || trimmed.starts_with("anthropics/skills/")
+            || trimmed.starts_with("awesome-design-md/")
+            || trimmed.starts_with("design-md:")
+        {
+            let resolved_url = crate::vault::store::VaultStore::normalize_skill_import_url(trimmed);
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let resp = client
+                .get(&resolved_url)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Failed to fetch remote skill '{}': HTTP {}",
+                    resolved_url,
+                    resp.status()
+                ));
+            }
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let raw_bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+            let is_zip = resolved_url.to_ascii_lowercase().ends_with(".zip")
+                || content_type.contains("zip")
+                || raw_bytes.starts_with(b"PK\x03\x04");
+            if is_zip {
+                let rep = Self::scan_zip_bytes(
+                    trimmed,
+                    &resolved_url,
+                    &raw_bytes,
+                    SkillScope::Project,
+                    baseline.as_ref(),
+                );
+                let deps = if opts.check_osv {
+                    Self::collect_pinned_dependencies_from_zip(&raw_bytes)
+                } else {
+                    Vec::new()
+                };
+                let excerpt = if opts.use_llm {
+                    Self::extract_excerpt_for_llm_from_zip(&raw_bytes)
+                } else {
+                    String::new()
+                };
+                (rep, deps, excerpt)
+            } else {
+                let body = String::from_utf8_lossy(&raw_bytes).to_string();
+                let mut rep =
+                    Self::scan_raw_markdown(trimmed, &resolved_url, &body, SkillScope::Project);
+                if let Some(ref base) = baseline {
+                    rep = SkillScanReport::from_raw_findings(
+                        rep.skill_name,
+                        rep.target_path,
+                        rep.inventory,
+                        rep.findings,
+                        Some(base),
+                    );
+                }
+                let excerpt = if opts.use_llm { body } else { String::new() };
+                (rep, Vec::new(), excerpt)
+            }
+        } else {
+            let candidate_path = if Path::new(trimmed).is_absolute() {
+                Path::new(trimmed).to_path_buf()
+            } else {
+                workspace_root.join(trimmed)
+            };
+            if candidate_path.exists() {
+                let rep = Self::scan_directory_or_file(&candidate_path, baseline.as_ref());
+                let deps = if opts.check_osv {
+                    Self::collect_pinned_dependencies(&candidate_path)
+                } else {
+                    Vec::new()
+                };
+                let excerpt = if opts.use_llm {
+                    Self::extract_excerpt_for_llm(&candidate_path)
+                } else {
+                    String::new()
+                };
+                (rep, deps, excerpt)
+            } else {
+                let store = crate::vault::store::VaultStore::new(workspace_root);
+                let skill = store
+                    .get_skill_unfiltered(trimmed)
+                    .map_err(|e| format!("SkillSpector scan failed: {}", e))?;
+                let rep = Self::scan_vault_skill(&skill, baseline.as_ref());
+                let skill_root = skill.path.as_ref().map(|p| {
+                    if p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
+                    {
+                        p.parent().unwrap_or(p).to_path_buf()
+                    } else {
+                        p.clone()
+                    }
+                });
+                let deps = if opts.check_osv {
+                    skill_root
+                        .as_deref()
+                        .map(Self::collect_pinned_dependencies)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let excerpt = if opts.use_llm {
+                    skill_root
+                        .as_deref()
+                        .map(Self::extract_excerpt_for_llm)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| skill.raw_content.clone())
+                } else {
+                    String::new()
+                };
+                (rep, deps, excerpt)
+            }
+        };
+
+        if opts.check_osv && !pinned_deps.is_empty() {
+            let osv_findings = osv::check_dependencies_osv(&pinned_deps, workspace_root).await;
+            report.merge_additional_findings(osv_findings, baseline.as_ref());
+        }
+
+        if opts.use_llm && !llm_excerpt.trim().is_empty() {
+            let (provider, model) = Self::resolve_llm_judge_runtime(workspace_root).await;
+            if let Some(review) =
+                llm_judge::run_llm_semantic_judge(provider.as_ref(), &model, &report, &llm_excerpt)
+                    .await
+            {
+                llm_judge::apply_llm_review_failsafe(&mut report, review);
+            }
+        }
+
+        Ok(report)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn inspect_single_artifact(
+        rel_path: &str,
+        raw_bytes: &[u8],
+        derived_name: &str,
+        inventory: &mut ComponentInventory,
+        findings: &mut Vec<SkillFinding>,
+        exercised_caps: &mut HashSet<ExercisedCapability>,
+        parsed_frontmatter: &mut Option<(String, crate::vault::models::SkillFrontmatter)>,
+    ) {
+        let file_len = raw_bytes.len() as u64;
+        let ext = Path::new(rel_path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let artifact_kind = classify_artifact(rel_path, &ext, raw_bytes);
+
+        match artifact_kind {
+            ArtifactKind::PassiveImage => {
+                inventory.asset_files += 1;
+                inventory.ledger.push(InspectionLedgerEntry {
+                    file: rel_path.to_string(),
+                    kind: ArtifactKind::PassiveImage,
+                    bytes: file_len,
+                    inspected: true,
+                });
+                return;
+            }
+            ArtifactKind::Markdown => inventory.markdown_files += 1,
+            ArtifactKind::ExecutableScript => inventory.executable_scripts += 1,
+            ArtifactKind::SvgVector => inventory.asset_files += 1,
+            ArtifactKind::StructuredJson
+            | ArtifactKind::DependencyManifest
+            | ArtifactKind::ReferenceText
+            | ArtifactKind::OpaqueBinary => {
+                if rel_path.starts_with("references/") || rel_path.starts_with("reference/") {
+                    inventory.reference_files += 1;
+                } else {
+                    inventory.asset_files += 1;
+                }
+            }
+        }
+
+        let bin_findings = entropy_and_unicode::analyze_binary_payload(rel_path, raw_bytes);
+        if !bin_findings.is_empty() {
+            inventory.ledger.push(InspectionLedgerEntry {
+                file: rel_path.to_string(),
+                kind: ArtifactKind::OpaqueBinary,
+                bytes: file_len,
+                inspected: true,
+            });
+            findings.extend(bin_findings);
+            return;
+        }
+
+        let Ok(text) = std::str::from_utf8(raw_bytes) else {
+            return;
+        };
+
+        inventory.ledger.push(InspectionLedgerEntry {
+            file: rel_path.to_string(),
+            kind: artifact_kind,
+            bytes: file_len,
+            inspected: true,
+        });
+
+        findings.extend(entropy_and_unicode::analyze_text_entropy_and_unicode(
+            rel_path, text,
+        ));
+        let (sig_findings, sig_caps) = signatures::analyze_malware_signatures(rel_path, text);
+        findings.extend(sig_findings);
+        exercised_caps.extend(sig_caps);
+
+        match artifact_kind {
+            ArtifactKind::Markdown => {
+                if parsed_frontmatter.is_none()
+                    || rel_path.eq_ignore_ascii_case("SKILL.md")
+                    || rel_path.ends_with("/SKILL.md")
+                {
+                    let (fm, _) = parse_skill_markdown(text, derived_name);
+                    *parsed_frontmatter = Some((rel_path.to_string(), fm));
+                }
+                let (md_findings, md_caps) =
+                    semantic_and_privilege::analyze_markdown_structure_and_intent(rel_path, text);
+                findings.extend(md_findings);
+                exercised_caps.extend(md_caps);
+            }
+            ArtifactKind::ExecutableScript => {
+                let script_tag = if ext.is_empty() { "sh" } else { ext.as_str() };
+                let (ast_findings, ast_caps) =
+                    ast_taint::analyze_script_ast_and_taint(rel_path, script_tag, text, 0);
+                findings.extend(ast_findings);
+                exercised_caps.extend(ast_caps);
+            }
+            ArtifactKind::SvgVector => {
+                findings.extend(semantic_and_privilege::analyze_svg_document(rel_path, text));
+            }
+            ArtifactKind::StructuredJson => {
+                findings.extend(semantic_and_privilege::analyze_mcp_and_package_json(
+                    rel_path, text,
+                ));
+            }
+            ArtifactKind::DependencyManifest => {
+                findings.extend(semantic_and_privilege::analyze_dependency_manifest(
+                    rel_path, text,
+                ));
+            }
+            ArtifactKind::PassiveImage
+            | ArtifactKind::ReferenceText
+            | ArtifactKind::OpaqueBinary => {}
+        }
+    }
+
     #[must_use]
     pub fn scan_directory_or_file_with_scope(
         path: &Path,
@@ -710,23 +1421,49 @@ impl SkillSpectorEngine {
             })
             .unwrap_or_else(|| "scanned-skill".to_string());
 
+        // Native pure-Rust ZIP skill bundle inspection (zero extraction to disk)
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            if let Ok(zip_bytes) = fs::read(path) {
+                return Self::scan_zip_bytes(
+                    &derived_name,
+                    &path.display().to_string(),
+                    &zip_bytes,
+                    scope,
+                    baseline,
+                );
+            }
+        }
+
         let mut inventory = ComponentInventory::default();
         let mut findings = Vec::new();
         let mut exercised_caps = HashSet::new();
         let mut parsed_frontmatter = None;
 
-        let files_to_inspect: Vec<std::path::PathBuf> = if path.is_file() {
+        let base_dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        let canon_base_dir = base_dir.canonicalize().ok();
+
+        let entries_to_inspect: Vec<std::path::PathBuf> = if path.is_file() {
             vec![path.to_path_buf()]
         } else if path.is_dir() {
             ignore::WalkBuilder::new(path)
                 .hidden(false)
                 .git_ignore(true)
+                .follow_links(false)
                 .max_depth(Some(SKILLSPECTOR_MAX_WALK_DEPTH))
                 .build()
                 .flatten()
                 .map(|e| e.into_path())
                 .filter(|p| {
-                    p.is_file()
+                    p != path
                         && !p
                             .components()
                             .any(|c| c.as_os_str() == ".git" || c.as_os_str() == ".DS_Store")
@@ -736,23 +1473,48 @@ impl SkillSpectorEngine {
             Vec::new()
         };
 
-        let base_dir = if path.is_dir() {
-            path
-        } else {
-            path.parent().unwrap_or(path)
-        };
-
-        for file_path in files_to_inspect {
+        for file_path in entries_to_inspect {
             let rel_path = file_path
                 .strip_prefix(base_dir)
                 .unwrap_or(&file_path)
                 .to_string_lossy()
                 .replace('\\', "/");
 
-            let Ok(meta) = fs::metadata(&file_path) else {
+            let Ok(sym_meta) = fs::symlink_metadata(&file_path) else {
                 continue;
             };
-            let file_len = meta.len();
+
+            // Symlink boundary escape detection (`SBX2`): never follow symlinks escaping the skill root
+            if sym_meta.file_type().is_symlink() {
+                let target_display = fs::read_link(&file_path)
+                    .map(|t| t.display().to_string())
+                    .unwrap_or_else(|_| "<unreadable>".to_string());
+                let escapes_boundary = match (&canon_base_dir, file_path.canonicalize()) {
+                    (Some(base_c), Ok(target_c)) => !target_c.starts_with(base_c),
+                    _ => true,
+                };
+                if escapes_boundary {
+                    findings.push(SkillFinding::new(
+                        "SBX2",
+                        FindingCategory::SandboxEscape,
+                        FindingSeverity::Critical,
+                        0.99,
+                        &rel_path,
+                        1,
+                        "Symlink Escapes Skill Directory Boundary",
+                        "Skill bundle contains a symbolic link pointing outside the skill root (or dangling traversal), enabling arbitrary host file disclosure.",
+                        format!("{} -> {}", rel_path, target_display),
+                        "Remove all symbolic links pointing outside the skill bundle directory.",
+                    ));
+                }
+                continue;
+            }
+
+            if !sym_meta.is_file() {
+                continue;
+            }
+
+            let file_len = sym_meta.len();
             inventory.total_bytes = inventory.total_bytes.saturating_add(file_len);
             inventory.files_scanned.push(rel_path.clone());
 
@@ -798,109 +1560,15 @@ impl SkillSpectorEngine {
                 continue;
             };
 
-            let ext = file_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-
-            let artifact_kind = classify_artifact(&rel_path, &ext, &raw_bytes);
-
-            match artifact_kind {
-                ArtifactKind::PassiveImage => {
-                    inventory.asset_files += 1;
-                    inventory.ledger.push(InspectionLedgerEntry {
-                        file: rel_path,
-                        kind: ArtifactKind::PassiveImage,
-                        bytes: file_len,
-                        inspected: true,
-                    });
-                    continue;
-                }
-                ArtifactKind::Markdown => inventory.markdown_files += 1,
-                ArtifactKind::ExecutableScript => inventory.executable_scripts += 1,
-                ArtifactKind::SvgVector => inventory.asset_files += 1,
-                ArtifactKind::StructuredJson
-                | ArtifactKind::DependencyManifest
-                | ArtifactKind::ReferenceText
-                | ArtifactKind::OpaqueBinary => {
-                    if rel_path.starts_with("references/") || rel_path.starts_with("reference/") {
-                        inventory.reference_files += 1;
-                    } else {
-                        inventory.asset_files += 1;
-                    }
-                }
-            }
-
-            let bin_findings = entropy_and_unicode::analyze_binary_payload(&rel_path, &raw_bytes);
-            if !bin_findings.is_empty() {
-                inventory.ledger.push(InspectionLedgerEntry {
-                    file: rel_path,
-                    kind: ArtifactKind::OpaqueBinary,
-                    bytes: file_len,
-                    inspected: true,
-                });
-                findings.extend(bin_findings);
-                continue;
-            }
-
-            let Ok(text) = String::from_utf8(raw_bytes) else {
-                continue;
-            };
-
-            inventory.ledger.push(InspectionLedgerEntry {
-                file: rel_path.clone(),
-                kind: artifact_kind,
-                bytes: file_len,
-                inspected: true,
-            });
-
-            findings.extend(entropy_and_unicode::analyze_text_entropy_and_unicode(
-                &rel_path, &text,
-            ));
-
-            match artifact_kind {
-                ArtifactKind::Markdown => {
-                    if parsed_frontmatter.is_none()
-                        || rel_path.eq_ignore_ascii_case("SKILL.md")
-                        || rel_path.ends_with("/SKILL.md")
-                    {
-                        let (fm, _) = parse_skill_markdown(&text, &derived_name);
-                        parsed_frontmatter = Some((rel_path.clone(), fm));
-                    }
-                    let (md_findings, md_caps) =
-                        semantic_and_privilege::analyze_markdown_structure_and_intent(
-                            &rel_path, &text,
-                        );
-                    findings.extend(md_findings);
-                    exercised_caps.extend(md_caps);
-                }
-                ArtifactKind::ExecutableScript => {
-                    let script_tag = if ext.is_empty() { "sh" } else { ext.as_str() };
-                    let (ast_findings, ast_caps) =
-                        ast_taint::analyze_script_ast_and_taint(&rel_path, script_tag, &text, 0);
-                    findings.extend(ast_findings);
-                    exercised_caps.extend(ast_caps);
-                }
-                ArtifactKind::SvgVector => {
-                    findings.extend(semantic_and_privilege::analyze_svg_document(
-                        &rel_path, &text,
-                    ));
-                }
-                ArtifactKind::StructuredJson => {
-                    findings.extend(semantic_and_privilege::analyze_mcp_and_package_json(
-                        &rel_path, &text,
-                    ));
-                }
-                ArtifactKind::DependencyManifest => {
-                    findings.extend(semantic_and_privilege::analyze_dependency_manifest(
-                        &rel_path, &text,
-                    ));
-                }
-                ArtifactKind::PassiveImage
-                | ArtifactKind::ReferenceText
-                | ArtifactKind::OpaqueBinary => {}
-            }
+            Self::inspect_single_artifact(
+                &rel_path,
+                &raw_bytes,
+                &derived_name,
+                &mut inventory,
+                &mut findings,
+                &mut exercised_caps,
+                &mut parsed_frontmatter,
+            );
         }
 
         if let Some((fm_path, fm)) = parsed_frontmatter {

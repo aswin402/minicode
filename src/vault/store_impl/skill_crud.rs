@@ -212,13 +212,14 @@ impl VaultStore {
         Ok(())
     }
 
-    /// Scans a skill registered in the vault by name using `SkillSpectorEngine`.
+    /// Scans a skill registered in the vault by name using `SkillSpectorEngine`
+    /// (uses unfiltered discovery so quarantined skills can still be inspected and audited).
     pub fn scan_skill(
         &self,
         name: &str,
         use_baseline: bool,
     ) -> Result<crate::vault::skillspector::SkillScanReport> {
-        let skill = self.get_skill(name)?;
+        let skill = self.get_skill_unfiltered(name)?;
         let baseline = use_baseline.then(|| {
             crate::vault::skillspector::SkillSpectorBaseline::load_for_workspace(
                 &self.workspace_root,
@@ -254,7 +255,7 @@ impl VaultStore {
     pub fn load_to_project(&self, name: &str) -> Result<VaultSkill> {
         let clean_name = sanitize_skill_name(name);
         self.clear_skill_tombstone(&clean_name);
-        let source_skill = self.get_skill(&clean_name)?;
+        let source_skill = self.get_skill_unfiltered(&clean_name)?;
 
         // Pre-install SkillSpector security gate for non-Builtin skills
         if source_skill.scope != SkillScope::Builtin {
@@ -381,6 +382,9 @@ impl VaultStore {
                 continue;
             }
             let ty = entry.file_type()?;
+            if ty.is_symlink() {
+                continue;
+            }
             let dst_path = dst.join(&fname);
             if ty.is_dir() {
                 Self::copy_dir_recursive(&entry.path(), &dst_path)?;
@@ -491,7 +495,7 @@ impl VaultStore {
     ) -> Result<VaultSkill> {
         let clean = sanitize_skill_name(name);
         self.clear_skill_tombstone(&clean);
-        let existing = self.get_skill(&clean)?;
+        let existing = self.get_skill_unfiltered(&clean)?;
 
         let updated_instructions = if let Some(full) = spec.new_instructions {
             full.trim().to_string()
@@ -655,7 +659,7 @@ impl VaultStore {
     /// Deletes a skill completely from the specified scope (including built-in/orchestrator skills via tombstones).
     pub fn delete_skill(&self, scope: SkillScope, name: &str) -> Result<()> {
         let clean = self
-            .get_skill(name)
+            .get_skill_unfiltered(name)
             .map(|s| s.name)
             .unwrap_or_else(|_| sanitize_skill_name(name));
         let is_builtin = crate::vault::builtin::find_builtin_skill(&clean).is_some();

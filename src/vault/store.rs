@@ -27,12 +27,62 @@ const VAULT_INDEX_MAGIC: [u8; 8] = *b"MCVLTSIX";
 const VAULT_INDEX_VERSION: u32 = 2;
 const VAULT_INDEX_FILE_NAME: &str = ".vault_index.bin";
 
+const SKILLSPECTOR_CACHE_MAGIC: [u8; 8] = *b"MCSPCK01";
+const SKILLSPECTOR_CACHE_VERSION: u32 = 1;
+const SKILLSPECTOR_CACHE_FILE_NAME: &str = ".skillspector_cache.bin";
+
 type VaultIndexCacheMap = std::collections::HashMap<PathBuf, ((u64, u64, u32), VaultBinaryIndex)>;
+type SkillSpectorCacheMap =
+    std::collections::HashMap<PathBuf, ((u64, u64, u32), SkillSpectorBinaryCache)>;
 
 fn vault_index_memory_cache() -> &'static std::sync::RwLock<VaultIndexCacheMap> {
     static CACHE: std::sync::OnceLock<std::sync::RwLock<VaultIndexCacheMap>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
+fn skillspector_verdict_memory_cache() -> &'static std::sync::RwLock<SkillSpectorCacheMap> {
+    static CACHE: std::sync::OnceLock<std::sync::RwLock<SkillSpectorCacheMap>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
+/// Summary of a disk skill automatically blocked by the SkillSpector runtime quarantine gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantinedSkill {
+    pub name: String,
+    pub scope: SkillScope,
+    pub risk_score: u8,
+    pub recommendation: String,
+    pub summary: String,
+    pub path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct SkillSpectorCacheEntry {
+    content_fingerprint: u64,
+    baseline_fingerprint: u64,
+    safe_to_install: bool,
+    risk_score: u8,
+    recommendation: String,
+    summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SkillSpectorBinaryCache {
+    magic: [u8; 8],
+    version: u32,
+    entries: std::collections::HashMap<String, SkillSpectorCacheEntry>,
+}
+
+impl Default for SkillSpectorBinaryCache {
+    fn default() -> Self {
+        Self {
+            magic: SKILLSPECTOR_CACHE_MAGIC,
+            version: SKILLSPECTOR_CACHE_VERSION,
+            entries: std::collections::HashMap::new(),
+        }
+    }
 }
 
 /// Binary index record cached in `.minicode/vault/.vault_index.bin` and
@@ -161,6 +211,203 @@ fn save_mmap_vault_index(index_path: &Path, index: &VaultBinaryIndex) {
             let _ = fs::remove_file(&tmp_path);
         }
     }
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(crate::constants::FNV_PRIME);
+    }
+}
+
+fn load_skillspector_cache(cache_path: &Path) -> SkillSpectorBinaryCache {
+    let Ok(meta) = fs::metadata(cache_path) else {
+        return SkillSpectorBinaryCache::default();
+    };
+    let fp = vault_file_fingerprint(&meta);
+    if let Ok(guard) = skillspector_verdict_memory_cache().read() {
+        if let Some((cached_fp, cached)) = guard.get(cache_path) {
+            if *cached_fp == fp {
+                return cached.clone();
+            }
+        }
+    }
+
+    let parsed: Option<SkillSpectorBinaryCache> = fs::read(cache_path)
+        .ok()
+        .and_then(|bytes| bincode::deserialize(&bytes).ok());
+
+    match parsed {
+        Some(cache)
+            if cache.magic == SKILLSPECTOR_CACHE_MAGIC
+                && cache.version == SKILLSPECTOR_CACHE_VERSION =>
+        {
+            if let Ok(mut guard) = skillspector_verdict_memory_cache().write() {
+                guard.insert(cache_path.to_path_buf(), (fp, cache.clone()));
+            }
+            cache
+        }
+        _ => SkillSpectorBinaryCache::default(),
+    }
+}
+
+fn save_skillspector_cache(cache_path: &Path, cache: &SkillSpectorBinaryCache) {
+    let Ok(encoded) = bincode::serialize(cache) else {
+        return;
+    };
+    let Some(parent) = cache_path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let tmp_path = parent.join(format!(
+        "{}.tmp.{}.{}",
+        SKILLSPECTOR_CACHE_FILE_NAME,
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    if fs::write(&tmp_path, &encoded).is_ok() {
+        if fs::rename(&tmp_path, cache_path).is_ok() {
+            if let Ok(meta) = fs::metadata(cache_path) {
+                let fp = vault_file_fingerprint(&meta);
+                if let Ok(mut guard) = skillspector_verdict_memory_cache().write() {
+                    guard.insert(cache_path.to_path_buf(), (fp, cache.clone()));
+                }
+            }
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+        }
+    }
+}
+
+fn baseline_file_fingerprint(workspace_root: &Path) -> u64 {
+    let path = workspace_root
+        .join(".minicode")
+        .join("vault")
+        .join(crate::constants::SKILLSPECTOR_BASELINE_FILE_NAME);
+    let mut hash = crate::constants::FNV_OFFSET_BASIS;
+    if let Ok(bytes) = fs::read(&path) {
+        fnv1a_update(&mut hash, &bytes);
+    }
+    hash
+}
+
+fn should_runtime_scan_skill(skill: &VaultSkill) -> bool {
+    if skill.scope == SkillScope::Builtin {
+        return false;
+    }
+    // Workspace project spec docs under `minikit_docs/core/` or `onpkg_docs/core/` are PRDs/specs,
+    // not third-party skills. Root `DESIGN.md` / `SKILL.md` and all skill/package/runtime folders ARE scanned.
+    if skill
+        .frontmatter
+        .kind
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case("core"))
+    {
+        if let Some(parent_name) = skill
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+        {
+            if parent_name.eq_ignore_ascii_case("core") {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn recursive_skill_fingerprint(skill: &VaultSkill) -> u64 {
+    let mut hash = crate::constants::FNV_OFFSET_BASIS;
+    fnv1a_update(&mut hash, skill.name.as_bytes());
+    fnv1a_update(&mut hash, b"|");
+    fnv1a_update(&mut hash, skill.raw_content.as_bytes());
+
+    let Some(ref skill_path) = skill.path else {
+        return hash;
+    };
+    let is_folder_skill = skill_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"));
+    let Some(skill_dir) = is_folder_skill.then(|| skill_path.parent()).flatten() else {
+        return hash;
+    };
+    if !skill_dir.is_dir() {
+        return hash;
+    }
+
+    let mut entries: Vec<PathBuf> = ignore::WalkBuilder::new(skill_dir)
+        .hidden(false)
+        .git_ignore(true)
+        .follow_links(false)
+        .max_depth(Some(crate::constants::SKILLSPECTOR_MAX_WALK_DEPTH))
+        .build()
+        .flatten()
+        .map(|e| e.into_path())
+        .filter(|p| {
+            p != skill_dir
+                && p != skill_path
+                && !p
+                    .components()
+                    .any(|c| c.as_os_str() == ".git" || c.as_os_str() == ".DS_Store")
+        })
+        .collect();
+    entries.sort();
+
+    for entry_path in entries {
+        let rel = entry_path
+            .strip_prefix(skill_dir)
+            .unwrap_or(&entry_path)
+            .to_string_lossy();
+        fnv1a_update(&mut hash, b"\x1f");
+        fnv1a_update(&mut hash, rel.as_bytes());
+        let Ok(sym_meta) = fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        if sym_meta.file_type().is_symlink() {
+            fnv1a_update(&mut hash, b":SYM:");
+            if let Ok(target) = fs::read_link(&entry_path) {
+                fnv1a_update(&mut hash, target.to_string_lossy().as_bytes());
+            }
+            continue;
+        }
+        if sym_meta.is_file() {
+            let (size, secs, nanos) = vault_file_fingerprint(&sym_meta);
+            fnv1a_update(&mut hash, &size.to_le_bytes());
+            fnv1a_update(&mut hash, &secs.to_le_bytes());
+            fnv1a_update(&mut hash, &nanos.to_le_bytes());
+            if size <= 32 * 1024 {
+                if let Ok(bytes) = fs::read(&entry_path) {
+                    fnv1a_update(&mut hash, &bytes);
+                }
+            }
+        }
+    }
+
+    hash
+}
+
+fn summarize_scan_findings(report: &crate::vault::skillspector::SkillScanReport) -> String {
+    report
+        .findings
+        .iter()
+        .take(4)
+        .map(|f| {
+            format!(
+                "[{} {}] {} ({}:{})",
+                f.id,
+                f.severity.as_str(),
+                f.title,
+                f.file,
+                f.line
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Multi-tier skills vault manager for minicode.
@@ -319,6 +566,14 @@ impl VaultStore {
             .join(".minicode")
             .join("vault")
             .join("skill_telemetry.json")
+    }
+
+    /// Project-local binary SkillSpector runtime verdict cache: `.minicode/vault/.skillspector_cache.bin`.
+    pub fn project_skillspector_cache_file(&self) -> PathBuf {
+        self.workspace_root
+            .join(".minicode")
+            .join("vault")
+            .join(SKILLSPECTOR_CACHE_FILE_NAME)
     }
 
     /// Loads empirical skill usage & verification telemetry map keyed by lowercase skill name.
@@ -1067,11 +1322,10 @@ impl VaultStore {
         }
     }
 
-    /// Discovers all skills across all 3 tiers (Built-in, Global, Project).
-    /// Project skills override Global skills, which override Built-in skills of the same name.
-    /// Uses a memory-mapped `bincode` binary index (`.vault_index.bin`) so unchanged `.md` files
-    /// are loaded without re-reading or re-parsing YAML frontmatter on every turn.
-    pub fn list_all_skills(&self) -> Vec<VaultSkill> {
+    /// Discovers all raw skills across all 3 tiers (Built-in, Global, Project) WITHOUT filtering
+    /// quarantined skills. Used internally by `scan_skill`, `load_to_project`, `patch_skill_with_spec`,
+    /// `delete_skill`, and `list_all_skills_with_quarantine`.
+    pub fn list_all_skills_unfiltered(&self) -> Vec<VaultSkill> {
         let deleted = self.load_deleted_skills();
         let mut skill_map: std::collections::BTreeMap<String, VaultSkill> =
             std::collections::BTreeMap::new();
@@ -1513,10 +1767,140 @@ impl VaultStore {
         }
     }
 
-    /// Finds a skill by name or trigger/alias across the hierarchy (Project -> Global -> Built-in).
-    pub fn get_skill(&self, name: &str) -> Result<VaultSkill> {
+    fn evaluate_skill_runtime_verdict(
+        &self,
+        skill: &VaultSkill,
+        baseline_fp: u64,
+        baseline_cell: &mut Option<crate::vault::skillspector::SkillSpectorBaseline>,
+        cache: &mut SkillSpectorBinaryCache,
+        cache_dirty: &mut bool,
+        live_keys: &mut std::collections::HashSet<String>,
+    ) -> Option<QuarantinedSkill> {
+        if !should_runtime_scan_skill(skill) {
+            return None;
+        }
+        let cache_key = skill
+            .path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("mem:{}", skill.name.to_lowercase()));
+        live_keys.insert(cache_key.clone());
+
+        let content_fp = recursive_skill_fingerprint(skill);
+        if let Some(entry) = cache.entries.get(&cache_key) {
+            if entry.content_fingerprint == content_fp && entry.baseline_fingerprint == baseline_fp
+            {
+                if entry.safe_to_install {
+                    return None;
+                }
+                return Some(QuarantinedSkill {
+                    name: skill.name.clone(),
+                    scope: skill.scope,
+                    risk_score: entry.risk_score,
+                    recommendation: entry.recommendation.clone(),
+                    summary: entry.summary.clone(),
+                    path: skill.path.clone(),
+                });
+            }
+        }
+
+        let baseline = baseline_cell.get_or_insert_with(|| {
+            crate::vault::skillspector::SkillSpectorBaseline::load_for_workspace(
+                &self.workspace_root,
+            )
+        });
+        let report =
+            crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(skill, Some(baseline));
+        let summary = summarize_scan_findings(&report);
+        let entry = SkillSpectorCacheEntry {
+            content_fingerprint: content_fp,
+            baseline_fingerprint: baseline_fp,
+            safe_to_install: report.safe_to_install,
+            risk_score: report.risk_score,
+            recommendation: report.recommendation.as_str().to_string(),
+            summary: summary.clone(),
+        };
+        cache.entries.insert(cache_key, entry);
+        *cache_dirty = true;
+
+        if report.safe_to_install {
+            None
+        } else {
+            tracing::warn!(
+                skill = %skill.name,
+                score = report.risk_score,
+                recommendation = report.recommendation.as_str(),
+                "SkillSpector runtime gate quarantined untrusted disk skill"
+            );
+            Some(QuarantinedSkill {
+                name: skill.name.clone(),
+                scope: skill.scope,
+                risk_score: report.risk_score,
+                recommendation: report.recommendation.as_str().to_string(),
+                summary,
+                path: skill.path.clone(),
+            })
+        }
+    }
+
+    /// Discovers all skills across all 3 tiers (Built-in, Global, Project) and runs every
+    /// non-builtin disk skill through the cached SkillSpector runtime quarantine gate.
+    /// Returns `(verified_safe_skills, quarantined_skills)`.
+    pub fn list_all_skills_with_quarantine(&self) -> (Vec<VaultSkill>, Vec<QuarantinedSkill>) {
+        let unfiltered = self.list_all_skills_unfiltered();
+        let cache_path = self.project_skillspector_cache_file();
+        let mut cache = load_skillspector_cache(&cache_path);
+        let baseline_fp = baseline_file_fingerprint(&self.workspace_root);
+        let mut baseline_cell = None;
+        let mut cache_dirty = false;
+        let mut live_keys = std::collections::HashSet::new();
+
+        let mut safe_skills = Vec::with_capacity(unfiltered.len());
+        let mut quarantined = Vec::new();
+
+        for skill in unfiltered {
+            if let Some(q) = self.evaluate_skill_runtime_verdict(
+                &skill,
+                baseline_fp,
+                &mut baseline_cell,
+                &mut cache,
+                &mut cache_dirty,
+                &mut live_keys,
+            ) {
+                quarantined.push(q);
+            } else {
+                safe_skills.push(skill);
+            }
+        }
+
+        let prev_len = cache.entries.len();
+        cache.entries.retain(|k, _| live_keys.contains(k));
+        if cache.entries.len() != prev_len {
+            cache_dirty = true;
+        }
+        if cache_dirty && (!cache.entries.is_empty() || cache_path.exists()) {
+            save_skillspector_cache(&cache_path, &cache);
+        }
+
+        (safe_skills, quarantined)
+    }
+
+    /// Discovers all verified safe skills across all 3 tiers (Built-in, Global, Project).
+    /// Any non-builtin disk skill failing SkillSpector (`safe_to_install == false`) is
+    /// automatically quarantined so it can never enter orchestrator prompts or tool catalogs.
+    pub fn list_all_skills(&self) -> Vec<VaultSkill> {
+        self.list_all_skills_with_quarantine().0
+    }
+
+    /// Returns all non-builtin disk skills currently quarantined by SkillSpector.
+    pub fn quarantined_skills(&self) -> Vec<QuarantinedSkill> {
+        self.list_all_skills_with_quarantine().1
+    }
+
+    /// Finds a skill by name or trigger/alias across the hierarchy WITHOUT filtering quarantined skills.
+    pub fn get_skill_unfiltered(&self, name: &str) -> Result<VaultSkill> {
         let clean = sanitize_skill_name(name);
-        let all = self.list_all_skills();
+        let all = self.list_all_skills_unfiltered();
 
         // 1. Exact name match
         if let Some(s) = all.iter().find(|s| s.name.eq_ignore_ascii_case(&clean)) {
@@ -1535,6 +1919,41 @@ impl VaultStore {
         }
 
         Err(VaultError::NotFound(name.to_string()))
+    }
+
+    /// Finds a verified safe skill by name or trigger/alias across the hierarchy (Project -> Global -> Built-in).
+    /// Fails closed with [`VaultError::SecurityGateRejected`] if the resolved disk skill is quarantined.
+    pub fn get_skill(&self, name: &str) -> Result<VaultSkill> {
+        let skill = self.get_skill_unfiltered(name)?;
+        if should_runtime_scan_skill(&skill) {
+            let cache_path = self.project_skillspector_cache_file();
+            let mut cache = load_skillspector_cache(&cache_path);
+            let baseline_fp = baseline_file_fingerprint(&self.workspace_root);
+            let mut baseline_cell = None;
+            let mut cache_dirty = false;
+            let mut live_keys = std::collections::HashSet::new();
+
+            let verdict = self.evaluate_skill_runtime_verdict(
+                &skill,
+                baseline_fp,
+                &mut baseline_cell,
+                &mut cache,
+                &mut cache_dirty,
+                &mut live_keys,
+            );
+            if cache_dirty && (!cache.entries.is_empty() || cache_path.exists()) {
+                save_skillspector_cache(&cache_path, &cache);
+            }
+            if let Some(q) = verdict {
+                return Err(VaultError::SecurityGateRejected {
+                    skill: q.name,
+                    score: q.risk_score,
+                    recommendation: q.recommendation,
+                    summary: q.summary,
+                });
+            }
+        }
+        Ok(skill)
     }
 
     /// Lists skills filtered by optional scope.

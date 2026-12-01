@@ -94,10 +94,10 @@ impl MiniKitSkillsManager {
         paths
     }
 
-    /// Lists all installed skills and available built-in skills.
+    /// Lists all installed skills, available built-in skills, and any SkillSpector-quarantined disk skills.
     pub fn list_skills(workspace_root: &Path) -> String {
         let store = crate::vault::store::VaultStore::new(workspace_root);
-        let all = store.list_all_skills();
+        let (all, quarantined) = store.list_all_skills_with_quarantine();
 
         let mut installed = Vec::new();
         let mut available = Vec::new();
@@ -125,6 +125,22 @@ impl MiniKitSkillsManager {
             res.push_str("ℹ No custom skills currently installed in `.minicode/skills/`.\n\n");
         }
 
+        if !quarantined.is_empty() {
+            res.push_str(&format!(
+                "🛡️ **Quarantined Skills** ({} blocked by SkillSpector):\n\n",
+                quarantined.len()
+            ));
+            for q in &quarantined {
+                res.push_str(&format!(
+                    "  • **`{}`** — risk `{}/100` (`{}`): {}\n",
+                    q.name, q.risk_score, q.recommendation, q.summary
+                ));
+            }
+            res.push_str(
+                "\n⚠️ Run `minicode skill scan <name>` to inspect findings and fingerprints.\n\n",
+            );
+        }
+
         res.push_str(&format!(
             "📦 **Available Skill Library** ({} available in MiniVault):\n\n",
             available.len()
@@ -132,7 +148,7 @@ impl MiniKitSkillsManager {
         for s in available {
             res.push_str(&format!("  • **`{:<16}`** — {}\n", s.name, s.description));
         }
-        res.push_str("\n💡 Run `minicode kit skill install <name>` or use `kit_skill_install` to install into workspace.\n");
+        res.push_str("\n💡 Run `minicode skill install <name>` or `minicode skill scan <target>` to install or audit skills.\n");
 
         res
     }
@@ -168,6 +184,13 @@ impl MiniKitSkillsManager {
                     "📖 **Skill `{}`** ({}: `{}`):\n*{}*{}\n\n{}",
                     skill.name, scope_label, path_str, skill.description, bundled_note, rendered
                 ))
+            }
+            Err(e @ crate::vault::models::VaultError::SecurityGateRejected { .. }) => {
+                Err(ToolError::ExecutionFailed(format!(
+                    "{} Run `minicode skill scan {}` to audit the blocked findings.",
+                    e, clean
+                ))
+                .into())
             }
             Err(_) => Err(ToolError::InvalidArguments {
                 name: "kit_skill_show".to_string(),
