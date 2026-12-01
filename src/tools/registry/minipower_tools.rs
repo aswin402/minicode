@@ -412,20 +412,41 @@ fn build_active_minipower_task(
     args: &serde_json::Value,
     default_desc: &str,
 ) -> MiniPowerTask {
-    let active_step = std::fs::read_to_string(workspace_root.join(".minicode/plan/task_plan.md"))
-        .ok()
-        .and_then(|content| {
+    let plan_content =
+        std::fs::read_to_string(workspace_root.join(".minicode/plan/task_plan.md")).ok();
+    // Prefer an active top-level (unindented) macro `[>]` step; do not let a narrow
+    // indented tactical sub-step (e.g. `   - [>] Banned-token grep`) hijack the task
+    // title/slug for a full-workspace review.
+    let active_macro_step = plan_content.as_deref().and_then(|content| {
+        content
+            .lines()
+            .find(|l| !l.starts_with(' ') && !l.starts_with('\t') && l.contains("[>]"))
+            .map(|l| crate::context::working_memory::WorkingMemory::sanitize_step_title(l.trim()))
+    });
+    let plan_goal = plan_content.as_deref().and_then(|content| {
+        content
+            .lines()
+            .map(str::trim)
+            .find_map(|l| l.strip_prefix("# Task Plan:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    });
+    let active_step = active_macro_step.clone().or_else(|| {
+        plan_content.as_deref().and_then(|content| {
             content
                 .lines()
                 .map(str::trim)
                 .find(|l| l.contains("[>]"))
                 .map(crate::context::working_memory::WorkingMemory::sanitize_step_title)
-        });
+        })
+    });
 
     let title = opt_str(args, "task_name")
         .or_else(|| opt_str(args, "title"))
         .map(String::from)
-        .or_else(|| active_step.clone())
+        .or(active_macro_step)
+        .or(plan_goal)
         .unwrap_or_else(|| {
             default_desc
                 .lines()
@@ -679,6 +700,94 @@ struct ReviewerRunContext<'a> {
     analysis: bool,
     rules_prompt: &'a str,
     cluster_label: Option<&'a str>,
+}
+
+/// Checks whether a static `ReviewFinding`'s `line_hint` refers to any path in `cluster_files`.
+fn finding_matches_cluster_files(line_hint: Option<&str>, cluster_files: &[String]) -> bool {
+    let Some(raw_hint) = line_hint.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let hint_path = raw_hint
+        .split(':')
+        .next()
+        .unwrap_or(raw_hint)
+        .trim()
+        .trim_start_matches("./")
+        .replace('\\', "/");
+    cluster_files.iter().any(|f| {
+        let norm = f.trim().trim_start_matches("./").replace('\\', "/");
+        hint_path == norm || hint_path.ends_with(&format!("/{norm}"))
+    })
+}
+
+/// Builds a compact, cluster-scoped static audit + rubric payload for a Reviewer subagent.
+///
+/// Intentionally omits any inline `**Implementation Diff:**` block because `run_reviewer_subagent`
+/// injects the properly scoped `### Scoped Unified Diff` (`diff_excerpt`) separately — preventing
+/// both cross-cluster diff leakage and duplicate 10KB+ diff blocks inside Reviewer prompts.
+fn build_scoped_reviewer_static_context(
+    report: &crate::git::reviewer::ReviewReport,
+    cluster_files: Option<&[String]>,
+    mp_task: &MiniPowerTask,
+    findings_to_check: &[ReviewFinding],
+    is_rereview: bool,
+    fix_round: u8,
+) -> String {
+    let mut out = format!(
+        "• **Static Quality Score:** {} / 100 | **Workspace Files Audited:** {}\n",
+        report.total_score, report.files_audited
+    );
+
+    let scoped_findings: Vec<&crate::git::reviewer::ReviewFinding> = match cluster_files {
+        Some(files) => report
+            .findings
+            .iter()
+            .filter(|f| finding_matches_cluster_files(f.line_hint.as_deref(), files))
+            .collect(),
+        None => report.findings.iter().collect(),
+    };
+
+    if scoped_findings.is_empty() {
+        out.push_str("• **Static Findings in Assigned Scope:** 0\n");
+    } else {
+        out.push_str(&format!(
+            "• **Static Findings in Assigned Scope:** {}\n",
+            scoped_findings.len()
+        ));
+        for (idx, f) in scoped_findings.iter().take(12).enumerate() {
+            let loc = f.line_hint.as_deref().unwrap_or(&f.category);
+            out.push_str(&format!(
+                "  {}. [{}] `{}` — {}: {}\n",
+                idx + 1,
+                f.severity,
+                loc,
+                f.title,
+                f.details
+            ));
+        }
+    }
+
+    if is_rereview && !findings_to_check.is_empty() {
+        out.push_str(&format!(
+            "\n### Findings Under Verification (Task `{}` — Fix Round {}/{})\n",
+            mp_task.id,
+            fix_round,
+            MiniPowerEngine::MAX_FIX_LOOP_ROUNDS
+        ));
+        for f in findings_to_check.iter().take(12) {
+            out.push_str(&format!("- **[{}]** {}\n", f.severity, f.description));
+        }
+    } else if !mp_task.acceptance_criteria.is_empty() {
+        out.push_str(&format!(
+            "\n### Task Acceptance Criteria (`{}` — {})\n",
+            mp_task.id, mp_task.title
+        ));
+        for ac in mp_task.acceptance_criteria.iter().take(12) {
+            out.push_str(&format!("- {}\n", ac));
+        }
+    }
+
+    out
 }
 
 /// Filters a unified git diff down to hunks belonging to `allowed_files` (or returns the full diff
@@ -1763,8 +1872,8 @@ pub async fn dispatch(
                 let mut implementer_fix_prompt = String::new();
                 let is_rereview =
                     stage_arg == "re-review" || stage_arg == "rereview" || !prior_findings.is_empty();
-                if is_rereview {
-                    let findings_to_check = if prior_findings.is_empty() {
+                let findings_to_check: Vec<ReviewFinding> = if is_rereview {
+                    if prior_findings.is_empty() {
                         report
                             .findings
                             .iter()
@@ -1783,14 +1892,21 @@ pub async fn dispatch(
                             .collect::<Vec<_>>()
                     } else {
                         prior_findings
-                    };
+                    }
+                } else {
+                    Vec::new()
+                };
+                if is_rereview {
                     reviewer_rubric.push_str(&MiniPowerEngine::format_scoped_rereview_prompt(
                         &mp_task,
                         &findings_to_check,
                         &actual_diff_for_prompt,
                         fix_round,
                     ));
+                    // Only emit an actionable "Fix Required" prompt if the static audit STILL
+                    // found open issues — never contradict a clean 100/100 0-finding re-review!
                     if !findings_to_check.is_empty()
+                        && !report.findings.is_empty()
                         && fix_round < MiniPowerEngine::MAX_FIX_LOOP_ROUNDS
                     {
                         // Keep the implementer's Fix-Loop Contract out of `reviewer_rubric` so the
@@ -1850,6 +1966,15 @@ pub async fn dispatch(
                             minor_findings.join("; ")
                         ),
                     );
+                } else if is_rereview && actionable_count == 0 {
+                    let _ = MiniPowerEngine::append_sdd_ledger(
+                        workspace_root,
+                        None,
+                        &format!(
+                            "Task {}: RESOLVED (re-review round {} static audit passed {}/100, 0 findings)",
+                            mp_task.id, fix_round, report.total_score
+                        ),
+                    );
                 }
                 let _ = MiniPowerEngine::append_sdd_ledger(
                     workspace_root,
@@ -1863,11 +1988,6 @@ pub async fn dispatch(
                     ),
                 );
 
-                let subagent_static_and_rubric = if formatted.contains(&reviewer_rubric) {
-                    formatted.clone()
-                } else {
-                    format!("{formatted}\n---\n{reviewer_rubric}")
-                };
                 if !implementer_fix_prompt.is_empty() {
                     formatted.push_str(&implementer_fix_prompt);
                 }
@@ -1896,7 +2016,6 @@ pub async fn dispatch(
                         "\n### 🧑‍⚖️ Reviewer Subagent Report\n⏳ **Reviewer Subagent Already Running**: An async Reviewer MiniPub worker is still executing in the background. Do NOT spawn a duplicate reviewer or archive the plan yet — wait for its `<completed_minipub_boomerang>` notification.\n",
                     );
                 } else if should_run_subagent_review {
-                    let subagent_payload = subagent_static_and_rubric;
                     let has_tracked_diff =
                         workspace_has_tracked_git_diff(workspace_root, staged_only);
                     let diff_changed_files = if has_tracked_diff {
@@ -1953,14 +2072,23 @@ pub async fn dispatch(
                                 10_000,
                             );
                             let label = format!("#{} ({})", cluster.id, cluster.label);
-                            let subagent_payload_ref = &subagent_payload;
+                            // Scope static findings strictly to this cluster and omit any
+                            // duplicate `**Implementation Diff:**` block.
+                            let cluster_static_report = build_scoped_reviewer_static_context(
+                                &report,
+                                Some(&cluster.files),
+                                &mp_task,
+                                &findings_to_check,
+                                effective_is_rereview,
+                                effective_fix_round,
+                            );
                             let stage_ref = &stage_arg;
                             async move {
                                 let ctx = ReviewerRunContext {
                                     stage: stage_ref,
                                     staged_only,
                                     is_rereview: effective_is_rereview,
-                                    static_report: subagent_payload_ref,
+                                    static_report: &cluster_static_report,
                                     diff_excerpt: &diff_excerpt,
                                     target_files: &cluster.files,
                                     has_tracked_diff,
@@ -1994,11 +2122,19 @@ pub async fn dispatch(
                             single_files,
                             12_000,
                         );
+                        let single_static_report = build_scoped_reviewer_static_context(
+                            &report,
+                            None,
+                            &mp_task,
+                            &findings_to_check,
+                            effective_is_rereview,
+                            effective_fix_round,
+                        );
                         let ctx = ReviewerRunContext {
                             stage: &stage_arg,
                             staged_only,
                             is_rereview: effective_is_rereview,
-                            static_report: &subagent_payload,
+                            static_report: &single_static_report,
                             diff_excerpt: &diff_excerpt,
                             target_files: single_files,
                             has_tracked_diff,
@@ -2974,5 +3110,77 @@ diff --git a/old.ts b/old.ts
             crate::git::mini_review::ReviewFileClusterer::DEFAULT_MAX_CLUSTERS
         );
         assert_eq!(review_max_clusters(true, &large_diff), 1);
+    }
+
+    #[test]
+    fn test_scoped_reviewer_static_context_filters_cross_cluster_findings_and_omits_diff() {
+        let report = crate::git::reviewer::ReviewReport {
+            total_score: 96,
+            files_audited: 5,
+            findings: vec![
+                crate::git::reviewer::ReviewFinding {
+                    severity: "LOW".to_string(),
+                    category: "AST Code Health".to_string(),
+                    title: "Swallowed Error".to_string(),
+                    details: "Empty catch block".to_string(),
+                    line_hint: Some("app.js:lines 319-319".to_string()),
+                },
+                crate::git::reviewer::ReviewFinding {
+                    severity: "LOW".to_string(),
+                    category: "Docs".to_string(),
+                    title: "Outdated spec claim".to_string(),
+                    details: "Check count".to_string(),
+                    line_hint: Some("minikit_docs/core/spec.md:12".to_string()),
+                },
+            ],
+            summary: String::new(),
+        };
+        let task = MiniPowerTask {
+            id: "landing-page".to_string(),
+            title: "minicode landing page".to_string(),
+            description: "Workspace diff review".to_string(),
+            target_files: vec![],
+            acceptance_criteria: vec!["No horizontal overflow".to_string()],
+            test_command: None,
+            completed: false,
+            consumes: vec![],
+            produces: vec![],
+        };
+        let docs_cluster = vec![
+            "minikit_docs/core/spec.md".to_string(),
+            "minikit_docs/core/prd.md".to_string(),
+        ];
+        let docs_ctx = build_scoped_reviewer_static_context(
+            &report,
+            Some(&docs_cluster),
+            &task,
+            &[],
+            false,
+            1,
+        );
+        assert!(docs_ctx.contains("minikit_docs/core/spec.md:12"));
+        assert!(
+            !docs_ctx.contains("app.js"),
+            "docs cluster must not receive findings from unrelated root cluster: {docs_ctx}"
+        );
+        assert!(
+            !docs_ctx.contains("Implementation Diff"),
+            "static context must never duplicate inline diff: {docs_ctx}"
+        );
+    }
+
+    #[test]
+    fn test_build_active_minipower_task_ignores_indented_tactical_substep_for_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan_dir = dir.path().join(".minicode/plan");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        std::fs::write(
+            plan_dir.join("task_plan.md"),
+            "# Task Plan: minicode premium landing page\n\n## Objectives & Steps:\n1. [x] Build hero\n   - [>] Banned-token grep\n",
+        )
+        .unwrap();
+        let task = build_active_minipower_task(dir.path(), &json!({}), "Workspace diff review");
+        assert_eq!(task.title, "minicode premium landing page");
+        assert_ne!(task.id, "banned-token-grep");
     }
 }

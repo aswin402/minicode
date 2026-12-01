@@ -1,4 +1,6 @@
-use crate::constants::{WEB_MAX_BODY_BYTES, WEB_TIMEOUT_SECS, WEB_USER_AGENT};
+use crate::constants::{
+    WEB_MAX_BODY_BYTES, WEB_MAX_RAW_FETCH_BYTES, WEB_TIMEOUT_SECS, WEB_USER_AGENT,
+};
 use crate::error::{Result, ToolError};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -228,7 +230,7 @@ impl SmartMarkdownExtractor {
         if raw_bytes.is_empty() {
             return None;
         }
-        let bounded = &raw_bytes[..raw_bytes.len().min(WEB_MAX_BODY_BYTES)];
+        let bounded = &raw_bytes[..raw_bytes.len().min(WEB_MAX_RAW_FETCH_BYTES)];
 
         if content_type.contains("text/html") || content_type.contains("application/xhtml") {
             let text = String::from_utf8_lossy(bounded).into_owned();
@@ -500,7 +502,50 @@ fn clean_markdown_formatting(md: &str) -> String {
     out.join("\n")
 }
 
-/// Simple keyword filtering keeping sections/paragraphs matching query terms
+/// Returns `true` for ATX Markdown headings (`# Title`, `## Sub`, etc.), explicitly excluding
+/// source-code attributes/shebangs/pragmas such as `#[derive(...)]`, `#![allow(...)]`, `#include`.
+fn is_markdown_heading(paragraph: &str) -> bool {
+    let trimmed = paragraph.trim_start();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ')
+}
+
+/// Extracts ±context-line windows around lines matching any term in `terms` for large code/text blobs.
+fn extract_matching_line_windows(text: &str, terms: &[String], radius: usize) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if terms.iter().any(|t| lower.contains(t)) {
+            let start = idx.saturating_sub(radius);
+            let end = (idx + radius).min(lines.len().saturating_sub(1));
+            if let Some(last) = ranges.last_mut() {
+                if start <= last.1 + 1 {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            ranges.push((start, end));
+        }
+    }
+    ranges
+        .into_iter()
+        .map(|(start, end)| {
+            lines[start..=end]
+                .iter()
+                .enumerate()
+                .map(|(offset, l)| format!("{}: {}", start + offset + 1, l))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect()
+}
+
+/// Keyword filtering keeping sections/paragraphs matching query terms without letting
+/// non-matching prose or source attributes push real matches past `WEB_MAX_BODY_BYTES`.
 fn filter_markdown_by_query(md: &str, query: &str) -> String {
     let terms: Vec<String> = query
         .to_lowercase()
@@ -513,21 +558,43 @@ fn filter_markdown_by_query(md: &str, query: &str) -> String {
     }
 
     let paragraphs: Vec<&str> = md.split("\n\n").collect();
-    let mut relevant = Vec::new();
+    let mut direct_matches = Vec::new();
+    let mut with_structure = Vec::new();
 
-    for p in paragraphs {
+    for p in &paragraphs {
         let p_lower = p.to_lowercase();
         let matches = terms.iter().any(|t| p_lower.contains(t));
-        // Keep headings, code blocks, or paragraphs matching any search term
-        if matches || p.starts_with('#') || p.starts_with("```") {
-            relevant.push(p.trim());
+        if matches {
+            let trimmed = p.trim();
+            direct_matches.push(trimmed);
+            with_structure.push(trimmed);
+        } else if is_markdown_heading(p) || p.trim_start().starts_with("```") {
+            with_structure.push(p.trim());
         }
     }
 
-    if relevant.is_empty() {
-        md.to_string()
+    if direct_matches.is_empty() {
+        return md.to_string();
+    }
+
+    // Preserve headings & fenced blocks alongside matching paragraphs when everything fits comfortably.
+    let structured_joined = with_structure.join("\n\n");
+    if structured_joined.len() <= WEB_MAX_BODY_BYTES.saturating_sub(1024) {
+        return structured_joined;
+    }
+
+    // Otherwise prioritize direct matching paragraphs so headings/code-blocks never crowd out hits.
+    let direct_joined = direct_matches.join("\n\n");
+    if direct_joined.len() <= WEB_MAX_BODY_BYTES.saturating_sub(1024) {
+        return direct_joined;
+    }
+
+    // Large dense source files with few blank lines: extract line-numbered ±4-line match windows.
+    let windows = extract_matching_line_windows(md, &terms, 4);
+    if windows.is_empty() {
+        direct_joined
     } else {
-        relevant.join("\n\n")
+        windows.join("\n---\n")
     }
 }
 
@@ -611,5 +678,31 @@ JWT tokens are used for authentication."#;
             "https://github.com/aswin402/minicode",
             false
         ));
+    }
+
+    #[test]
+    fn test_filter_markdown_by_query_finds_match_past_40kb_in_rust_source() {
+        let mut src = String::from("#![allow(dead_code)]\n\n");
+        for i in 0..1200 {
+            src.push_str(&format!(
+                "#[allow(unused)]\npub const DUMMY_CONST_{i}: usize = {i};\n"
+            ));
+        }
+        src.push_str("\npub const TOTAL_TOOL_COUNT: usize = 211;\n");
+        assert!(src.len() > WEB_MAX_BODY_BYTES);
+
+        let filtered = filter_markdown_by_query(&src, "TOTAL_TOOL_COUNT");
+        assert!(
+            filtered.contains("TOTAL_TOOL_COUNT: usize = 211"),
+            "query filter must retain matches beyond 40KB in source files: len={}",
+            filtered.len()
+        );
+        assert!(
+            filtered.len() < WEB_MAX_BODY_BYTES,
+            "query-filtered source match must stay well below WEB_MAX_BODY_BYTES"
+        );
+        assert!(!is_markdown_heading("#[allow(unused)]"));
+        assert!(!is_markdown_heading("#![allow(dead_code)]"));
+        assert!(is_markdown_heading("## Section"));
     }
 }

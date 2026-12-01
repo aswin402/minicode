@@ -112,8 +112,11 @@ pub fn resolve_http_responsive_loopback_host(port: u16) -> Option<&'static str> 
         if let Ok(mut stream) = TcpStream::connect_timeout(&addr, connect_timeout) {
             let _ = stream.set_write_timeout(Some(io_timeout));
             let _ = stream.set_read_timeout(Some(io_timeout));
+            // Use HEAD instead of GET so static HTTP servers (e.g. `python3 -m http.server`)
+            // reply cleanly with status headers and never log a `ConnectionResetError` from
+            // trying to flush a full HTML body after our 16-byte readiness read closes the socket.
             let req = format!(
-                "GET / HTTP/1.0\r\nHost: localhost:{}\r\nUser-Agent: minicode-probe/1.0\r\nConnection: close\r\n\r\n",
+                "HEAD / HTTP/1.0\r\nHost: localhost:{}\r\nUser-Agent: minicode-probe/1.0\r\nConnection: close\r\n\r\n",
                 port
             );
             if stream.write_all(req.as_bytes()).is_ok() {

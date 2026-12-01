@@ -3475,10 +3475,14 @@ impl AgentLoop {
             }
 
             // Automatic cross-session episodic memory capture (`.minicode/episodic_memory.json`)
+            // Skip auto-capture when the agent already recorded an explicit `record_episode` this turn.
+            let already_recorded_episode = turn_tool_calls
+                .iter()
+                .any(|tc| crate::tools::meta::canonical_name(&tc.name) == "record_episode");
             let wm_for_ep =
                 crate::context::memory::working_memory::WorkingMemory::new(&self.workspace_root);
             let plan_goal_ep = wm_for_ep.recent_or_active_plan_goal(Some(turn_started_at));
-            if !turn_files_modified.is_empty() {
+            if !turn_files_modified.is_empty() && !already_recorded_episode {
                 let _ =
                     crate::agent::continual_learning::ContinualSkillHarvester::record_turn_episode(
                         &self.workspace_root,

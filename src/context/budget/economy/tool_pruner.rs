@@ -143,12 +143,16 @@ impl ToolUsagePruner {
         invoked_tools: &[String],
     ) {
         let now = chrono::Utc::now().to_rfc3339();
-        let invoked_set: HashSet<&str> = invoked_tools.iter().map(String::as_str).collect();
+        let mut invoked_counts: std::collections::HashMap<&str, u64> =
+            std::collections::HashMap::new();
+        for name in invoked_tools {
+            *invoked_counts.entry(name.as_str()).or_insert(0) += 1;
+        }
 
-        // Any invoked tool is immediately restored and its unused streak is reset
-        for name in &invoked_set {
+        // Any invoked tool is immediately restored, records its actual call count, and resets unused streak
+        for (name, count) in &invoked_counts {
             let entry = self.tools.entry((*name).to_string()).or_default();
-            entry.invocations = entry.invocations.saturating_add(1);
+            entry.invocations = entry.invocations.saturating_add(*count);
             entry.prompts_unused = 0;
             entry.sessions_unused.clear();
             entry.pruned = false;
@@ -157,7 +161,7 @@ impl ToolUsagePruner {
 
         // Exposed but unused non-protected tools advance toward the dual pruning threshold
         for name in exposed_tools {
-            if Self::is_protected(name) || invoked_set.contains(name.as_str()) {
+            if Self::is_protected(name) || invoked_counts.contains_key(name.as_str()) {
                 continue;
             }
             let entry = self.tools.entry(name.clone()).or_default();
@@ -295,5 +299,21 @@ mod tests {
         assert!(!pruner
             .pruned_tools()
             .contains(&"vault_bundle_show".to_string()));
+    }
+
+    #[test]
+    fn test_record_turn_counts_all_invocations_not_just_turns() {
+        let mut pruner = ToolUsagePruner::default();
+        let exposed = vec!["browser_navigate".to_string(), "exec_cmd".to_string()];
+        let invoked = vec![
+            "browser_navigate".to_string(),
+            "browser_navigate".to_string(),
+            "browser_navigate".to_string(),
+            "exec_cmd".to_string(),
+            "exec_cmd".to_string(),
+        ];
+        pruner.record_turn("s1", &exposed, &invoked);
+        assert_eq!(pruner.tools["browser_navigate"].invocations, 3);
+        assert_eq!(pruner.tools["exec_cmd"].invocations, 2);
     }
 }

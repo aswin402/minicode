@@ -201,8 +201,10 @@ pub async fn dispatch(
             let tags = param::opt_string_array(args, "tags").unwrap_or_default();
             let code_refs = param::opt_string_array(args, "code_references").unwrap_or_default();
 
+            let session_id = crate::context::budget::economy::MiniEconomy::active_session_id()
+                .unwrap_or_else(|| "current_session".to_string());
             let mut mem = crate::context::episodic::EpisodicMemory::load(workspace_root)?;
-            let ep_id = mem.record_episode(title, summary, tags, code_refs, "current_session");
+            let ep_id = mem.record_episode(title, summary, tags, code_refs, &session_id);
             mem.save(workspace_root)?;
 
             Ok(format!("✔ Recorded episodic memory `{}`: **{}**", ep_id, title))

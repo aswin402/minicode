@@ -254,7 +254,10 @@ impl BrowserController {
                                         let same_page_base =
                                             acc_mgr.update_navigation_url_base(target_url);
                                         let had_prev = acc_mgr.has_elements();
-                                        if same_page_base && had_prev {
+                                        // Always bump DOM revision on subsequent navigations (even
+                                        // across query strings or origins) so stale `@vN:eK` refs
+                                        // from a prior page never collide with the new DOM.
+                                        if had_prev {
                                             acc_mgr.next_revision();
                                         }
                                         let (rev, els, m) =

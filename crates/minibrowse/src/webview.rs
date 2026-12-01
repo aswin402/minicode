@@ -1324,8 +1324,15 @@ async fn handle_supervisor_cmd(sup: &mut SupervisorState, cmd: BrowserBackendCmd
                 }
             }
 
-            // If GUI mode, load directly in Gear 1 without blocking the supervisor command loop!
-            if !sup.opts.headless && sup.can_use_webkit && sup.ensure_gear1().await.unwrap_or(false)
+            // In GUI mode, or in headless mode once Gear-1 WebKit is already running (without
+            // Gear-0 mock/adblock overrides), load directly in Gear 1 so we don't fire a redundant
+            // Gear-0 HTTP GET right before WebKit fetches the same URL.
+            let reuse_active_webkit = sup.webkit.is_some()
+                && sup.mock_routes.is_empty()
+                && sup.blocked_patterns.is_empty();
+            if (!sup.opts.headless || reuse_active_webkit)
+                && sup.can_use_webkit
+                && sup.ensure_gear1().await.unwrap_or(false)
             {
                 {
                     let tab = sup.active_tab_mut();

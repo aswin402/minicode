@@ -730,6 +730,14 @@ impl AutoCompactor {
                     if msg.role == Role::User && msg.content.trim_start().starts_with("[SYSTEM") {
                         continue;
                     }
+                    // Mid-turn assistant messages that accompany tool calls are transient progress
+                    // narrations (e.g. "Now replacing the scaffold README..."), not architectural
+                    // invariants; skip them so they never pollute `.minicode/NOTES.md`.
+                    if msg.role == Role::Assistant
+                        && msg.tool_calls.as_ref().is_some_and(|c| !c.is_empty())
+                    {
+                        continue;
+                    }
                     let clean_body =
                         Self::strip_injected_prompt_blocks(&Self::strip_thought_tags(&msg.content));
                     for line in clean_body.lines() {
@@ -892,12 +900,10 @@ impl AutoCompactor {
             ("avoid", 4),
             ("instead", 4),
             ("because", 4),
-            ("please", 4),
             ("let's", 4),
             ("do not", 5),
             ("don't", 5),
             ("use ", 4),
-            ("wired", 4),
             ("resolved", 4),
         ];
 
@@ -1866,6 +1872,41 @@ mod tests {
         assert!(
             summary.decisions.iter().any(|d| d.contains("Argon2id")),
             "Expected genuine architectural decision to be preserved, got {:?}",
+            summary.decisions
+        );
+    }
+
+    #[test]
+    fn test_extract_turn_summary_skips_assistant_tool_call_progress_narrations() {
+        let mut narration_msg = Message::assistant(
+            "Now replacing the scaffold README with a real project README.\nInteractivity wired. Now serving the site and running verification.",
+        );
+        narration_msg.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "call_1".to_string(),
+            name: "write_file".to_string(),
+            arguments: serde_json::json!({ "path": "README.md" }),
+        }]);
+        let msgs = vec![
+            Message::user("Build a static landing page without React."),
+            narration_msg,
+            Message::assistant(
+                "Decision: always use ChaCha20-Poly1305 AEAD for `.minicode/browser_states/`.",
+            ),
+        ];
+
+        let summary = AutoCompactor::extract_turn_summary(&msgs, 1, 1);
+        for d in &summary.decisions {
+            assert!(
+                !d.contains("replacing the scaffold README") && !d.contains("Interactivity wired"),
+                "Tool-call preamble narration must not enter summary.decisions: {d}"
+            );
+        }
+        assert!(
+            summary
+                .decisions
+                .iter()
+                .any(|d| d.contains("ChaCha20-Poly1305")),
+            "Genuine final architectural decision should be preserved: {:?}",
             summary.decisions
         );
     }

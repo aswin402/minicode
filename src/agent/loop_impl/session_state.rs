@@ -175,6 +175,22 @@ impl AgentLoop {
     }
 
     pub fn update_config(&mut self, config: Config, provider: Box<dyn Provider>) {
+        let prev_endpoint = self
+            .config
+            .provider
+            .custom_endpoints
+            .get(&self.config.provider.default)
+            .cloned();
+        let next_endpoint = config
+            .provider
+            .custom_endpoints
+            .get(&config.provider.default)
+            .cloned();
+        let model_or_provider_changed = self.config.provider.default != config.provider.default
+            || self.config.provider.model != config.provider.model
+            || self.config.provider.context_window != config.provider.context_window
+            || prev_endpoint != next_endpoint;
+
         let provider: std::sync::Arc<dyn Provider> = std::sync::Arc::from(provider);
         crate::agent::subagent::sync_live_orchestrator_runtime(
             &self.workspace_root,
@@ -184,11 +200,16 @@ impl AgentLoop {
         );
         self.config = config;
         self.provider = provider;
-        crate::agent::providers::clear_provider_regional_cache();
-        self.kv_watermark_idx = 0;
-        self.prefix_ledger.reset();
-        self.context_chunk_cache.clear_all_prefix_anchors();
-        self.last_provider_call_at = None;
+        if model_or_provider_changed {
+            // Only invalidate KV-cache watermarks and regional endpoint caches when the
+            // active provider/model/endpoint/window actually changed; cycling effort level
+            // or toggling auto_approve keeps the prompt prefix cache intact.
+            crate::agent::providers::clear_provider_regional_cache();
+            self.kv_watermark_idx = 0;
+            self.prefix_ledger.reset();
+            self.context_chunk_cache.clear_all_prefix_anchors();
+            self.last_provider_call_at = None;
+        }
         self.compactor.update_model(
             &self.config.provider.model,
             self.config.provider.context_window,
@@ -205,6 +226,7 @@ impl AgentLoop {
             provider = %self.config.provider.default,
             model = %self.config.provider.model,
             context_limit = self.compactor.model_token_limit(),
+            kv_cache_reset = model_or_provider_changed,
             "Updated agent configuration at runtime"
         );
     }

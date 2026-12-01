@@ -109,7 +109,7 @@ pub async fn webfetch(url: &str, query: Option<&str>) -> Result<String> {
                 reason: e.to_string(),
             }
         })?;
-        let bounded = &bytes[..bytes.len().min(crate::constants::WEB_MAX_BODY_BYTES)];
+        let bounded = &bytes[..bytes.len().min(crate::constants::WEB_MAX_RAW_FETCH_BYTES)];
         let md = match crate::context::doc_convert::DocumentConverterRegistry::global()
             .convert_bytes(
                 bounded,

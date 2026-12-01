@@ -815,6 +815,37 @@ fn test_update_config_refreshes_compactor_and_context_limit() {
         512_000
     );
 
+    // Same provider/model/window (e.g. effort cycling) must preserve KV watermark
+    agent.kv_watermark_idx = 42;
+    let mut effort_only_cfg = agent.config.clone();
+    let _ = effort_only_cfg.provider.cycle_effort_level();
+    agent.update_config(
+        effort_only_cfg,
+        Box::new(crate::agent::mock_provider::MockProvider::new(
+            "mock",
+            "gemini-2.5-pro",
+        )),
+    );
+    assert_eq!(
+        agent.kv_watermark_idx, 42,
+        "Effort-only update_config must not wipe the prompt KV-cache watermark"
+    );
+
+    // Switching models MUST reset KV watermark
+    let mut model_switch_cfg = agent.config.clone();
+    model_switch_cfg.provider.model = "claude-3-7-sonnet".to_string();
+    agent.update_config(
+        model_switch_cfg,
+        Box::new(crate::agent::mock_provider::MockProvider::new(
+            "mock",
+            "claude-3-7-sonnet",
+        )),
+    );
+    assert_eq!(
+        agent.kv_watermark_idx, 0,
+        "Model switch must invalidate KV-cache watermark"
+    );
+
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 

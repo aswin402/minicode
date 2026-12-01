@@ -1175,6 +1175,25 @@ impl SubagentWorker {
                     )));
                 }
 
+                // On the penultimate turn of tight read-only budgets (e.g. 3–6 turn Reviewers),
+                // remind the worker to finish any remaining batched reads now so the final
+                // tool-free synthesis turn has everything it needs.
+                let is_penultimate_readonly_turn = !role.is_mutating()
+                    && (3..=6).contains(&live_max_turns)
+                    && turns_executed + 1 == live_max_turns
+                    && !budget_reached;
+                if is_penultimate_readonly_turn
+                    && messages
+                        .last()
+                        .map(|m| m.role == crate::agent::types::Role::Tool)
+                        .unwrap_or(false)
+                {
+                    messages.push(Message::user(format!(
+                        "[System: Turn {}/{} — this is your final tool-calling turn. Batch any remaining file reads now (or emit your final report directly); turn {}/{} is tool-free synthesis.]",
+                        turns_executed, live_max_turns, live_max_turns, live_max_turns
+                    )));
+                }
+
                 // On the final allowed turn (or when token budget / zero-edit spin limit is reached),
                 // pass empty tools so the worker synthesizes its findings into a final report.
                 let is_synthesis_turn = (turns_executed >= live_max_turns && live_max_turns > 1)
@@ -1189,7 +1208,7 @@ impl SubagentWorker {
                     let synth_msg = if zero_edit_spin_stop {
                         "[System: Zero-edit turn threshold reached without any file modifications. Do not call any more tools. Conclude immediately with `STATUS: BLOCKED` and state the exact blocker and evidence gathered.]"
                     } else {
-                        "[System: Turn/token budget reached. Do not call any more tools. Synthesize all findings, evidence, and results gathered so far into your complete final report now.]"
+                        "[System: Turn/token budget reached. Do not call any more tools. Keep internal reasoning concise (<= 300 words) so you do not exhaust the output token limit before writing your visible report. Synthesize all findings, evidence, and results gathered so far into your complete final report now and end with `STATUS: DONE` or `STATUS: DONE_WITH_CONCERNS`.]"
                     };
                     messages.push(Message::user(synth_msg.to_string()));
                 }
@@ -1198,11 +1217,20 @@ impl SubagentWorker {
                 } else {
                     &filtered_tools
                 };
+                // Reasoning models (e.g. MiniMax-M3.1-Flash, DeepSeek-R1) count `<think>` tokens
+                // against `max_tokens` and may strip `reasoning_effort`/`thinking_budget` on the wire.
+                // Ensure synthesis turns always have enough completion headroom to close `</think>`
+                // and emit the full visible report instead of truncating to empty output.
+                let mut turn_options = options.clone();
+                if is_synthesis_turn {
+                    turn_options.max_tokens =
+                        synthesis_max_tokens(options.max_tokens, synthesis_nudges);
+                }
 
                 // Stream completions from active_provider guarded by activity-heartbeat timeout
                 let stream_res = tokio::time::timeout(
                     inactivity_timeout,
-                    active_provider.stream_completion(&messages, turn_tools, &options),
+                    active_provider.stream_completion(&messages, turn_tools, &turn_options),
                 )
                 .await;
 
@@ -1631,7 +1659,7 @@ impl SubagentWorker {
                             messages.push(Message::assistant(clean_iteration_text));
                             break;
                         }
-                        if synthesis_nudges < 1 {
+                        if synthesis_nudges < 2 {
                             synthesis_nudges += 1;
                             turns_executed = turns_executed.saturating_sub(1);
                             // Cap reasoning effort on the synthesis retry so reasoning models
@@ -1642,15 +1670,22 @@ impl SubagentWorker {
                             if options.thinking_budget.is_none() {
                                 options.thinking_budget = Some(1024);
                             }
-                            // Never echo a multi-thousand-token thought loop back into history; it
-                            // primes the model to repeat the exact same internal monologue.
-                            if !thought_loop_aborted && !iteration_text.trim().is_empty() {
+                            let unclosed_thought = has_unclosed_thought_block(&iteration_text);
+                            // Never echo a multi-thousand-token thought loop or unclosed `<think>`
+                            // block back into history; it primes the model to repeat the monologue.
+                            if !thought_loop_aborted
+                                && !unclosed_thought
+                                && !iteration_text.trim().is_empty()
+                            {
                                 let capped: String = iteration_text.chars().take(600).collect();
                                 messages.push(Message::assistant(capped));
                             }
-                            messages.push(Message::user(
-                                "[System: Your synthesis turn returned no visible report (only internal thoughts or a tool call while tools are disabled). Do NOT call any tools and keep internal thoughts brief — output your complete visible final report now and end with `STATUS: DONE` or `STATUS: DONE_WITH_CONCERNS`.]".to_string(),
-                            ));
+                            let nudge_msg = if unclosed_thought || thought_loop_aborted {
+                                "[System: Your synthesis output exhausted the completion budget inside internal reasoning before emitting any visible report. Do NOT write lengthy `<think>` deliberation — spend at most 3 short bullet points thinking, do NOT call any tools, and IMMEDIATELY write your concise visible final report ending with `STATUS: DONE` or `STATUS: DONE_WITH_CONCERNS`.]"
+                            } else {
+                                "[System: Your synthesis turn returned no visible report (only internal thoughts or a tool call while tools are disabled). Do NOT call any tools and keep internal thoughts brief — output your complete visible final report now and end with `STATUS: DONE` or `STATUS: DONE_WITH_CONCERNS`.]"
+                            };
+                            messages.push(Message::user(nudge_msg.to_string()));
                             continue;
                         }
                         break;
@@ -2569,6 +2604,40 @@ fn extract_screenshot_path_from_output(output: &str) -> Option<&str> {
     } else {
         Some(path)
     }
+}
+
+/// Computes the completion token ceiling for a tool-free synthesis turn.
+///
+/// Reasoning models (e.g. MiniMax-M3.1-Flash, DeepSeek-R1) bill `<think>` tokens against
+/// `max_tokens` and may strip `reasoning_effort` / `thinking_budget` on the wire. Giving
+/// synthesis turns at least 16K tokens (24K on retry) prevents truncation mid-`<think>` that
+/// would otherwise strip the entire output to empty text.
+pub(crate) fn synthesis_max_tokens(base_max_tokens: usize, synthesis_nudges: usize) -> usize {
+    if synthesis_nudges >= 1 {
+        base_max_tokens.max(24_576)
+    } else {
+        base_max_tokens.max(16_384)
+    }
+}
+
+/// Returns `true` when `text` opens a reasoning tag (`<think>`, `<thought>`, etc.) that is
+/// never closed — indicating the model hit `max_tokens` mid-thought before writing visible text.
+pub(crate) fn has_unclosed_thought_block(text: &str) -> bool {
+    const PAIRS: &[(&str, &str)] = &[
+        ("<think>", "</think>"),
+        ("<thought>", "</thought>"),
+        ("<thinking>", "</thinking>"),
+        ("<reasoning>", "</reasoning>"),
+        ("<antThinking>", "</antThinking>"),
+        ("<Think>", "</Think>"),
+        ("<Thought>", "</Thought>"),
+        ("<Thinking>", "</Thinking>"),
+        ("<THINK>", "</THINK>"),
+    ];
+    PAIRS.iter().any(|(open, close)| {
+        text.rfind(open)
+            .is_some_and(|open_pos| text[open_pos + open.len()..].find(close).is_none())
+    })
 }
 
 /// Detects degenerate reasoning loops inside `<thought>` / `<think>` streams using a sliding-window
@@ -3492,5 +3561,61 @@ mod tests {
             snap.total_turns
         );
         assert_eq!(snap.active_micro_skills.len(), 1);
+    }
+
+    #[test]
+    fn test_synthesis_max_tokens_and_unclosed_thought_detection() {
+        assert_eq!(synthesis_max_tokens(8192, 0), 16_384);
+        assert_eq!(synthesis_max_tokens(8192, 1), 24_576);
+        assert_eq!(synthesis_max_tokens(32_768, 0), 32_768);
+
+        assert!(has_unclosed_thought_block("<think>Checking 8 files..."));
+        assert!(has_unclosed_thought_block(
+            "<think>done</think>ok<thought>truncated mid-sentence"
+        ));
+        assert!(!has_unclosed_thought_block(
+            "<think>brief check</think>\nSTATUS: DONE"
+        ));
+        assert!(!has_unclosed_thought_block("STATUS: DONE"));
+    }
+
+    #[tokio::test]
+    async fn test_reviewer_recovers_from_unclosed_thought_truncation_on_synthesis() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = SubagentConfig::for_role(SubagentRole::Reviewer).with_explicit_max_turns(Some(2));
+        let worker = SubagentWorker::new(
+            "reviewer-synth-1".to_string(),
+            "Review app.js for defects.".to_string(),
+            cfg,
+            dir.path(),
+        );
+        let provider = Arc::new(crate::agent::mock_provider::MockProvider::new(
+            "mock",
+            "mock-model",
+        ));
+        // Turn 1: invokes a tool call (leaves turn 2 as tool-free synthesis)
+        provider.push_response(
+            &["Inspecting file."],
+            vec![crate::agent::types::ToolCall {
+                id: "call_1".to_string(),
+                name: "file_search".to_string(),
+                arguments: serde_json::json!({ "pattern": "*.js" }),
+            }],
+        );
+        // Turn 2 (attempt 1): simulates MiniMax hitting max_tokens inside unclosed <think>
+        provider.push_response(&["<think>Evaluating every line of app.js..."], vec![]);
+        // Turn 2 (nudge retry): emits concise visible report
+        provider.push_response(
+            &["<think>ok</think>\nNo defects found.\nSTATUS: DONE"],
+            vec![],
+        );
+
+        let res = worker.run(provider).await.expect("worker run");
+        assert!(
+            res.success,
+            "Reviewer should recover via synthesis nudge when attempt 1 truncates inside <think>: {:?}",
+            res.final_summary
+        );
+        assert!(res.final_summary.contains("No defects found."));
     }
 }

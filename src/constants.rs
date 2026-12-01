@@ -256,7 +256,9 @@ pub const WEB_USER_AGENT: &str = concat!(
 );
 /// HTTP request timeout in seconds for web fetching
 pub const WEB_TIMEOUT_SECS: u64 = 15;
-/// Maximum response body bytes retained from web pages
+/// Maximum raw HTTP response bytes read before query-filtering & markdown distillation
+pub const WEB_MAX_RAW_FETCH_BYTES: usize = 512 * 1024;
+/// Maximum response body bytes retained after markdown distillation & query filtering
 pub const WEB_MAX_BODY_BYTES: usize = 40 * 1024;
 
 // === Stuck Detector & Anti-Thrashing Circuit Breaker ===

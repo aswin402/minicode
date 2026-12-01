@@ -1025,12 +1025,50 @@
     return (lighter + 0.05) / (darker + 0.05);
   }
 
+  // Extracts and averages opaque `rgb(...)` / `rgba(...)` stops from a computed CSS gradient
+  // string (browsers normalize hex/hsl/var stops into `rgb()`/`rgba()` in `getComputedStyle`).
+  function parseGradientAverageRgb(bgImage) {
+    var s = String(bgImage || "").toLowerCase();
+    var pos = 0;
+    var rSum = 0;
+    var gSum = 0;
+    var bSum = 0;
+    var count = 0;
+    while (pos < s.length) {
+      var idx = s.indexOf("rgb", pos);
+      if (idx === -1) break;
+      var open = s.indexOf("(", idx);
+      var close = open !== -1 ? s.indexOf(")", open) : -1;
+      if (open === -1 || close === -1) break;
+      var rgba = parseRgbComponents(s.slice(idx, close + 1));
+      if (rgba && rgba[3] > 0.15) {
+        rSum += rgba[0];
+        gSum += rgba[1];
+        bSum += rgba[2];
+        count += 1;
+      }
+      pos = close + 1;
+    }
+    if (count === 0) return null;
+    return [rSum / count, gSum / count, bSum / count, 1.0];
+  }
+
   function resolveEffectiveBg(el) {
     var cur = el;
     while (cur && cur.nodeType === 1) {
       var cs = window.getComputedStyle(cur);
       var rgba = parseRgbComponents(cs.backgroundColor);
       if (rgba && rgba[3] > 0.15) return rgba;
+      var bgImg = String(cs.backgroundImage || "").trim().toLowerCase();
+      if (bgImg && bgImg !== "none") {
+        if (bgImg.indexOf("gradient(") !== -1) {
+          var gradRgb = parseGradientAverageRgb(bgImg);
+          if (gradRgb) return gradRgb;
+        }
+        // Element paints its own non-gradient background image (e.g. url(...)) with transparent
+        // backgroundColor; skip contrast check rather than falsely blaming an ancestor canvas.
+        return null;
+      }
       cur = cur.parentElement;
     }
     var bodyCs = document.body ? window.getComputedStyle(document.body) : null;

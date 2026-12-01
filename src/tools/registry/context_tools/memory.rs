@@ -1587,9 +1587,11 @@ pub async fn dispatch(
             let label = param::require_str(args, "label", "checkpoint_session")?;
             let description = param::opt_str(args, "description");
 
+            let session_id = crate::context::budget::economy::MiniEconomy::active_session_id()
+                .unwrap_or_else(|| "current_session".to_string());
             let info = crate::context::checkpoint::SessionCheckpointer::create_checkpoint(
                 workspace_root,
-                "current_session",
+                &session_id,
                 label,
                 description,
                 &[],
@@ -1632,10 +1634,13 @@ pub async fn dispatch(
                 }
                 "rewind" => {
                     let ckpt_id = param::require_str(args, "checkpoint_id", "rewind_session")?;
+                    let session_id =
+                        crate::context::budget::economy::MiniEconomy::active_session_id()
+                            .unwrap_or_else(|| "current_session".to_string());
                     let (report, _) =
                         crate::context::checkpoint::SessionCheckpointer::rewind_checkpoint(
                             workspace_root,
-                            "current_session",
+                            &session_id,
                             ckpt_id,
                         )?;
                     Ok(report.format_markdown())
