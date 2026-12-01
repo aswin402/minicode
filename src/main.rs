@@ -622,6 +622,51 @@ enum SkillCommands {
         #[arg(long)]
         no_baseline: bool,
     },
+
+    /// Evaluate a skill (or all project skills) with 3-tier SkillEvaluator (Quality, Overlap, Routing F1, Live Skill Lift)
+    Eval {
+        /// Skill name in MiniVault or local directory/SKILL.md path (omit when using --all)
+        target: Option<String>,
+
+        /// Evaluate all project-scoped skills in this workspace across Tiers 1 & 2
+        #[arg(long)]
+        all: bool,
+
+        /// Output report format: markdown (default) or json
+        #[arg(short, long, default_value = "markdown")]
+        format: String,
+
+        /// Run Tier-3 live paired Baseline-vs-Treatment Skill Lift evaluation if evals.toml exists
+        #[arg(long)]
+        live: bool,
+
+        /// Number of trials per task for pass@k during --live evaluation (1..=5)
+        #[arg(short, long, default_value_t = 1)]
+        k: usize,
+    },
+
+    /// Run SkillOpt-Sleep offline consolidation, redundancy pruning, staged update promotion, or rollback
+    Sleep {
+        /// Immediately promote gate-approved updates after snapshotting best_skill.md
+        #[arg(long)]
+        apply: bool,
+
+        /// Promote previously staged updates from .minicode/vault/staged_updates/ (optionally pass skill name)
+        #[arg(long)]
+        accept: Option<Option<String>>,
+
+        /// Roll back a skill to its last verified best_skill.md snapshot
+        #[arg(long)]
+        rollback: Option<String>,
+
+        /// Enable optional bounded LLM optimizer pass on degraded or low-quality project skills
+        #[arg(long)]
+        llm: bool,
+
+        /// Output report format: markdown (default) or json
+        #[arg(short, long, default_value = "markdown")]
+        format: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1424,6 +1469,118 @@ async fn handle_skill_cli(workspace: &Path, action: Option<SkillCommands>) -> an
                     report.risk_score,
                     report.recommendation.as_str()
                 );
+            }
+        }
+        Some(SkillCommands::Eval {
+            target,
+            all,
+            format,
+            live,
+            k,
+        }) => {
+            if all || target.is_none() {
+                let reports =
+                    minicode::vault::evaluator::SkillEvaluatorEngine::evaluate_all_project_skills(
+                        workspace,
+                    );
+                if format.eq_ignore_ascii_case("json") {
+                    println!("{}", serde_json::to_string_pretty(&reports)?);
+                } else if reports.is_empty() {
+                    println!("ℹ No project-scoped skills found in workspace to evaluate.");
+                } else {
+                    println!(
+                        "📊 SkillEvaluator Workspace Audit ({} project skill(s)):\n",
+                        reports.len()
+                    );
+                    for r in &reports {
+                        println!(
+                            "  • {:<28} Security: {:<14} Quality: {:>3}/100 ({}) | Overlap: {:.2} | Redundancy: {:.2} | F1: {:.2}",
+                            r.skill_name,
+                            r.security.recommendation,
+                            r.tier1_quality.quality_score,
+                            r.tier1_quality.grade,
+                            r.tier2_overlap.max_inter_skill_overlap,
+                            r.tier2_overlap.max_intra_section_redundancy,
+                            r.tier2_overlap.routing.f1,
+                        );
+                    }
+                }
+            } else if let Some(tgt) = target {
+                let report =
+                    minicode::vault::evaluator::SkillEvaluatorEngine::evaluate_target_async(
+                        workspace,
+                        &tgt,
+                        minicode::vault::evaluator::EvalOptions {
+                            run_live: live,
+                            trials_per_task: k.clamp(1, 5),
+                        },
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                let rendered = if format.eq_ignore_ascii_case("json") {
+                    report.to_json()
+                } else {
+                    report.to_markdown()
+                };
+                println!("{}", rendered);
+                if !report.overall_pass {
+                    anyhow::bail!(
+                        "SkillEvaluator flagged '{}' (quality {}/100, security {})",
+                        report.skill_name,
+                        report.tier1_quality.quality_score,
+                        report.security.recommendation
+                    );
+                }
+            }
+        }
+        Some(SkillCommands::Sleep {
+            apply,
+            accept,
+            rollback,
+            llm,
+            format,
+        }) => {
+            if let Some(skill_name) = rollback {
+                let msg = minicode::vault::optimizer::rollback_skill_to_best(
+                    workspace,
+                    &skill_name,
+                    "Manual rollback via `minicode skill sleep --rollback`",
+                )
+                .map_err(|e| anyhow::anyhow!(e))?;
+                println!("✔ {}", msg);
+            } else if let Some(filter) = accept {
+                let applied = minicode::vault::optimizer::sleep::accept_staged_updates(
+                    workspace,
+                    filter.as_deref(),
+                )
+                .map_err(|e| anyhow::anyhow!(e))?;
+                if applied.is_empty() {
+                    println!(
+                        "ℹ No matching staged updates found in `.minicode/vault/staged_updates/`."
+                    );
+                } else {
+                    println!(
+                        "✔ Promoted {} staged SkillOpt update(s) with rollback snapshots: {}",
+                        applied.len(),
+                        applied.join(", ")
+                    );
+                }
+            } else {
+                let report = minicode::vault::optimizer::sleep::run_sleep_cycle(
+                    workspace,
+                    minicode::vault::optimizer::sleep::SleepOptions {
+                        apply,
+                        use_llm: llm,
+                        ..Default::default()
+                    },
+                )
+                .await;
+                let rendered = if format.eq_ignore_ascii_case("json") {
+                    report.to_json()
+                } else {
+                    report.to_markdown()
+                };
+                println!("{}", rendered);
             }
         }
     }

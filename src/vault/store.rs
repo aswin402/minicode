@@ -430,6 +430,12 @@ impl VaultStore {
         }
     }
 
+    /// Returns the workspace root directory managed by this `VaultStore`.
+    #[must_use]
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
     /// Attaches live session tool capability sets (`available_tools` across registry + connected MCPs,
     /// and currently `active_tools` in the turn schema) so `requires_tools` and `fallback_for_tools`
     /// evaluate dynamically at runtime.
@@ -644,10 +650,12 @@ impl VaultStore {
             .unwrap_or(0);
         let mut map = self.load_skill_telemetry();
         let mut changed = false;
+        let mut updated_entries: Vec<(String, crate::vault::models::SkillOutcomeStats)> =
+            Vec::new();
         for name in skill_names {
             let clean = sanitize_skill_name(name.as_ref());
             if !clean.is_empty() {
-                let entry = map.entry(clean).or_default();
+                let entry = map.entry(clean.clone()).or_default();
                 entry.last_used_unix_secs = now;
                 match (passed, heal_attempts) {
                     (true, 0) => {
@@ -658,11 +666,22 @@ impl VaultStore {
                     }
                     (false, _) => entry.verify_failures = entry.verify_failures.saturating_add(1),
                 }
+                updated_entries.push((clean, entry.clone()));
                 changed = true;
             }
         }
         if changed {
             self.save_skill_telemetry(&map);
+            // SkillOpt auto-rollback guard: if a recently patched skill regresses sharply below
+            // its pre-edit snapshot pass rate, automatically restore `best_skill.md` and log the
+            // edit to `.minicode/vault/rejected_edits.json`.
+            for (skill_slug, stats_snapshot) in updated_entries {
+                let _ = crate::vault::optimizer::maybe_auto_rollback_on_regression(
+                    &self.workspace_root,
+                    &skill_slug,
+                    &stats_snapshot,
+                );
+            }
         }
     }
 

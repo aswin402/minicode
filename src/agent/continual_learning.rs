@@ -498,6 +498,46 @@ pub fn build_skill_reflection_prompt(
     prompt
 }
 
+/// Workspace-aware wrapper around [`build_skill_reflection_prompt`] that appends any relevant
+/// SkillOpt Rejected-Edit Buffer negative constraints for degraded/active skills so reflection
+/// passes never repeat edits that previously failed validation or caused telemetry regressions.
+#[must_use]
+pub fn build_skill_reflection_prompt_for_workspace(
+    workspace_root: &Path,
+    reason: &ReflectionReason,
+    task_headline: &str,
+    modified_files: &[String],
+    recovery_digest: &str,
+    active_skills: &[String],
+    degraded_skills: &[(String, SkillOutcomeStats)],
+) -> String {
+    let mut prompt = build_skill_reflection_prompt(
+        reason,
+        task_headline,
+        modified_files,
+        recovery_digest,
+        active_skills,
+        degraded_skills,
+    );
+    let rej_buf = crate::vault::optimizer::RejectedEditBuffer::load(workspace_root);
+    if !rej_buf.entries.is_empty() {
+        let mut constraints = String::new();
+        for (name, _) in degraded_skills.iter().take(3) {
+            constraints.push_str(&rej_buf.format_negative_constraints(name, 3));
+        }
+        if constraints.is_empty() {
+            for name in active_skills.iter().take(3) {
+                constraints.push_str(&rej_buf.format_negative_constraints(name, 2));
+            }
+        }
+        if !constraints.is_empty() {
+            prompt.push_str("\n\n### SkillOpt Rejected-Edit Constraints\n");
+            prompt.push_str(&constraints);
+        }
+    }
+    prompt
+}
+
 /// Autonomous post-verification continual learning engine.
 pub struct ContinualSkillHarvester;
 
@@ -897,13 +937,18 @@ impl ContinualSkillHarvester {
             gotcha.verified_fix.trim()
         );
 
-        let (instructions, merged_globs, merged_triggers) = match store.get_skill(&skill_name) {
-            Ok(existing) if existing.scope == SkillScope::Project => {
-                for g in existing.frontmatter.globs {
-                    globs.insert(g);
+        let existing_project = store
+            .get_skill(&skill_name)
+            .ok()
+            .filter(|s| s.scope == SkillScope::Project);
+
+        let (instructions, merged_globs, merged_triggers) = match existing_project.as_ref() {
+            Some(existing) => {
+                for g in &existing.frontmatter.globs {
+                    globs.insert(g.clone());
                 }
-                for t in existing.frontmatter.triggers {
-                    triggers.insert(t);
+                for t in &existing.frontmatter.triggers {
+                    triggers.insert(t.clone());
                 }
                 let updated_body = merge_learned_invariant_bullet(
                     &gotcha.context_scope,
@@ -916,7 +961,7 @@ impl ContinualSkillHarvester {
                     triggers.into_iter().take(12).collect(),
                 )
             }
-            _ => (
+            None => (
                 format!(
                     "# Learned {} Verification Invariants\n\n\
                      Automatically harvested from verified multi-step self-healing recoveries in this workspace:\n\n\
@@ -932,6 +977,41 @@ impl ContinualSkillHarvester {
             "Use when editing {} files in this workspace to prevent recurring verification failures and compiler/test regressions.",
             gotcha.context_scope
         );
+
+        // SkillOpt anti-drift snapshot + Rejected-Edit Buffer check before updating existing project skill
+        let patch_fp = format!(
+            "harv-{:016x}",
+            crate::vault::ranking::fnv1a64(format!("{}::{}", skill_name, entry_bullet).as_bytes())
+        );
+        let rej_buf = crate::vault::optimizer::RejectedEditBuffer::load(store.workspace_root());
+        if rej_buf.contains_fingerprint(&patch_fp) {
+            tracing::debug!(
+                skill = %skill_name,
+                fingerprint = %patch_fp,
+                "Skipped autonomous skill update present in SkillOpt Rejected-Edit Buffer"
+            );
+            return;
+        }
+        if let Some(ref existing) = existing_project {
+            let cur_q = crate::vault::evaluator::quality::evaluate_tier1_quality(
+                existing,
+                store.workspace_root(),
+            )
+            .quality_score;
+            let pre_rate = store
+                .load_skill_telemetry()
+                .get(&skill_name)
+                .map(|s| s.smoothed_pass_rate())
+                .unwrap_or(2.0 / 3.0);
+            let _ = crate::vault::optimizer::save_best_skill_snapshot(
+                store.workspace_root(),
+                existing,
+                cur_q,
+                pre_rate,
+                &format!("Auto-harvested {} invariant", gotcha.context_scope),
+                &patch_fp,
+            );
+        }
 
         if let Err(e) = store.create_skill_with_tools(
             SkillScope::Project,

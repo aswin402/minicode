@@ -1090,7 +1090,9 @@ impl SkillSpectorEngine {
         out
     }
 
-    async fn resolve_llm_judge_runtime(
+    /// Resolves the active live LLM provider + model (from `SubagentPool` if running, or `Config`).
+    /// Shared across SkillSpector Stage-2 LLM judge, SkillEvaluator Tier-3 Lift, and SkillOpt-Sleep.
+    pub async fn resolve_llm_runtime(
         workspace_root: &Path,
     ) -> (std::sync::Arc<dyn crate::agent::provider::Provider>, String) {
         if let Some(pool) = crate::agent::subagent::try_get_global_subagent_pool() {
@@ -1271,7 +1273,7 @@ impl SkillSpectorEngine {
         }
 
         if opts.use_llm && !llm_excerpt.trim().is_empty() {
-            let (provider, model) = Self::resolve_llm_judge_runtime(workspace_root).await;
+            let (provider, model) = Self::resolve_llm_runtime(workspace_root).await;
             if let Some(review) =
                 llm_judge::run_llm_semantic_judge(provider.as_ref(), &model, &report, &llm_excerpt)
                     .await

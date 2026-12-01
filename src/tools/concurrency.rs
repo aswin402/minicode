@@ -299,7 +299,7 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
 
         // MiniVault Multi-tier Agent Skills & Storage (ReadOnly)
         "vault_search" | "vault_show" | "vault_bundle_list" | "vault_gotchas_list"
-        | "vault_scan" => ToolSafetyLevel::ReadOnly,
+        | "vault_scan" | "vault_eval" => ToolSafetyLevel::ReadOnly,
 
         // MiniVault Mutations & Lifecycle
         "vault_load"
@@ -310,7 +310,8 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "vault_import_url"
         | "vault_bundle_load"
         | "vault_bundle_create"
-        | "vault_ingest_source" => ToolSafetyLevel::Mutating,
+        | "vault_ingest_source"
+        | "vault_sleep" => ToolSafetyLevel::Mutating,
 
         // Fail-safe default: treat any unrecognized tool as Mutating barrier
         _ => ToolSafetyLevel::Mutating,

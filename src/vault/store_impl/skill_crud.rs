@@ -604,6 +604,32 @@ impl VaultStore {
         );
         self.enforce_security_gate(&scan_report)?;
 
+        // SkillOpt versioned snapshot before overwriting an existing Project skill
+        if effective_scope == SkillScope::Project && existing.scope == SkillScope::Project {
+            let cur_q = crate::vault::evaluator::quality::evaluate_tier1_quality(
+                &existing,
+                &self.workspace_root,
+            )
+            .quality_score;
+            let pre_rate = self
+                .load_skill_telemetry()
+                .get(&sanitize_skill_name(&existing.name))
+                .map(|s| s.smoothed_pass_rate())
+                .unwrap_or(2.0 / 3.0);
+            let fp = format!(
+                "patch-{:016x}",
+                crate::vault::ranking::fnv1a64(new_content.as_bytes())
+            );
+            let _ = crate::vault::optimizer::save_best_skill_snapshot(
+                &self.workspace_root,
+                &existing,
+                cur_q,
+                pre_rate,
+                "Patched via vault_update",
+                &fp,
+            );
+        }
+
         fs::write(&target_path, &new_content).map_err(|e| VaultError::Io {
             path: target_path.display().to_string(),
             source: e,

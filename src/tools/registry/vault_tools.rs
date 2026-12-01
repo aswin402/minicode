@@ -487,6 +487,67 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                 "required": ["target"]
             }),
         },
+        ToolSchema {
+            name: "vault_eval".to_string(),
+            description: "Run 3-tier SkillEvaluator quality, distinctiveness & Skill Lift audit on a skill (or all project skills): Tier-1 offline 0-100 Quality Score & tool/resource compatibility, Tier-2 zero-LLM TF-IDF catalog overlap, intra-skill section redundancy & BM25F routing Precision/Recall/F1, and optional Tier-3 live paired Baseline-vs-Treatment Skill Lift + pass@k via evals.toml.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "Skill name in MiniVault or local directory/SKILL.md path (optional when all=true)"
+                    },
+                    "all": {
+                        "type": "boolean",
+                        "description": "Evaluate all project-scoped skills across Tiers 1 & 2 (default: false)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["markdown", "json"],
+                        "description": "Output format: 'markdown' (default) or 'json'"
+                    },
+                    "live": {
+                        "type": "boolean",
+                        "description": "Run Tier-3 paired Baseline-vs-Treatment live Skill Lift evaluation if evals.toml/evals.json exists (default: false)"
+                    },
+                    "k": {
+                        "type": "integer",
+                        "description": "Trials per task for pass@k during live evaluation (1..=5, default: 1)"
+                    }
+                }
+            }),
+        },
+        ToolSchema {
+            name: "vault_sleep".to_string(),
+            description: "Run SkillOpt-Sleep offline skill consolidation, redundancy pruning, validation-gated staging, staged update adoption, best_skill.md rollback, or inspect the Rejected-Edit Buffer.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["run", "list", "accept", "rollback", "rejected"],
+                        "description": "Action: 'run' (default consolidation cycle), 'list' (pending staged updates), 'accept' (promote staged updates with rollback snapshots), 'rollback' (restore best_skill.md for target), or 'rejected' (view Rejected-Edit Buffer)"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Optional skill name for 'accept' (filter) or required skill name for 'rollback'"
+                    },
+                    "apply": {
+                        "type": "boolean",
+                        "description": "For action='run': immediately apply gate-approved updates after snapshotting best_skill.md (default: false — stage for review)"
+                    },
+                    "use_llm": {
+                        "type": "boolean",
+                        "description": "For action='run': also invoke bounded LLM optimizer pass on degraded or low-quality skills (default: false)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["markdown", "json"],
+                        "description": "Output format: 'markdown' (default) or 'json'"
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -1211,6 +1272,193 @@ pub async fn dispatch(
                     _ => report.to_markdown(),
                 };
                 Ok(formatted)
+            }
+            .await
+        }
+
+        "vault_eval" | "skill_eval" | "skillevaluator" => {
+            async {
+                let eval_all = opt_bool(args, "all", false);
+                let format = opt_str(args, "format").unwrap_or("markdown");
+                let run_live = opt_bool(args, "live", false);
+                let trials = args
+                    .get("k")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize)
+                    .unwrap_or(1)
+                    .clamp(1, 5);
+
+                if eval_all {
+                    let reports = crate::vault::evaluator::SkillEvaluatorEngine::evaluate_all_project_skills(
+                        workspace_root,
+                    );
+                    if format.eq_ignore_ascii_case("json") {
+                        return Ok(serde_json::to_string_pretty(&reports)
+                            .unwrap_or_else(|_| "[]".to_string()));
+                    }
+                    if reports.is_empty() {
+                        return Ok("ℹ No project-scoped skills found in workspace to evaluate.".to_string());
+                    }
+                    let mut out = format!(
+                        "📊 **SkillEvaluator Workspace Audit** ({} project skill(s)):\n\n\
+                         | Skill | Security | Quality | Tokens | Max Overlap | Redundancy | Routing F1 | Status |\n\
+                         | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n",
+                        reports.len()
+                    );
+                    for r in &reports {
+                        out.push_str(&format!(
+                            "| **`{}`** | `{}` ({}/100) | **`{}/100`** ({}) | `~{}` | `{:.2}` | `{:.2}` | `{:.2}` | {} |\n",
+                            r.skill_name,
+                            r.security.recommendation,
+                            r.security.risk_score,
+                            r.tier1_quality.quality_score,
+                            r.tier1_quality.grade,
+                            r.tier1_quality.estimated_tokens,
+                            r.tier2_overlap.max_inter_skill_overlap,
+                            r.tier2_overlap.max_intra_section_redundancy,
+                            r.tier2_overlap.routing.f1,
+                            if r.overall_pass { "✅ PASS" } else { "⚠️ REVIEW" }
+                        ));
+                    }
+                    return Ok(out);
+                }
+
+                let target = get_str_with_aliases(args, &["target", "name", "path"])
+                    .ok_or_else(|| ToolError::InvalidArguments {
+                        name: "vault_eval".to_string(),
+                        reason: "Provide 'target' (skill name or path) or set all=true".to_string(),
+                    })?;
+
+                let report = crate::vault::evaluator::SkillEvaluatorEngine::evaluate_target_async(
+                    workspace_root,
+                    target,
+                    crate::vault::evaluator::EvalOptions {
+                        run_live,
+                        trials_per_task: trials,
+                    },
+                )
+                .await
+                .map_err(ToolError::ExecutionFailed)?;
+
+                Ok(if format.eq_ignore_ascii_case("json") {
+                    report.to_json()
+                } else {
+                    report.to_markdown()
+                })
+            }
+            .await
+        }
+
+        "vault_sleep" | "skillopt_sleep" | "vault_optimize" => {
+            async {
+                let action = opt_str(args, "action").unwrap_or("run").to_ascii_lowercase();
+                let target = get_str_with_aliases(args, &["target", "name"]);
+                let format = opt_str(args, "format").unwrap_or("markdown");
+
+                match action.as_str() {
+                    "list" => {
+                        let staged =
+                            crate::vault::optimizer::sleep::list_staged_updates(workspace_root);
+                        if format.eq_ignore_ascii_case("json") {
+                            return Ok(serde_json::to_string_pretty(&staged)
+                                .unwrap_or_else(|_| "[]".to_string()));
+                        }
+                        if staged.is_empty() {
+                            return Ok("ℹ No pending staged SkillOpt updates in `.minicode/vault/staged_updates/`.".to_string());
+                        }
+                        let mut out = format!(
+                            "🌙 **Pending Staged SkillOpt Updates** ({}):\n\n",
+                            staged.len()
+                        );
+                        for u in &staged {
+                            out.push_str(&format!(
+                                "- **`{}`** ({} ops | Quality `{}`→`{}` | Redundancy `{:.2}`→`{:.2}`) — {}\n",
+                                u.skill_name,
+                                u.ops_applied,
+                                u.quality_before,
+                                u.quality_after,
+                                u.redundancy_before,
+                                u.redundancy_after,
+                                u.rationale
+                            ));
+                        }
+                        out.push_str("\n💡 Call `vault_sleep(action=\"accept\")` or `minicode skill sleep --accept` to promote.\n");
+                        Ok(out)
+                    }
+                    "accept" => {
+                        let applied = crate::vault::optimizer::sleep::accept_staged_updates(
+                            workspace_root,
+                            target,
+                        )
+                        .map_err(ToolError::ExecutionFailed)?;
+                        if applied.is_empty() {
+                            Ok("ℹ No matching staged updates found to accept.".to_string())
+                        } else {
+                            Ok(format!(
+                                "✔ Promoted {} staged SkillOpt update(s) with `best_skill.md` rollback snapshots: `{}`.",
+                                applied.len(),
+                                applied.join("`, `")
+                            ))
+                        }
+                    }
+                    "rollback" => {
+                        let skill_name = target.ok_or_else(|| ToolError::InvalidArguments {
+                            name: "vault_sleep".to_string(),
+                            reason: "action='rollback' requires 'target' skill name".to_string(),
+                        })?;
+                        crate::vault::optimizer::rollback_skill_to_best(
+                            workspace_root,
+                            skill_name,
+                            "Manual rollback requested via vault_sleep",
+                        )
+                        .map_err(|e| ToolError::ExecutionFailed(e).into())
+                    }
+                    "rejected" => {
+                        let buf =
+                            crate::vault::optimizer::RejectedEditBuffer::load(workspace_root);
+                        if format.eq_ignore_ascii_case("json") {
+                            return Ok(serde_json::to_string_pretty(&buf)
+                                .unwrap_or_else(|_| "{}".to_string()));
+                        }
+                        if buf.entries.is_empty() {
+                            return Ok("ℹ Rejected-Edit Buffer is empty.".to_string());
+                        }
+                        let mut out = format!(
+                            "🛑 **SkillOpt Rejected-Edit Buffer** ({} record(s)):\n\n",
+                            buf.entries.len()
+                        );
+                        for r in buf.entries.iter().rev().take(15) {
+                            out.push_str(&format!(
+                                "- **`{}`** (`{}`) — `{}` (Quality `{}→{}`) — *{}*\n",
+                                r.skill_name,
+                                r.patch_fingerprint,
+                                r.edit_summary,
+                                r.quality_before,
+                                r.quality_after,
+                                r.reason
+                            ));
+                        }
+                        Ok(out)
+                    }
+                    _ => {
+                        let apply = opt_bool(args, "apply", false);
+                        let use_llm = opt_bool(args, "use_llm", false);
+                        let report = crate::vault::optimizer::sleep::run_sleep_cycle(
+                            workspace_root,
+                            crate::vault::optimizer::sleep::SleepOptions {
+                                apply,
+                                use_llm,
+                                ..Default::default()
+                            },
+                        )
+                        .await;
+                        Ok(if format.eq_ignore_ascii_case("json") {
+                            report.to_json()
+                        } else {
+                            report.to_markdown()
+                        })
+                    }
+                }
             }
             .await
         }

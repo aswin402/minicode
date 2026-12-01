@@ -1508,7 +1508,8 @@ impl AgentLoop {
 
         let active_skills: Vec<String> = self.session_active_skills.iter().cloned().collect();
         let digest = self.turn_mistake_tracker.format_reflection_digest();
-        let prompt = crate::agent::continual_learning::build_skill_reflection_prompt(
+        let prompt = crate::agent::continual_learning::build_skill_reflection_prompt_for_workspace(
+            &self.workspace_root,
             reason,
             task_headline,
             turn_files_modified,
