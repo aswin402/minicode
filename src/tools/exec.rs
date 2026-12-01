@@ -1070,6 +1070,425 @@ fn compute_dynamic_command_floor(cmd: &str, base_secs: u64) -> (u64, bool) {
     }
 }
 
+/// Extracts `(bin_name, args)` command invocations from a shell script, descending into
+/// `$(...)` / backtick command substitutions while skipping quoted strings, `#` comments,
+/// and heredoc bodies so benign `echo`/`grep`/heredoc payloads never trigger false positives.
+fn extract_shell_invocations(cmd: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    collect_shell_invocations(cmd, &mut out, 0);
+    out
+}
+
+fn collect_shell_invocations(cmd: &str, out: &mut Vec<(String, Vec<String>)>, depth: usize) {
+    if depth > 4 || cmd.trim().is_empty() {
+        return;
+    }
+    let bytes = cmd.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut cur_words: Vec<String> = Vec::new();
+    let mut cur_word = String::new();
+    let mut in_word = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut pending_heredocs: Vec<(String, bool)> = Vec::new();
+
+    let flush_word = |in_word: &mut bool, cur_word: &mut String, cur_words: &mut Vec<String>| {
+        if *in_word {
+            cur_words.push(std::mem::take(cur_word));
+            *in_word = false;
+        }
+    };
+    let flush_cmd = |cur_words: &mut Vec<String>, out: &mut Vec<(String, Vec<String>)>| {
+        if cur_words.is_empty() {
+            return;
+        }
+        let words = std::mem::take(cur_words);
+        push_normalized_invocation(words, out);
+    };
+
+    while i < len {
+        let b = bytes[i];
+        if escaped {
+            if let Some(ch) = cmd[i..].chars().next() {
+                cur_word.push(ch);
+                in_word = true;
+                i += ch.len_utf8();
+            } else {
+                i += 1;
+            }
+            escaped = false;
+            continue;
+        }
+        if b == b'\\' && !in_single {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            in_word = true;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            in_word = true;
+            i += 1;
+            continue;
+        }
+
+        // Recursively inspect `$(...)` command substitutions (outside single quotes)
+        if !in_single && b == b'$' && i + 1 < len && bytes[i + 1] == b'(' {
+            let sub_start = i + 2;
+            let mut j = sub_start;
+            let mut paren_depth = 1usize;
+            let mut sub_s = false;
+            let mut sub_d = false;
+            let mut sub_esc = false;
+            while j < len && paren_depth > 0 {
+                let sb = bytes[j];
+                if sub_esc {
+                    sub_esc = false;
+                } else if sb == b'\\' && !sub_s {
+                    sub_esc = true;
+                } else if sb == b'\'' && !sub_d {
+                    sub_s = !sub_s;
+                } else if sb == b'"' && !sub_s {
+                    sub_d = !sub_d;
+                } else if !sub_s && !sub_d {
+                    if sb == b'(' {
+                        paren_depth += 1;
+                    } else if sb == b')' {
+                        paren_depth -= 1;
+                    }
+                }
+                j += 1;
+            }
+            let sub_end = if paren_depth == 0 { j - 1 } else { j };
+            if sub_end > sub_start {
+                collect_shell_invocations(&cmd[sub_start..sub_end], out, depth + 1);
+            }
+            cur_word.push_str(&cmd[i..j]);
+            in_word = true;
+            i = j;
+            continue;
+        }
+
+        // Recursively inspect backtick command substitutions (outside single quotes)
+        if !in_single && b == b'`' {
+            let sub_start = i + 1;
+            let mut j = sub_start;
+            let mut sub_esc = false;
+            while j < len {
+                let sb = bytes[j];
+                if sub_esc {
+                    sub_esc = false;
+                } else if sb == b'\\' {
+                    sub_esc = true;
+                } else if sb == b'`' {
+                    break;
+                }
+                j += 1;
+            }
+            if j > sub_start {
+                collect_shell_invocations(&cmd[sub_start..j], out, depth + 1);
+            }
+            let end_inc = (j + 1).min(len);
+            cur_word.push_str(&cmd[i..end_inc]);
+            in_word = true;
+            i = end_inc;
+            continue;
+        }
+
+        if !in_single && !in_double {
+            // Skip heredoc operator and record delimiter so its body is skipped after newline
+            if b == b'<'
+                && i + 1 < len
+                && bytes[i + 1] == b'<'
+                && (i + 2 >= len || bytes[i + 2] != b'<')
+            {
+                if let Some((delim, strip_tabs, next_i)) =
+                    CommandProfile::parse_heredoc_delimiter(cmd, i + 2)
+                {
+                    flush_word(&mut in_word, &mut cur_word, &mut cur_words);
+                    pending_heredocs.push((delim, strip_tabs));
+                    i = next_i;
+                    continue;
+                }
+            }
+            // Comment to end of line
+            if b == b'#' && !in_word {
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            // Line break: flush current command and skip any queued heredoc bodies
+            if b == b'\n' {
+                flush_word(&mut in_word, &mut cur_word, &mut cur_words);
+                flush_cmd(&mut cur_words, out);
+                i += 1;
+                if !pending_heredocs.is_empty() {
+                    let queued = std::mem::take(&mut pending_heredocs);
+                    for (delim, strip_tabs) in queued {
+                        while i < len {
+                            let line_start = i;
+                            while i < len && bytes[i] != b'\n' {
+                                i += 1;
+                            }
+                            let raw_line = cmd[line_start..i].trim_end_matches('\r');
+                            if i < len && bytes[i] == b'\n' {
+                                i += 1;
+                            }
+                            let candidate = if strip_tabs {
+                                raw_line.trim_start_matches('\t')
+                            } else {
+                                raw_line
+                            };
+                            if candidate == delim {
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            // Command separators
+            if matches!(b, b';' | b'|' | b'&' | b'(' | b')') {
+                flush_word(&mut in_word, &mut cur_word, &mut cur_words);
+                flush_cmd(&mut cur_words, out);
+                if (b == b'&' || b == b'|') && i + 1 < len && bytes[i + 1] == b {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if b.is_ascii_whitespace() {
+                flush_word(&mut in_word, &mut cur_word, &mut cur_words);
+                i += 1;
+                continue;
+            }
+        }
+
+        if let Some(ch) = cmd[i..].chars().next() {
+            cur_word.push(ch);
+            in_word = true;
+            i += ch.len_utf8();
+        } else {
+            i += 1;
+        }
+    }
+    flush_word(&mut in_word, &mut cur_word, &mut cur_words);
+    flush_cmd(&mut cur_words, out);
+}
+
+fn push_normalized_invocation(words: Vec<String>, out: &mut Vec<(String, Vec<String>)>) {
+    let mut idx = 0usize;
+    while idx < words.len() {
+        let w = words[idx].as_str();
+        // Skip shell control-flow keywords and leading VAR=val assignments
+        if matches!(
+            w,
+            "if" | "then" | "elif" | "else" | "fi" | "do" | "done" | "time" | "!"
+        ) {
+            idx += 1;
+            continue;
+        }
+        if let Some(eq_pos) = w.find('=') {
+            let lhs = &w[..eq_pos];
+            if !lhs.is_empty() && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                idx += 1;
+                continue;
+            }
+        }
+        let base = w.rsplit('/').next().unwrap_or(w);
+        if matches!(
+            base,
+            "sudo" | "env" | "command" | "builtin" | "nohup" | "setsid" | "nice" | "timeout"
+        ) {
+            idx += 1;
+            while idx < words.len() && words[idx].starts_with('-') {
+                idx += 1;
+            }
+            // Skip duration positional arg on `timeout`
+            if base == "timeout" && idx < words.len() {
+                idx += 1;
+            }
+            continue;
+        }
+        if base == "xargs" {
+            idx += 1;
+            while idx < words.len() && words[idx].starts_with('-') {
+                let flag = words[idx].as_str();
+                idx += 1;
+                if matches!(flag, "-I" | "-n" | "-L" | "-P" | "-d" | "-E" | "-s")
+                    && idx < words.len()
+                {
+                    idx += 1;
+                }
+            }
+            if idx < words.len() {
+                let target_base = words[idx].rsplit('/').next().unwrap_or(&words[idx]);
+                let mut rest = words[idx + 1..].to_vec();
+                // Mark that xargs feeds dynamic stdin PIDs to the target command
+                rest.push("$XARGS_STDIN".to_string());
+                out.push((target_base.to_ascii_lowercase(), rest));
+            }
+            return;
+        }
+        out.push((base.to_ascii_lowercase(), words[idx + 1..].to_vec()));
+        return;
+    }
+}
+
+fn pattern_matches_minicode(raw: &str) -> bool {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| c != '[' && c != ']')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    cleaned.contains("minicode")
+}
+
+/// Deterministic, zero-regex guard that blocks shell commands likely to terminate the live
+/// host `minicode` process (such as `pkill minicode`, `killall minicode`, `kill <host_pid>`,
+/// `kill -9 -1`, or `PID=$(pgrep -x minicode ...) ; kill $PID`).
+pub fn detect_host_self_kill_risk(cmd: &str) -> Option<String> {
+    detect_host_self_kill_risk_for_pid(cmd, std::process::id())
+}
+
+pub(crate) fn detect_host_self_kill_risk_for_pid(cmd: &str, host_pid: u32) -> Option<String> {
+    let invocations = extract_shell_invocations(cmd);
+    let host_pid_str = host_pid.to_string();
+    let neg_host_pid_str = format!("-{host_pid}");
+
+    let mut has_minicode_pid_lookup = false;
+    let mut has_dynamic_kill = false;
+
+    for (bin, args) in &invocations {
+        match bin.as_str() {
+            "pkill" | "killall" => {
+                let mut i = 0usize;
+                while i < args.len() {
+                    let a = args[i].as_str();
+                    if a == "--" {
+                        i += 1;
+                        while i < args.len() {
+                            if pattern_matches_minicode(&args[i]) {
+                                return Some(format!(
+                                    "Refused `{bin}` targeting `minicode` (`{}`): this would terminate the live host `minicode` session. Stop managed tasks via `minitask(action=\"stop\", id=...)` or track a child binary's PID directly via `$!` (`./minicode ... & CHILD=$!; ...; kill $CHILD`).",
+                                    args[i]
+                                ));
+                            }
+                            i += 1;
+                        }
+                        break;
+                    }
+                    if a.starts_with('-') {
+                        if matches!(
+                            a,
+                            "-u" | "-U" | "-g" | "-G" | "-P" | "-s" | "-t" | "-F" | "--signal"
+                        ) {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if pattern_matches_minicode(a) {
+                        return Some(format!(
+                            "Refused `{bin}` targeting `minicode` (`{a}`): this would terminate the live host `minicode` session. Stop managed tasks via `minitask(action=\"stop\", id=...)` or track a child binary's PID directly via `$!` (`./minicode ... & CHILD=$!; ...; kill $CHILD`)."
+                        ));
+                    }
+                    i += 1;
+                }
+            }
+            "pgrep" | "pidof" => {
+                let mut i = 0usize;
+                while i < args.len() {
+                    let a = args[i].as_str();
+                    if a == "--" {
+                        i += 1;
+                        while i < args.len() {
+                            if pattern_matches_minicode(&args[i]) {
+                                has_minicode_pid_lookup = true;
+                            }
+                            i += 1;
+                        }
+                        break;
+                    }
+                    if a.starts_with('-') {
+                        if matches!(
+                            a,
+                            "-u" | "-U" | "-g" | "-G" | "-P" | "-s" | "-t" | "-F" | "-d" | "-o"
+                        ) {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if pattern_matches_minicode(a) {
+                        has_minicode_pid_lookup = true;
+                    }
+                    i += 1;
+                }
+            }
+            "kill" => {
+                let mut i = 0usize;
+                let mut seen_signal_spec = false;
+                let mut after_double_dash = false;
+                while i < args.len() {
+                    let a = args[i].as_str();
+                    if !after_double_dash && a == "--" {
+                        after_double_dash = true;
+                        i += 1;
+                        continue;
+                    }
+                    if !after_double_dash && (a == "-s" || a == "-n" || a == "--signal") {
+                        seen_signal_spec = true;
+                        i += 2;
+                        continue;
+                    }
+                    if !after_double_dash && !seen_signal_spec && a.starts_with('-') {
+                        seen_signal_spec = true;
+                        i += 1;
+                        continue;
+                    }
+                    if a == host_pid_str || a == neg_host_pid_str {
+                        return Some(format!(
+                            "Refused `kill` targeting live host `minicode` PID `{host_pid}`. Stop child tasks via `minitask(action=\"stop\", id=...)` instead."
+                        ));
+                    }
+                    if a == "-1" {
+                        return Some(
+                            "Refused `kill` with broadcast PID `-1` (signals every process owned by the user, including host `minicode`)."
+                                .to_string(),
+                        );
+                    }
+                    if a.contains('$') || a.contains('`') {
+                        has_dynamic_kill = true;
+                    }
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if has_minicode_pid_lookup && has_dynamic_kill {
+        return Some(
+            "Refused command that looks up `minicode` PIDs via `pgrep`/`pidof` and passes them to `kill`: `pgrep` matches the live host `minicode` process (which has the lowest PID) and terminates your session. If benchmarking a test binary, capture its PID directly via `$!` (`./minicode ... & CHILD=$!; ...; kill $CHILD`) or use `minitask(action=\"stop\", id=...)`."
+                .to_string(),
+        );
+    }
+
+    None
+}
+
 /// Returns `true` when `cmd` backgrounds a server/daemon mid-pipeline with `&` and chains
 /// subsequent foreground commands (e.g. `nohup python3 -m http.server 8781 & sleep 2; curl ...`).
 /// Because `exec_cmd` runs inside a supervised process group that reaps grandchildren when the
@@ -1458,6 +1877,13 @@ pub async fn exec_cmd_with_async_options(
     wait_ms_before_async: Option<u64>,
     run_in_background: Option<bool>,
 ) -> Result<String> {
+    if let Some(reason) = detect_host_self_kill_risk(command_str) {
+        return Err(ToolError::InvalidArguments {
+            name: "exec_cmd".to_string(),
+            reason,
+        }
+        .into());
+    }
     if has_mid_pipeline_background_server(workspace_root, command_str) {
         return Err(ToolError::InvalidArguments {
             name: "exec_cmd".to_string(),
@@ -1538,6 +1964,13 @@ pub async fn exec_cmd_full(
     explicit_context: Option<usize>,
     is_daemon: bool,
 ) -> Result<String> {
+    if let Some(reason) = detect_host_self_kill_risk(command_str) {
+        return Err(ToolError::InvalidArguments {
+            name: "exec_cmd".to_string(),
+            reason,
+        }
+        .into());
+    }
     if has_mid_pipeline_background_server(workspace_root, command_str) {
         return Err(ToolError::InvalidArguments {
             name: "exec_cmd".to_string(),
@@ -2387,5 +2820,55 @@ keep_lines_matching = ["^CUSTOM_KEEP:"]
         .to_string();
         assert!(sig_err.contains("SIGTERM (15)"), "got: {sig_err}");
         assert!(sig_err.contains("pkill -f"), "got: {sig_err}");
+    }
+
+    #[test]
+    fn test_detect_host_self_kill_risk_blocks_minitest2_and_allows_safe_commands() {
+        // Exact minitest2 incident: `pgrep -x minicode | head -1` picked the live host minicode PID
+        let minitest2_cmd = "cd /tmp/mcrel && setsid ./minicode < /dev/null > /tmp/mc_tui.log 2>&1 &\nsleep 4\nPID=$(pgrep -x minicode | head -1)\necho \"pid=$PID\"\nif [ -n \"$PID\" ]; then grep -E \"VmRSS|VmHWM|Threads\" /proc/$PID/status; fi\nkill $PID 2>/dev/null";
+        assert!(
+            detect_host_self_kill_risk_for_pid(minitest2_cmd, 252929).is_some(),
+            "Must block pgrep minicode + kill $PID self-kill pattern"
+        );
+
+        // Direct pkill / killall / bracket trick / xargs / direct host PID / broadcast -1
+        assert!(detect_host_self_kill_risk_for_pid("pkill -x minicode", 252929).is_some());
+        assert!(detect_host_self_kill_risk_for_pid("pkill -f \"[m]inicode\"", 252929).is_some());
+        assert!(detect_host_self_kill_risk_for_pid("killall -9 minicode", 252929).is_some());
+        assert!(
+            detect_host_self_kill_risk_for_pid("pgrep minicode | xargs kill", 252929).is_some()
+        );
+        assert!(detect_host_self_kill_risk_for_pid("kill 252929", 252929).is_some());
+        assert!(detect_host_self_kill_risk_for_pid("kill -9 252929", 252929).is_some());
+        assert!(detect_host_self_kill_risk_for_pid("kill -TERM -1", 252929).is_some());
+        assert!(detect_host_self_kill_risk_for_pid("kill -9 -1", 252929).is_some());
+
+        // Safe patterns must remain allowed (zero false positives)
+        assert!(
+            detect_host_self_kill_risk_for_pid(
+                "cd /tmp/mcrel && ./minicode < /dev/null & CHILD=$!; sleep 2; kill $CHILD",
+                252929
+            )
+            .is_none(),
+            "Capturing child PID via $! must be allowed"
+        );
+        assert!(
+            detect_host_self_kill_risk_for_pid("pkill -f \"http.server 4173\"", 252929).is_none()
+        );
+        assert!(detect_host_self_kill_risk_for_pid("kill 999999", 252929).is_none());
+        assert!(
+            detect_host_self_kill_risk_for_pid("echo \"never run pkill minicode\"", 252929)
+                .is_none()
+        );
+        assert!(detect_host_self_kill_risk_for_pid(
+            "grep \"killall minicode\" src/tools/exec.rs",
+            252929
+        )
+        .is_none());
+        assert!(detect_host_self_kill_risk_for_pid(
+            "python3 - <<'PY'\n# pkill minicode\nprint('ok')\nPY",
+            252929
+        )
+        .is_none());
     }
 }

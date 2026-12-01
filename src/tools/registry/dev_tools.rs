@@ -382,6 +382,10 @@ pub async fn dispatch(
                     ).into());
                 };
 
+                if let Some(reason) = crate::tools::exec::detect_host_self_kill_risk(&command) {
+                    return Err(ToolError::invalid_args("minitask", reason).into());
+                }
+
                 let explicit_is_daemon = args
                     .get("is_daemon")
                     .or_else(|| args.get("IsDaemon"))

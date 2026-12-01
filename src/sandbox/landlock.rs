@@ -22,10 +22,12 @@ pub fn apply_landlock_sandbox_with_opts(
 ) -> Result<()> {
     use landlock::{
         Access, AccessFs, AccessNet, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr,
-        ABI,
+        Scope, ABI,
     };
 
-    // Determine the highest available FS ABI supported by the running kernel (V4 -> V3 -> V2 -> V1)
+    // Determine the highest available FS ABI supported by the running kernel (V4 -> V3 -> V2 -> V1).
+    // Intentionally stop at V4 for filesystem rights so we don't restrict `AccessFs::IoctlDev`
+    // (V5+) on terminal/device FDs while still enabling V6 `Scope::Signal` isolation below.
     let fs_abi = [ABI::V4, ABI::V3, ABI::V2, ABI::V1]
         .into_iter()
         .find(|&abi| {
@@ -45,29 +47,42 @@ pub fn apply_landlock_sandbox_with_opts(
         }
     };
 
+    // Build ruleset with Landlock ABI V6 `Scope::Signal` (`LANDLOCK_SCOPE_SIGNAL`) whenever the
+    // running kernel supports it (Linux >= 6.12). This enforces at the kernel level that no
+    // sandboxed child (`exec_cmd`, `minitask`, `sandbox_exec`) can send `SIGTERM`/`SIGKILL`
+    // to any process outside its Landlock domain — including the host `minicode` process —
+    // while signals between processes inside the same sandbox domain continue to work normally.
+    let create_ruleset = |want_net: bool, want_signal_scope: bool| {
+        let mut rs = Ruleset::default().handle_access(AccessFs::from_all(fs_abi))?;
+        if want_net {
+            rs = rs.handle_access(AccessNet::ConnectTcp)?;
+        }
+        if want_signal_scope {
+            rs = rs.scope(Scope::Signal)?;
+        }
+        rs.create()
+    };
+
     let mut ruleset_created = if !allow_network {
-        match Ruleset::default()
-            .handle_access(AccessFs::from_all(fs_abi))
-            .and_then(|rs| rs.handle_access(AccessNet::ConnectTcp))
-            .and_then(|rs| rs.create())
-        {
+        match create_ruleset(true, true) {
             Ok(rc) => rc,
-            Err(_) => {
-                tracing::warn!(
-                    "Landlock network restriction unavailable on this kernel, process will have network access"
-                );
-                Ruleset::default()
-                    .handle_access(AccessFs::from_all(fs_abi))
-                    .and_then(|rs| rs.create())
-                    .map_err(|e| {
-                        SecurityError::Landlock(format!("Failed to create FS ruleset: {}", e))
-                    })?
-            }
+            Err(_) => match create_ruleset(true, false) {
+                Ok(rc) => rc,
+                Err(_) => {
+                    tracing::warn!(
+                        "Landlock network restriction unavailable on this kernel, process will have network access"
+                    );
+                    create_ruleset(false, true)
+                        .or_else(|_| create_ruleset(false, false))
+                        .map_err(|e| {
+                            SecurityError::Landlock(format!("Failed to create FS ruleset: {}", e))
+                        })?
+                }
+            },
         }
     } else {
-        Ruleset::default()
-            .handle_access(AccessFs::from_all(fs_abi))
-            .and_then(|rs| rs.create())
+        create_ruleset(false, true)
+            .or_else(|_| create_ruleset(false, false))
             .map_err(|e| SecurityError::Landlock(format!("Failed to create FS ruleset: {}", e)))?
     };
 
@@ -230,6 +245,25 @@ pub fn is_landlock_supported() -> bool {
         .is_ok()
 }
 
+/// Returns true if the running Linux kernel supports Landlock ABI V6 signal scoping
+/// (`LANDLOCK_SCOPE_SIGNAL`, Linux >= 6.12), blocking sandboxed children from signaling
+/// processes outside their Landlock domain (including the host `minicode` process).
+#[cfg(target_os = "linux")]
+pub fn is_landlock_signal_scope_supported() -> bool {
+    use landlock::{CompatLevel, Compatible, Ruleset, RulesetAttr, Scope};
+    Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .scope(Scope::Signal)
+        .and_then(|rs| rs.create())
+        .is_ok()
+}
+
+/// Returns false on non-Linux platforms.
+#[cfg(not(target_os = "linux"))]
+pub fn is_landlock_signal_scope_supported() -> bool {
+    false
+}
+
 /// Returns false on non-Linux platforms.
 #[cfg(not(target_os = "linux"))]
 pub fn is_landlock_supported() -> bool {
@@ -307,6 +341,69 @@ mod tests {
         assert!(
             outside_read.is_err(),
             "Landlock must block reading files outside the workspace and whitelisted system directories"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn test_landlock_signal_scope_blocks_signaling_external_and_host_processes() {
+        if !is_landlock_signal_scope_supported() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().to_path_buf();
+
+        // Spawn an external process OUTSIDE the Landlock domain (analogous to host `minicode`).
+        let mut external_child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn external sleep");
+        let external_pid = external_child.id() as libc::pid_t;
+
+        // Inside a dedicated thread, apply Landlock (with Scope::Signal) and verify:
+        // 1. Signaling the external process fails with EPERM.
+        // 2. Signaling a child spawned INSIDE the same Landlock domain still succeeds.
+        let (apply_res, ext_kill_rc, ext_kill_errno, inner_kill_rc) =
+            std::thread::spawn(move || {
+                let r = apply_landlock_sandbox_with_opts(&path, true, false);
+                let ext_rc = unsafe { libc::kill(external_pid, libc::SIGTERM) };
+                let ext_err = std::io::Error::last_os_error().raw_os_error();
+
+                let mut inner_child = std::process::Command::new("sleep")
+                    .arg("30")
+                    .spawn()
+                    .expect("spawn intra-domain sleep");
+                let inner_pid = inner_child.id() as libc::pid_t;
+                let inner_rc = unsafe { libc::kill(inner_pid, libc::SIGTERM) };
+                let _ = inner_child.wait();
+
+                (r, ext_rc, ext_err, inner_rc)
+            })
+            .join()
+            .unwrap();
+
+        // External process must still be alive before the unrestricted test thread cleans it up
+        let still_alive = external_child.try_wait().unwrap().is_none();
+        let _ = external_child.kill();
+        let _ = external_child.wait();
+
+        assert!(apply_res.is_ok(), "Landlock apply failed: {:?}", apply_res);
+        assert_eq!(
+            ext_kill_rc, -1,
+            "Landlock Scope::Signal must reject SIGTERM against processes outside the domain"
+        );
+        assert_eq!(
+            ext_kill_errno,
+            Some(libc::EPERM),
+            "Expected EPERM when signaling outside Landlock domain"
+        );
+        assert!(
+            still_alive,
+            "External process must remain alive after blocked cross-domain SIGTERM"
+        );
+        assert_eq!(
+            inner_kill_rc, 0,
+            "Intra-domain child signaling must remain permitted"
         );
     }
 }

@@ -330,6 +330,9 @@ pub fn classify_mandatory_shell_command_with_workspace(
             }
         }
     }
+    if let Some(reason) = crate::tools::exec::detect_host_self_kill_risk(command_str) {
+        return Some(reason);
+    }
     None
 }
 
