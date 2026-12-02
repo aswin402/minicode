@@ -80,7 +80,7 @@ impl ToolCategory {
             Self::Agent => "Multi-agent coordination & hypotheses (delegate_task, fanout_subagents, execute_task_dag, explore_hypotheses)",
             Self::Memory => "Progressive memory, two-tier planning, Git-tracked Project Brain (BRAIN.md), architecture governance & wiki (create_plan, update_progress, archive_plan, record_decision, project_brain, wiki_write)",
             Self::MiniPower => "MiniPower methodology, verification barrier, SpecKit, MiniDoctor health scanner & worktree tasks (power_brainstorm, power_plan, power_review, power_verify, power_worktree_task, power_speckit, project_doctor)",
-            Self::Blocks => "MiniBlocks UI component & design token warehouse (block_search, block_get, block_insert, block_save, block_update, block_delete, block_palettes, block_gradients, block_scaffold, block_stats)",
+            Self::Blocks => "MiniBlocks UI warehouse + Core Design, Taste, DESIGN.md, Impeccable Audit & Motion Physics tools (block_search, block_get, block_insert, block_save, block_update, block_delete, block_palettes, block_gradients, block_scaffold, block_stats, design_audit, design_system, design_motion)",
             Self::Dev => "Unified task manager, process vault, development servers & daemons (minitask)",
             Self::Vault => "MiniVault multi-tier agent skills warehouse, SkillSpector security scanner, SkillEvaluator quality/overlap/lift auditor, SkillOpt-Sleep consolidator, Skill Seeker & cross-agent exporter, bundles & lifecycle (vault_search, vault_show, vault_scan, vault_eval, vault_sleep, vault_seek, vault_export, vault_load, vault_unload, vault_create, vault_update, vault_delete, vault_import_url, vault_bundle_list, vault_bundle_load, vault_bundle_create)",
         }
@@ -99,7 +99,11 @@ impl ToolCategory {
             Self::Agent => registry::agent_tools::get_schemas(),
             Self::Memory => registry::context_tools::get_schemas(),
             Self::MiniPower => registry::minipower_tools::get_schemas(),
-            Self::Blocks => registry::block_tools::get_schemas(),
+            Self::Blocks => {
+                let mut schemas = registry::block_tools::get_schemas();
+                schemas.extend(registry::design_tools::get_schemas());
+                schemas
+            }
             Self::Dev => registry::dev_tools::get_schemas(),
             Self::Vault => registry::vault_tools::get_schemas(),
         }
@@ -121,7 +125,7 @@ impl FromStr for ToolCategory {
             "agent" | "agents" | "swarm" | "subagent" => Ok(Self::Agent),
             "memory" | "plan" | "wiki" | "okf" | "attest" | "catalog" | "dox" | "brain" => Ok(Self::Memory),
             "power" | "minipower" | "superpower" | "superpowers" | "verify" | "verification" | "review" | "brainstorm" | "worktree" | "tdd" | "doctor" | "minidoctor" | "health" | "neededfix" => Ok(Self::MiniPower),
-            "blocks" | "block" | "miniblocks" | "component" | "components" | "palette" | "palettes" => Ok(Self::Blocks),
+            "blocks" | "block" | "miniblocks" | "component" | "components" | "palette" | "palettes" | "design" | "taste" | "impeccable" | "motion" | "design-md" | "wcag" => Ok(Self::Blocks),
             "dev" | "minidev" | "server" | "servers" | "daemon" | "orchestrator" => Ok(Self::Dev),
             "vault" | "minivault" | "skill" | "skills" | "bundle" | "bundles" => Ok(Self::Vault),
             other => Err(format!(

@@ -16,7 +16,7 @@ category: "ui-styling"
 kind: "workflow"
 globs: []
 triggers: ["design-taste-frontend", "taste-skill", "taste skill", "anti-slop", "anti slop", "landing page design", "company website", "dashboard ui", "premium frontend", "ui taste"]
-allowed_tools: ["browser_navigate", "browser_screenshot", "browser_inspect", "power_review", "read_file", "write_file", "patch_file"]
+allowed_tools: ["design_audit", "design_system", "design_motion", "browser_navigate", "browser_screenshot", "browser_inspect_dom", "browser_qa_audit", "power_review", "read_file", "write_file", "patch_file"]
 always_apply: false
 ---
 
@@ -34,7 +34,7 @@ Pairs directly with `minicode`'s native `<taste_art_direction>` dealer (`src/blo
 - **Zero Placeholder / Stock AI Copy**: Never write `Lorem ipsum`, `Acme Corp`, `John Doe`, or buzzwords (*Unleash, Supercharge, Seamlessly, Game-changer, Elevate, Revolutionize*). Use concrete domain specifics and real licensed photography (e.g. Wikimedia Commons / CC0) or live interactive DOM components rather than fake placeholder boxes.
 
 ## 3. Mandatory Browser Geometry Finish Gate
-Verify rendered output via `MiniBrowse` (`browser_inspect` + `browser_screenshot`) across desktop & mobile viewports, ensuring:
+Verify rendered output via `MiniBrowse` (`browser_qa_audit` + `browser_inspect_dom` + `browser_screenshot`) across desktop & mobile viewports, ensuring:
 - Primary `<h1>` is visible above the fold and wraps `<= 2` lines (`<= 10` words).
 - Zero lopsided sections (`>= 42%` empty horizontal void), asymmetric outer margins, blank vertical gaps (`>= 45%` vh), ragged card row bottom heights (`> 24px` delta), edge-pressed text (`< 10px`), or horizontal overflow.
 

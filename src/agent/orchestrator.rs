@@ -855,6 +855,7 @@ impl WorkflowRouter {
         out.push_str("     2. Component Discovery: call `block_search(query=..., category=..., include_code=true)` (auto-detects workspace framework) before writing UI sections from scratch, or `block_get(id=...)` for full component details.\n");
         out.push_str("     3. Component Placement & Wiring: call `block_scaffold(component_name=..., category=..., palette=..., wire_to=...)` to generate a themed component and wire its import, `block_insert(component_id=..., target_file=...)` to inject code, or `block_import(component_name=..., consumer_file=..., wire=true)`.\n");
         out.push_str("     4. Warehouse Curation: use `block_save`, `block_update`, `block_delete`, and `block_stats` when saving or managing reusable components.\n");
+        out.push_str("     5. Core Design, Taste, Impeccable & Motion Tools: use `design_system(action=\"list_presets\"|\"apply_preset\"|\"deal\"|\"extract_tokens\"|\"find_photos\")` for 18 WCAG-verified `DESIGN.md` brand presets & real Wikimedia photos, `design_motion(action=\"spring\"|\"curves\"|\"safe_area\"|\"loop_math\")` for physics-based easing & safe areas, and `design_audit(action=\"gate\"|\"contrast\"|\"steer\")` as your P0-P3 finish gate before shipping.\n");
         out.push_str("</recommended_miniblocks>");
 
         // Automatically deal or load the workspace's combinatorial Art Direction brief (`taste-skill` v2.1)

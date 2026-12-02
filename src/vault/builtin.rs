@@ -2016,7 +2016,7 @@ category: "ui-styling"
 kind: "workflow"
 globs: ["DESIGN.md", "design.md", "minikit_docs/core/design.md", "**/DESIGN.md"]
 triggers: ["design-md", "awesome-design-md", "design.md", "design system", "design tokens", "voltagent", "stitch design", "brand design", "visual system", "getdesign.md"]
-allowed_tools: ["read_file", "write_file", "patch_file", "vault_import_url", "vault_load", "block_palettes", "block_scaffold"]
+allowed_tools: ["design_system", "design_audit", "read_file", "write_file", "patch_file", "vault_import_url", "vault_load", "block_palettes", "block_scaffold"]
 always_apply: false
 ---
 
@@ -3010,6 +3010,80 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "handoff",
         ],
     },
+    BuiltinBundleDef {
+        name: "impeccable-design-suite",
+        description: "Complete pbakaus/impeccable Core Design Steering, Critique & P0-P3 Audit suite wired to native design_audit, design_system, and design_motion tools: Impeccable Hub (impeccable), Technical Audit (impeccable-audit), UX Critique (impeccable-critique), 16-Mode Steering (impeccable-steer), Token Extraction (impeccable-extract), and Production UI Hardening (impeccable-harden).",
+        category: "frontend",
+        skills: &[
+            "impeccable",
+            "impeccable-audit",
+            "impeccable-critique",
+            "impeccable-steer",
+            "impeccable-extract",
+            "impeccable-harden",
+        ],
+        tags: &[
+            "impeccable",
+            "design-audit",
+            "critique",
+            "wcag",
+            "a11y",
+            "polish",
+            "steer",
+            "tokens",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "motion-skills-suite",
+        description: "Complete iart-ai/motion-skills Core Motion Design & Physics suite wired to native design_motion RK4 spring/safe-area/loop math: Motion Fundamentals, Kinetic Typography, Data Animation, Explainer Video, WebGL Shaders, Manim Animation, Seamless Loop Motion, and Web Micro-Interactions.",
+        category: "creative",
+        skills: &[
+            "motion-design-fundamentals",
+            "kinetic-typography",
+            "data-animation",
+            "explainer-video",
+            "webgl-shaders",
+            "manim-animation",
+            "seamless-loop-motion",
+            "web-micro-interactions",
+        ],
+        tags: &[
+            "motion-skills",
+            "spring-physics",
+            "kinetic-typography",
+            "data-animation",
+            "explainer-video",
+            "webgl",
+            "manim",
+            "seamless-loop",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "core-design-and-motion-suite",
+        description: "Flagship Core Design & Motion Superpowers pack uniting pbakaus/impeccable, VoltAgent/awesome-design-md (18 offline brand DESIGN.md presets + WCAG math), leonxlnx/taste-skill v2.1 (trade-aware art direction, finish gate & real Wikimedia imagery), and iart-ai/motion-skills + GSAP + OpenMotion.",
+        category: "frontend",
+        skills: &[
+            "impeccable",
+            "impeccable-audit",
+            "impeccable-critique",
+            "design-md",
+            "design-taste-frontend",
+            "motion-design-fundamentals",
+            "web-micro-interactions",
+            "gsap",
+            "openmotion",
+        ],
+        tags: &[
+            "core-design",
+            "impeccable",
+            "awesome-design-md",
+            "taste-skill",
+            "motion-skills",
+            "gsap",
+            "openmotion",
+            "wcag",
+        ],
+    },
 ];
 
 /// Returns all built-in bundles as `VaultBundle` items.
@@ -3647,6 +3721,119 @@ mod tests {
             ),
         ] {
             let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            assert!(
+                active.iter().any(|s| s == expected_skill),
+                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                prompt,
+                expected_skill,
+                active
+            );
+        }
+    }
+
+    #[test]
+    fn test_core_impeccable_motion_design_md_and_taste_subsystem() {
+        // 1. Verify all 3 new core bundles exist and all referenced skills resolve
+        for bundle_name in [
+            "impeccable-design-suite",
+            "motion-skills-suite",
+            "core-design-and-motion-suite",
+        ] {
+            let bundle = find_builtin_bundle(bundle_name)
+                .unwrap_or_else(|| panic!("Missing core bundle: {bundle_name}"));
+            assert!(!bundle.skills.is_empty());
+            for skill_name in &bundle.skills {
+                assert!(
+                    find_builtin_skill(skill_name).is_some(),
+                    "Bundle '{bundle_name}' references missing skill '{skill_name}'"
+                );
+            }
+        }
+
+        // 2. Verify all 14 new Impeccable + Motion-Skills built-ins pass SkillSpector `Safe`
+        let core_packs: &[&[BuiltinSkillDef]] = &[
+            crate::vault::builtin_packs::impeccable::IMPECCABLE_PACK_SKILLS,
+            crate::vault::builtin_packs::motion_skills::MOTION_SKILLS_PACK,
+        ];
+        let mut count = 0usize;
+        for pack in core_packs {
+            for def in *pack {
+                count += 1;
+                let s = find_builtin_skill(def.name)
+                    .unwrap_or_else(|| panic!("Missing core skill in MiniVault: {}", def.name));
+                assert!(
+                    crate::tools::minikit::builtin_skills::find_builtin_skill(def.name).is_some(),
+                    "Missing core skill in MiniKit: {}",
+                    def.name
+                );
+                let report =
+                    crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+                assert_eq!(
+                    report.recommendation,
+                    crate::vault::skillspector::InstallRecommendation::Safe,
+                    "Core skill '{}' failed SkillSpector gate: {:?}",
+                    def.name,
+                    report.findings
+                );
+            }
+        }
+        assert_eq!(
+            count, 14,
+            "Expected 14 skills across Impeccable + Motion-Skills"
+        );
+
+        // 3. Verify hubs expose Reference Routing Tables and auto-promote core design tools
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = crate::vault::store::VaultStore::new(tmp.path())
+            .with_custom_global_vault(tmp.path().join("global"));
+
+        let imp_tools = store.collect_active_skill_allowed_tools(
+            Some("Run an impeccable design audit and check wcag contrast before shipping"),
+            None,
+            &Vec::<String>::new(),
+        );
+        assert!(
+            imp_tools.iter().any(|t| t == "design_audit")
+                && imp_tools.iter().any(|t| t == "design_system"),
+            "Impeccable prompt must auto-promote design_audit & design_system, got: {:?}",
+            imp_tools
+        );
+
+        let motion_tools = store.collect_active_skill_allowed_tools(
+            Some("Tune spring physics and easing curves using motion-design-fundamentals"),
+            None,
+            &Vec::<String>::new(),
+        );
+        assert!(
+            motion_tools.iter().any(|t| t == "design_motion"),
+            "Motion prompt must auto-promote design_motion, got: {:?}",
+            motion_tools
+        );
+
+        // 4. Verify zero-command BM25F automatic activation on specialized Impeccable & Motion prompts
+        for (prompt, expected_skill) in [
+            (
+                "Run impeccable-critique with Nielsen heuristics to review UX cognitive load",
+                "impeccable-critique",
+            ),
+            (
+                "Run impeccable-harden to fix empty states, RTL layout, and modal focus traps",
+                "impeccable-harden",
+            ),
+            (
+                "Create kinetic-typography masked line reveals for our hero headline",
+                "kinetic-typography",
+            ),
+            (
+                "Build a seamless-loop-motion infinite marquee with zero frame stutter",
+                "seamless-loop-motion",
+            ),
+            (
+                "Write a Manim mathematical animation with MathTex and ValueTracker",
+                "manim-animation",
+            ),
+        ] {
+            let active = store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
             assert!(
                 active.iter().any(|s| s == expected_skill),
                 "Prompt {:?} should auto-activate '{}', got: {:?}",

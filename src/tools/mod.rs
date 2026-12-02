@@ -722,8 +722,11 @@ impl ToolRegistry {
             return res;
         }
 
-        // 11. MiniBlocks UI Component & Design Token Warehouse Tools
+        // 11. MiniBlocks UI Component, Design System, Impeccable Audit & Motion Tools
         if let Some(res) = registry::block_tools::dispatch(tool_name, args, workspace_root).await {
+            return res;
+        }
+        if let Some(res) = registry::design_tools::dispatch(tool_name, args, workspace_root).await {
             return res;
         }
 

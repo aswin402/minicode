@@ -7,7 +7,9 @@ pub mod composio;
 pub mod effective_html;
 pub mod fullstack;
 pub mod gsap;
+pub mod impeccable;
 pub mod mattpocock;
+pub mod motion_skills;
 pub mod openmotion;
 pub mod taste;
 
@@ -23,4 +25,6 @@ pub const ALL_PACK_SKILLS: &[&[BuiltinSkillDef]] = &[
     taste::TASTE_PACK_SKILLS,
     openmotion::OPENMOTION_PACK_SKILLS,
     mattpocock::MATTPOCOCK_PACK_SKILLS,
+    impeccable::IMPECCABLE_PACK_SKILLS,
+    motion_skills::MOTION_SKILLS_PACK,
 ];

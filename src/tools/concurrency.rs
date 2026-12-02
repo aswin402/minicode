@@ -287,12 +287,17 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "block_gradients"
         | "miniblock_gradients"
         | "block_stats"
-        | "miniblock_stats" => ToolSafetyLevel::ReadOnly,
+        | "miniblock_stats"
+        | "design_motion"
+        | "motion_math" => ToolSafetyLevel::ReadOnly,
 
-        // MiniBlocks UI Component & Scaffolding Mutations
+        // MiniBlocks UI Component, Design System & Audit Mutations
         "block_insert" | "miniblock_insert" | "block_save" | "miniblock_save" | "block_update"
         | "miniblock_update" | "block_delete" | "miniblock_delete" | "block_scaffold"
-        | "miniblock_scaffold" | "block_import" | "miniblock_import" => ToolSafetyLevel::Mutating,
+        | "miniblock_scaffold" | "block_import" | "miniblock_import" | "design_audit"
+        | "impeccable_audit" | "taste_gate" | "design_system" | "design_md" | "taste_deal" => {
+            ToolSafetyLevel::Mutating
+        }
 
         // MiniTask Process Vault
         "minitask" => ToolSafetyLevel::Mutating,
@@ -344,6 +349,30 @@ pub fn classify_tool_with_args(name: &str, args: &serde_json::Value) -> ToolSafe
             match apply {
                 true => ToolSafetyLevel::Mutating,
                 false => ToolSafetyLevel::ReadOnly,
+            }
+        }
+        "design_audit" => {
+            let action = args
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("gate");
+            match action {
+                "waive" => ToolSafetyLevel::Mutating,
+                _ => ToolSafetyLevel::ReadOnly,
+            }
+        }
+        "design_system" => {
+            let action = args
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("list_presets");
+            let writes = args
+                .get("write")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            match (action, writes) {
+                ("deal", _) | ("apply_preset" | "apply", true) => ToolSafetyLevel::Mutating,
+                _ => ToolSafetyLevel::ReadOnly,
             }
         }
         _ => classify_tool(canonical),

@@ -201,16 +201,80 @@ pub fn detect_ui_surface_kind(workspace_root: &Path, prompt: &str) -> UiSurfaceK
     UiSurfaceKind::Page
 }
 
+/// Trade/industry-specific visual tone hints (`leonxlnx/taste-skill` trade tailoring).
+const TRADE_HINTS: &[(&str, &[&str], &str)] = &[
+    (
+        "devtools",
+        &["cli", "sdk", "api", "compiler", "rust", "developer", "infra", "cloud", "database", "agent", "terminal", "code"],
+        "Developer / Infrastructure Trade: crisp monospace metadata, live terminal/code/diff interactive fragment, exposed 1px structural hairlines.",
+    ),
+    (
+        "fintech",
+        &["fintech", "bank", "payment", "ledger", "invoice", "billing", "trading", "finance", "treasury", "crypto", "wallet"],
+        "Fintech / Ledger Trade: daylight clarity or high-trust navy slate, right-aligned tabular-nums currency figures, zero playful fluff.",
+    ),
+    (
+        "editorial",
+        &["blog", "editorial", "magazine", "publishing", "journal", "docs", "documentation", "wiki", "newsletter", "book"],
+        "Editorial / Publishing Trade: 55ch–65ch reading measure, warm archival paper or stark monochrome ink, refined serif/sans typographic contrast.",
+    ),
+    (
+        "creative",
+        &["studio", "agency", "portfolio", "motion", "video", "cinema", "design", "photography", "architecture", "3d"],
+        "Creative / Media Trade: cinema-quiet canvas letting full-bleed visuals or interactive motion demos dominate with minimal chrome.",
+    ),
+    (
+        "hospitality",
+        &["cafe", "coffee", "restaurant", "hotel", "travel", "booking", "bakery", "food", "wellness", "spa", "shop", "store"],
+        "Hospitality / Craft Trade: warm natural neutrals, real licensed photography (use `design_system(action=\"find_photos\")`), generous breathing room.",
+    ),
+    (
+        "healthcare",
+        &["health", "clinic", "medical", "patient", "care", "biotech", "pharma", "diagnostics", "therapy"],
+        "Healthcare / Clinical Trade: high-legibility AAA daylight contrast, calm teal/slate restraint, accessible >= 44px controls, clear trust hierarchy.",
+    ),
+];
+
+/// Infers a matching trade/industry tailoring note from prompt cues or explicit trade override.
+#[must_use]
+pub fn detect_trade_tailoring(prompt: &str, forced_trade: Option<&str>) -> Option<&'static str> {
+    if let Some(t) = forced_trade.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = t.to_ascii_lowercase();
+        if let Some((_, _, note)) = TRADE_HINTS.iter().find(|(id, _, _)| *id == lower) {
+            return Some(*note);
+        }
+    }
+    let lower_prompt = prompt.to_ascii_lowercase();
+    TRADE_HINTS
+        .iter()
+        .find(|(_, cues, _)| cues.iter().any(|c| lower_prompt.contains(*c)))
+        .map(|(_, _, note)| *note)
+}
+
 /// Deals (or loads the persisted workspace) `ArtDirectionBrief` for the given workspace and prompt.
 pub fn deal_art_direction(workspace_root: &Path, prompt: &str) -> ArtDirectionBrief {
-    let surface_kind = detect_ui_surface_kind(workspace_root, prompt);
+    deal_art_direction_with_options(workspace_root, prompt, None, None, false)
+}
+
+/// Deals an `ArtDirectionBrief` with optional explicit surface kind, trade tailoring, or forced rotation.
+pub fn deal_art_direction_with_options(
+    workspace_root: &Path,
+    prompt: &str,
+    forced_surface: Option<UiSurfaceKind>,
+    forced_trade: Option<&str>,
+    rotate: bool,
+) -> ArtDirectionBrief {
+    let surface_kind =
+        forced_surface.unwrap_or_else(|| detect_ui_surface_kind(workspace_root, prompt));
     let persist_path = workspace_root.join(".minicode/taste_direction.json");
 
-    // Reuse persisted art direction for this workspace if surface kind matches
-    if let Ok(raw) = std::fs::read_to_string(&persist_path) {
-        if let Ok(existing) = serde_json::from_str::<ArtDirectionBrief>(&raw) {
-            if existing.surface_kind == surface_kind {
-                return existing;
+    // Reuse persisted art direction for this workspace if surface kind matches and rotation not requested
+    if !rotate {
+        if let Ok(raw) = std::fs::read_to_string(&persist_path) {
+            if let Ok(existing) = serde_json::from_str::<ArtDirectionBrief>(&raw) {
+                if existing.surface_kind == surface_kind {
+                    return existing;
+                }
             }
         }
     }
@@ -231,11 +295,16 @@ pub fn deal_art_direction(workspace_root: &Path, prompt: &str) -> ArtDirectionBr
     let idx = (ws_hash.wrapping_add(seq)) % pool.len();
     let tpl = &pool[idx];
 
+    let thesis = match detect_trade_tailoring(prompt, forced_trade) {
+        Some(trade_note) => format!("{} {trade_note}", tpl.thesis),
+        None => tpl.thesis.to_string(),
+    };
+
     let brief = ArtDirectionBrief {
         id: tpl.id.to_string(),
         name: tpl.name.to_string(),
         surface_kind: tpl.surface_kind,
-        thesis: tpl.thesis.to_string(),
+        thesis,
         typography_scale: tpl.typography_scale.to_string(),
         surface_and_color: tpl.surface_and_color.to_string(),
         layout_blueprint: tpl.layout_blueprint.to_string(),
@@ -466,6 +535,96 @@ pub fn lint_ui_source(path: &str, content: &str) -> Vec<TasteLintFinding> {
                 message: "`transition-all` / `transition: all` animates layout properties (`width`, `height`, `padding`) and causes jank.".to_string(),
                 fix_hint: "Specify exact properties (`transition-colors`, `transition-transform`, `transition-opacity`, or `transition: transform 200ms ease, opacity 200ms ease`).",
             });
+        }
+
+        // 4. BANNED (Impeccable A11y P0): `<img>` missing `alt` attribute on single-line tag
+        if !seen_rules.contains("img-missing-alt")
+            && lower.contains("<img ")
+            && lower.contains('>')
+            && !lower.contains("alt=")
+        {
+            seen_rules.insert("img-missing-alt");
+            findings.push(TasteLintFinding {
+                rule_id: "img-missing-alt",
+                severity: TasteLintSeverity::Banned,
+                line: line_no,
+                message: "`<img>` element is missing an `alt` attribute (WCAG 1.1.1 blocker)."
+                    .to_string(),
+                fix_hint: "Add descriptive `alt=\"...\"` text, or `alt=\"\"` if purely decorative.",
+            });
+        }
+
+        // 5. BANNED (Impeccable A11y P0): Clickable `<div>` / `<span>` without `role=` or keyboard support
+        if !seen_rules.contains("div-click-handler")
+            && (lower.contains("<div ") || lower.contains("<span "))
+            && lower.contains("onclick=")
+            && !lower.contains("role=")
+            && !lower.contains("tabindex=")
+        {
+            seen_rules.insert("div-click-handler");
+            findings.push(TasteLintFinding {
+                rule_id: "div-click-handler",
+                severity: TasteLintSeverity::Banned,
+                line: line_no,
+                message: "Non-interactive `<div>`/`<span>` has `onClick` without semantic `role` or keyboard `tabIndex`.".to_string(),
+                fix_hint: "Replace with a native `<button type=\"button\">` (or add `role=\"button\"`, `tabIndex={0}`, and `onKeyDown`).",
+            });
+        }
+
+        // 6. WARN (Impeccable A11y P1): Removing focus outline without a `focus-visible:` replacement
+        if !seen_rules.contains("outline-none-no-focus")
+            && (contains_class_token(&lower, "outline-none")
+                || lower.contains("outline: none")
+                || lower.contains("outline: 0"))
+            && !lower.contains("focus-visible:")
+            && !lower.contains("focus:ring")
+            && !lower.contains(":focus-visible")
+        {
+            seen_rules.insert("outline-none-no-focus");
+            findings.push(TasteLintFinding {
+                rule_id: "outline-none-no-focus",
+                severity: TasteLintSeverity::Warn,
+                line: line_no,
+                message: "Focus outline removed (`outline-none`) without a visible `:focus-visible` indicator.".to_string(),
+                fix_hint: "Pair with `focus-visible:ring-2 focus-visible:ring-offset-2` (or CSS `:focus-visible`) so keyboard navigation stays visible.",
+            });
+        }
+
+        // 7. WARN (Motion-Skills P1): Animating layout-thrashing properties inside GSAP tweens
+        if !seen_rules.contains("layout-thrashing-animation")
+            && (lower.contains("gsap.to(")
+                || lower.contains("gsap.from(")
+                || lower.contains("gsap.fromto("))
+            && ["width:", "height:", "top:", "left:", "margin:", "padding:"]
+                .iter()
+                .any(|prop| lower.contains(prop))
+        {
+            seen_rules.insert("layout-thrashing-animation");
+            findings.push(TasteLintFinding {
+                rule_id: "layout-thrashing-animation",
+                severity: TasteLintSeverity::Warn,
+                line: line_no,
+                message: "GSAP tween animates layout-thrashing CSS properties (`width`/`height`/`top`/`left`/`margin`/`padding`).".to_string(),
+                fix_hint: "Animate compositor-only transforms (`x`, `y`, `scale`, `autoAlpha`) or use GSAP `Flip` plugin for layout geometry transitions.",
+            });
+        }
+    }
+
+    // 8. WARN (Motion-Skills / Impeccable A11y): Stylesheets defining `@keyframes` without `prefers-reduced-motion`
+    let is_stylesheet = matches!(ext.as_str(), "css" | "scss");
+    if is_stylesheet && !seen_rules.contains("missing-reduced-motion") {
+        let lower_full = content.to_ascii_lowercase();
+        if let Some(kf_pos) = lower_full.find("@keyframes") {
+            if !lower_full.contains("prefers-reduced-motion") {
+                let kf_line = content[..kf_pos].lines().count().max(1);
+                findings.push(TasteLintFinding {
+                    rule_id: "missing-reduced-motion",
+                    severity: TasteLintSeverity::Warn,
+                    line: kf_line,
+                    message: "Stylesheet defines `@keyframes` animations without a `@media (prefers-reduced-motion: reduce)` guard.".to_string(),
+                    fix_hint: "Add `@media (prefers-reduced-motion: reduce) { ... }` to disable or shorten non-essential motion.",
+                });
+            }
         }
     }
 

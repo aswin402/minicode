@@ -15,7 +15,7 @@ category: "frontend"
 kind: "workflow"
 globs: []
 triggers: ["effective-html", "single-file html", "html artifact", "html explainer", "html report", "visual artifact", "standalone html", "browser artifact"]
-allowed_tools: ["write_file", "patch_file", "browser_navigate", "browser_screenshot", "browser_inspect"]
+allowed_tools: ["write_file", "patch_file", "browser_navigate", "browser_screenshot", "browser_inspect_dom", "browser_qa_audit"]
 always_apply: false
 ---
 
@@ -33,7 +33,7 @@ Use the browser as a direct design, architecture, and communication surface when
    - Fast executive/team share → `one-pager` or `big-pics-little-words`.
    - Stop building the moment the artifact answers the actual question.
 3. **Responsive, Accessible & Printable**: Use semantic HTML (`<main>`, `<section>`, `<nav>`, `<figure>`), readable line lengths (`55ch–70ch`), keyboard focus visibility, high contrast (`>= 4.5:1`), and clean desktop + mobile reflow.
-4. **Visual Self-Check**: Verify rendered layout in `MiniBrowse` (`browser_navigate` + `browser_screenshot` / `browser_inspect`) when visual correctness matters so zero elements clip, collide, or overflow horizontally.
+4. **Visual Self-Check**: Verify rendered layout in `MiniBrowse` (`browser_navigate` + `browser_screenshot` / `browser_inspect_dom` / `browser_qa_audit`) when visual correctness matters so zero elements clip, collide, or overflow horizontally.
 
 ## Reference Routing Table
 | Artifact Need / Signal | Load Specialized Built-In Skill (`vault_show`) |

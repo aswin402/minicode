@@ -1,10 +1,28 @@
+pub mod design_audit;
+pub mod design_systems;
 pub mod models;
+pub mod motion;
 pub mod scaffold;
 pub mod seed;
 pub mod store;
 pub mod taste;
 
+pub use design_audit::{
+    format_finish_gate_report, format_steer_playbook, load_design_waivers, record_design_waiver,
+    run_design_finish_gate, AuditPriority, DesignAuditFinding, DesignFinishGateReport,
+    DesignSteerMode, DesignWaiver, MAX_DESIGN_WAIVERS,
+};
+pub use design_systems::{
+    check_wcag_contrast, extract_workspace_design_tokens, find_brand_preset,
+    parse_workspace_design_md, render_brand_css_tokens, render_brand_design_md,
+    search_brand_presets, wcag_contrast_ratio, BrandDesignPreset, ExtractedWorkspaceTokens,
+    ParsedDesignMdTokens, WcagContrastReport, WcagLevel, BRAND_DESIGN_PRESETS,
+};
 pub use models::*;
+pub use motion::{
+    compute_loop_math, compute_safe_area, solve_spring, LoopMathSpec, MotionCurvePreset,
+    SafeAreaSpec, SpringRegime, SpringSolution, VideoFormat, MOTION_CURVES,
+};
 pub use scaffold::{
     generate_import_statement, resolve_import_path, scaffold_custom_component,
     wire_import_into_file, ProjectConventions,
@@ -12,8 +30,9 @@ pub use scaffold::{
 pub use seed::{detect_project_framework, seed_default_blocks, ProjectStackInfo};
 pub use store::*;
 pub use taste::{
-    deal_art_direction, detect_ui_surface_kind, format_post_write_taste_notice, is_ui_source_file,
-    lint_ui_source, ArtDirectionBrief, TasteLintFinding, TasteLintSeverity, UiSurfaceKind,
+    deal_art_direction, deal_art_direction_with_options, detect_trade_tailoring,
+    detect_ui_surface_kind, format_post_write_taste_notice, is_ui_source_file, lint_ui_source,
+    ArtDirectionBrief, TasteLintFinding, TasteLintSeverity, UiSurfaceKind,
 };
 
 #[derive(Debug, thiserror::Error)]

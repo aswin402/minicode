@@ -117,7 +117,7 @@ category: "docs"
 kind: "workflow"
 globs: []
 triggers: ["content-research-writer", "technical blog", "write rfc", "engineering post", "design article", "research article", "whitepaper", "citations"]
-allowed_tools: ["read_file", "web_search", "web_fetch", "write_file", "patch_file"]
+allowed_tools: ["read_file", "search_web", "webfetch", "write_file", "patch_file"]
 always_apply: false
 ---
 
@@ -125,7 +125,7 @@ always_apply: false
 
 ## 4-Stage Collaborative Writing Protocol
 1. **Audience, Thesis & Outline First**: Define target reader, core claim, concrete takeaways, and a crisp H2/H3 outline with `[evidence needed]` markers before drafting full prose.
-2. **Ground Every Technical Claim**: Verify every API signature, benchmark, file path, and external fact against live code (`read_file`) or primary documentation (`web_search`/`web_fetch`); attach inline links/citations for non-obvious claims.
+2. **Ground Every Technical Claim**: Verify every API signature, benchmark, file path, and external fact against live code (`read_file`) or primary documentation (`search_web`/`webfetch`); attach inline links/citations for non-obvious claims.
 3. **Lead With Concrete Examples**: Prefer minimal real code snippets, before/after diffs, and quantified trade-off tables over abstract adjectives or filler intros.
 4. **Tighten & De-Slop**: Cut hedging adverbs, redundant transitions, and marketing buzzwords; ensure every paragraph advances one clear technical point.
 "#,
@@ -139,7 +139,7 @@ category: "workflow"
 kind: "workflow"
 globs: []
 triggers: ["file-organizer", "organize files", "clean up directory", "reorganize repo", "folder structure", "declutter workspace", "move files safely"]
-allowed_tools: ["list_dir", "file_search", "grep_search", "read_file", "ask_user", "exec_cmd"]
+allowed_tools: ["code_explore", "file_search", "grep_search", "read_file", "ask_user", "exec_cmd"]
 always_apply: false
 ---
 
