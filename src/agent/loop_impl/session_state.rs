@@ -511,12 +511,8 @@ impl AgentLoop {
                     return true;
                 }
                 let name = entry.file_name().to_string_lossy();
-                if crate::context::walker::is_transient_cache_entry(&name)
-                    || name == crate::constants::WORKSPACE_DIR_NAME
-                {
-                    return false;
-                }
-                true
+                !(crate::context::walker::is_transient_cache_entry(&name)
+                    || name == crate::constants::WORKSPACE_DIR_NAME)
             })
             .build();
 

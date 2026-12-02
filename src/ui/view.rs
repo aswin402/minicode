@@ -2025,7 +2025,8 @@ impl TimelineView {
         }
 
         // Append newly added entries into the `SumTree` in $O(\log N)$ time
-        for idx in cache.entry_keys.len()..self.entries.len() {
+        let start_idx = cache.entry_keys.len();
+        for (idx, entry) in self.entries.iter().enumerate().skip(start_idx) {
             let animate_badge =
                 ctx.is_working && ctx.output_badge_style.is_animated() && idx == last_idx;
             let badge_frame = if animate_badge {
@@ -2033,19 +2034,8 @@ impl TimelineView {
             } else {
                 0
             };
-            let key = Self::entry_content_key(
-                &self.entries[idx],
-                ctx.is_working,
-                spinner_tick,
-                animate_badge,
-            );
-            let cell = Self::compile_entry_cell(
-                &self.entries[idx],
-                area.width,
-                usable_width,
-                badge_frame,
-                ctx,
-            );
+            let key = Self::entry_content_key(entry, ctx.is_working, spinner_tick, animate_badge);
+            let cell = Self::compile_entry_cell(entry, area.width, usable_width, badge_frame, ctx);
             cache.cells.push(cell);
             cache.entry_keys.push(key);
         }

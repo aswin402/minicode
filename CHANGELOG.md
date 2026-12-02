@@ -5,6 +5,35 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.9] — 2026-12-02
+
+### Native Core Superpowers Suite (14 Flagship Superpowers), Core Design/Motion Engines, `SkillSpector` Quarantine, `SkillEvaluator` / `SkillOpt`, `CommonGround` / `SkillSeeker`, Landlock Signal Isolation & Full 5-Platform Release Fix
+
+#### ⚡ 14 Native Core Superpowers & Dedicated Rust Engines (`TOTAL_TOOL_COUNT: 218`)
+- **Counter-REA Release Hardening (`qybaihe/bla`) & Deepened REA (`morluto/rea`)** (`src/agent/minipower/{evidence,harden}.rs`, `src/tools/registry/minipower_tools.rs`):
+  - Added `power_evidence` immutable `EV-xxxxxxxx` artifact inspection (magic bytes, Shannon entropy, strings/endpoints), obligation ledger, blocking unknowns, static-vs-runtime endpoint set correlation (`action="correlate"`), and Counter-REA release exposure auditing (`action="harden_audit"` for public SourceMaps, unstripped Cargo release profiles, Electron renderer isolation/Fuses, plaintext secrets, and WASM/ASAR/SQLite endpoint leaks).
+- **Proof-Driven Performance & Benchmark Engine (`EL4CTEO/fast-anything`)** (`src/agent/minipower/perf.rs`, `power_perf`):
+  - Added `power_perf` with multi-language hotspot & Rust-portability scanning (`action="scan"`), exit-code + exact/float-tolerant stdout parity verification (`action="verify_parity"`), and interleaved `A, B, A, B` timing proof (`action="bench"` emitting `NET_WIN` / `NO_SPEEDUP` / `REGRESSION`).
+- **Multi-Stack UI/UX Unslop Doctor (`erkamyaman/unslop-anything`) & Prose Humanizer (`blader/humanizer`)** (`src/blocks/unslop.rs`, `design_audit`):
+  - Added `design_audit(action="unslop")` scoring Web (React/Next/Vue/Svelte/HTML/CSS) + Mobile (SwiftUI/Jetpack Compose/Flutter/React Native) across 8 user-pain & anti-slop dimensions (`/24`).
+  - Added `design_audit(action="humanize")` scanning prose against Wikipedia's Signs of AI Writing (`0..=100` voice score, `REWRITE`/`CLUSTER` triage).
+- **Core Design, Motion, Taste Dials & Front-End Checklist** (`src/blocks/{design_md,impeccable,motion,frontend_checklist}.rs`, `design_system`, `design_audit`, `design_motion`):
+  - Integrated `pbakaus/impeccable` P0–P3 design audit & 16-mode steering, `VoltAgent/awesome-design-md` (18 offline WCAG-verified brand `DESIGN.md` presets), `leonxlnx/taste-skill` v2.1 tunable 1–10 Taste Dials, `iart-ai/motion-skills` RK4 spring/safe-area/loop math, and `thedaviddias/Front-End-Checklist` 8-category production web gate (`design_audit(action="checklist")`).
+- **Executive Focus, Disk Working Memory, Context-Rot Guard, Surgical Review & Markdowner**:
+  - Added `ayghri/i-have-adhd` `FocusMode` (`src/agent/focus.rs`), `OthmanAdi/planning-with-files` 5-Question Reboot verification (`src/agent/minipower/planning_files.rs` wired into `power_diagnose`), `shanraisshan/claude-code-best-practice` `ContextRotTier` guard + rules hygiene, `multica-ai/andrej-karpathy-skills` surgical diff audit in `power_review`, `shadcn/improve` Advisor/Executor superpower, and `supermemoryai/markdowner` boilerplate stripping + SSRF-safe same-origin subpage crawling in `webfetch`.
+
+#### 🧩 Embedded Native Skill Catalog (`MiniVault` + `MiniKit` via `include_str!`)
+- **Expanded Built-In Skill Packs & Standalone `.md` Skills**:
+  - Added native built-in packs for GSAP (`greensock/gsap-skills`), Fullstack Specialists (`Jeffallan/claude-skills`), Dev Workflows (`ComposioHQ/awesome-claude-skills`), Anthropic `frontend-design` v3.0.0, Effective HTML, OpenMotion, Matt Pocock engineering workflows, Motion (`motiondivision/ai-kit`), Remotion (`remotion-dev/skills`), LottieFiles, Diagram Design, Draw.io XML, and Kubai Icons — all passing `SkillSpector` `Safe` with zero fresh-workspace eager-sync bloat.
+- **`SkillSpector`, `SkillEvaluator`, `SkillOpt/Sleep`, `CommonGround` & `SkillSeeker`**:
+  - Added runtime quarantine gating with ZIP/symlink/malware/OSV/LLM checks (`minicode skill scan`), 3-tier IDF/Pareto skill evaluation & anti-drift optimization, AST/test-mined codebase skill synthesis (`vault_seek`), docs-vs-code conflict auditing, and cross-agent export (`vault_export`).
+
+#### 🛡️ Sandbox, Subagent, Learning, `MiniBrowse` & CI/Release Hardening
+- **Landlock `Scope::Signal` Isolation & `minitest90+91` Reliability**:
+  - Added Linux Landlock signal scoping + host self-kill guard, MiniMax XML tool-call recovery, Myers diff-grounded mistake harvesting, Bayesian stale-skill detection, `SecretRedactor` & `update_progress` fixes, and `MiniBrowse` v0.5.69 no-JS + headless focus/`:focus-visible` improvements.
+- **Full 5-Platform Release & Rust 1.100 CI Fixes**:
+  - Scoped Linux `-Wl,--threads=1` linker flag in `.cargo/config.toml` to `x86_64-unknown-linux-gnu` so `aarch64-unknown-linux-gnu` (GNU BFD `ld`) links cleanly on Linux ARM64, and resolved Rust 1.100 Clippy lints (`needless_bool`, `needless_range_loop`) and redundant `Cargo.toml` `homepage` manifest warning.
+
 ## [0.6.8] — 2026-11-30
 
 ### Polyglot & Bi-Temporal Knowledge Graph Engine (`graph_query`), Import-Scoped `EdgeConfidence` Tiers, Cross-Language HTTP Route Linking, Offline Interactive Graph Explorer & `minitest89` Hardening

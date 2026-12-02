@@ -678,7 +678,7 @@ pub fn is_likely_network_or_server_command(cmd: &str) -> bool {
     }
 
     // 5. Dev server scripts: (e.g. "npm run dev", "yarn dev", "bun dev", "deno run")
-    if (crate::utils::has_word(&lower, "npm")
+    (crate::utils::has_word(&lower, "npm")
         || crate::utils::has_word(&lower, "yarn")
         || crate::utils::has_word(&lower, "pnpm")
         || crate::utils::has_word(&lower, "bun")
@@ -686,11 +686,6 @@ pub fn is_likely_network_or_server_command(cmd: &str) -> bool {
         && (crate::utils::has_word(&lower, "dev")
             || crate::utils::has_word(&lower, "serve")
             || crate::utils::has_word(&lower, "start"))
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Formats a `SandboxExecutionResult` into an agent-friendly narrative summary.

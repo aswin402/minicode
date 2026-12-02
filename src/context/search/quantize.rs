@@ -489,9 +489,8 @@ impl PolarQuant2Fixed {
             records[3].mag_bits[1],
         ];
 
-        for k in 0..16 {
+        for (k, tbl) in lut.tables.iter().enumerate().take(16) {
             let shift = k * 4;
-            let tbl = &lut.tables[k];
             for lane in 0..4 {
                 let idx =
                     (((s0[lane] >> shift) & 0x0F) | (((m0[lane] >> shift) & 0x0F) << 4)) as usize;
@@ -522,9 +521,8 @@ impl PolarQuant2Fixed {
                 records[2].qjl_bits[1],
                 records[3].qjl_bits[1],
             ];
-            for k in 0..16 {
+            for (k, qtbl) in lut.qjl_tables.iter().enumerate().take(16) {
                 let shift = k * 4;
-                let qtbl = &lut.qjl_tables[k];
                 for lane in 0..4 {
                     q[lane] += qtbl[((qb0[lane] >> shift) & 0x0F) as usize];
                 }

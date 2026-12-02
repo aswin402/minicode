@@ -49,13 +49,9 @@ pub fn is_external_untrusted_origin(url_str: &str) -> bool {
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_ascii_lowercase();
-    if matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
+    !(matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
         || h.starts_with("127.")
-        || h.ends_with(".localhost")
-    {
-        return false;
-    }
-    true
+        || h.ends_with(".localhost"))
 }
 
 /// Scans extracted text for passive prompt-injection phrases without extra browser round-trips.

@@ -23,7 +23,7 @@
   <p align="center">
     <strong>Fast, minimalist Rust-native TUI + CLI AI coding agent built for humans and autonomous agents.</strong>
     <br />
-    Zero Node/Python runtime overhead · 215 built-in tools · 23 LLM providers · Universal stack doctor · Parallel agent swarms
+    Zero Node/Python runtime overhead · 218 built-in tools · 23 LLM providers · Universal stack doctor · Parallel agent swarms
     <br />
     <br />
     <a href="#one-command-installation"><strong>Quick Install »</strong></a>
@@ -89,7 +89,7 @@ Instead of splitting your screen into rigid dashboard panes, `minicode` streams 
 
 | Pillar | What Ships Out of the Box |
 | :--- | :--- |
-| **215 Built-In Tools** | Lazy-activated domain toolpacks covering AST code edits, ripgrep/Tree-sitter code graphs, git workflows, shell sandboxing, browser automation, memory, wiki, vault, and dev-server supervision. |
+| **218 Built-In Tools** | Lazy-activated domain toolpacks covering AST code edits, ripgrep/Tree-sitter code graphs, git workflows, shell sandboxing, browser automation, design/motion/unslop audits, REA evidence & hardening, benchmark proofs, memory, wiki, vault, and dev-server supervision. |
 | **23 LLM Providers** | Anthropic, OpenRouter, Gemini, OpenAI, DeepSeek, Groq, z.ai, Kimi, HuggingFace, NVIDIA, OpenCode, Cerebras, Mistral, Together, MiniMax, Agnes, Nara, OFox, AIHubMix, plus local **Ollama**, **LM Studio**, **vLLM**, and **Localhost** — all over pure-Rust `rustls` TLS. |
 | **MiniDoctor (`minidoctor`)** | Native Rust universal codebase health engine (**44 AST + heuristic rules** across React, Next.js, TypeScript/JS, Hono, Rust, Python, Flutter/Dart, Go, and universal security/quality). Produces a `0–100` health score, dead-code analysis, git-diff scans, SARIF/JSON exports, and `.minicode/minidoctor/NEEDEDFIX.md` for human + AI agent handoff. |
 | **MiniPubs Swarm (14 Roles)** | Autonomous multi-agent waves (`Scout`, `Architect`, `Planner`, `Designer`, `Frontend`, `Backend`, `Coder`, `Vision`, `ContentWriter`, `Debugger`, `Reviewer`, `Security`, `Tester`, `Simplifier`) with isolated git worktrees and cooperative file leases. |
