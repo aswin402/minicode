@@ -782,7 +782,7 @@ impl SubagentWorker {
             let mut elastic_extensions_granted: usize = 0;
             let mut last_extension_step_count: usize = 0;
             let mut provider_retry_count: usize = 0;
-            let mut zero_edit_nudge_sent: bool = false;
+            let mut zero_edit_nudge_turn_sent: Option<usize> = None;
             // Deterministic 0..=2s jitter per worker so parallel fan-out workers never collide
             // on the exact same retry timestamp after a shared HTTP 429 burst.
             let worker_retry_jitter_secs: u64 = id.bytes().fold(0u64, |acc, b| {
@@ -1072,12 +1072,14 @@ impl SubagentWorker {
                     let norm = c.trim().to_ascii_lowercase().replace(['-', ' '], "_");
                     norm == "quick" || norm == "unspecified_low"
                 });
-                let max_elastic = if self.config.explicit_max_turns || is_quick_category {
-                    0
-                } else if !role.is_mutating() {
-                    1
-                } else {
-                    crate::constants::MAX_MINIPUB_ELASTIC_EXTENSIONS
+                let max_elastic = match (
+                    self.config.explicit_max_turns || is_quick_category,
+                    role.is_mutating(),
+                ) {
+                    (true, _) => 0,
+                    (false, false) if role == SubagentRole::Reviewer => 0,
+                    (false, false) => 1,
+                    (false, true) => crate::constants::MAX_MINIPUB_ELASTIC_EXTENSIONS,
                 };
                 let safe_prompt_ceiling = crate::constants::CONTEXT_WINDOW_128K
                     .saturating_sub(crate::constants::DEFAULT_MINIPUB_TOKEN_BUDGET / 2);
@@ -1146,20 +1148,24 @@ impl SubagentWorker {
                 }
 
                 // Zero-edit spin guard for mutating roles (Frontend, Backend, Coder, etc.):
-                // Prevent a coder worker from burning its entire budget on read-only shell checks
-                // (e.g. digging through node_modules) without applying edits.
-                let zero_edit_nudge_turn = (live_max_turns / 3).clamp(5, 7);
-                let zero_edit_stop_turn = ((live_max_turns * 2) / 3).clamp(9, 12);
+                // Distinguish genuine workspace spec/data reading from exploratory shell spinning
+                // (`node_modules` digging / repeated failures), and always honor a 3-turn grace
+                // window after nudging before aborting.
+                let zero_edit_nudge_turn = (live_max_turns / 3).clamp(6, 8);
                 let zero_edit_spin_stop = role.is_mutating()
                     && files_modified.is_empty()
-                    && live_max_turns >= 10
-                    && turns_executed >= zero_edit_stop_turn;
+                    && should_abort_zero_edit_spin(
+                        turns_executed,
+                        live_max_turns,
+                        zero_edit_nudge_turn_sent,
+                        &transcript.steps,
+                    );
                 if zero_edit_spin_stop {
                     hit_zero_edit_abort = true;
                 }
                 if role.is_mutating()
                     && files_modified.is_empty()
-                    && !zero_edit_nudge_sent
+                    && zero_edit_nudge_turn_sent.is_none()
                     && live_max_turns >= 8
                     && turns_executed >= zero_edit_nudge_turn
                     && !zero_edit_spin_stop
@@ -1168,7 +1174,7 @@ impl SubagentWorker {
                         .map(|m| m.role == crate::agent::types::Role::Tool)
                         .unwrap_or(false)
                 {
-                    zero_edit_nudge_sent = true;
+                    zero_edit_nudge_turn_sent = Some(turns_executed);
                     messages.push(Message::user(format!(
                         "[System: You have spent {}/{} turns inspecting without making any file edits. Stop inspecting `node_modules` or running exploratory shell commands and apply your edits with `patch_file`/`write_file` immediately, or report `STATUS: BLOCKED` with the exact blocker.]",
                         turns_executed, live_max_turns
@@ -2545,6 +2551,96 @@ fn is_making_forward_progress(
     recent.iter().any(|s| s.success)
 }
 
+/// Classifies a recent subagent step for zero-edit spin analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZeroEditStepKind {
+    /// Reading workspace source/spec/data files (productive research prior to first edit).
+    WorkspaceRead,
+    /// Exploratory shell command, failed tool call, or dependency-tree digging (`node_modules`/`target/`).
+    ShellOrFailure,
+    /// Other read-only inspection (search, list, git status, etc.).
+    OtherInspection,
+}
+
+fn classify_zero_edit_step(
+    step: &crate::agent::subagent::transcript::SubagentStepRecord,
+) -> ZeroEditStepKind {
+    match (step.success, step.tool_name.as_str()) {
+        (false, _) | (_, "exec_cmd" | "bash" | "shell") => ZeroEditStepKind::ShellOrFailure,
+        (true, "read_file" | "batch_read") => {
+            let is_dep_dig = step
+                .arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .is_some_and(|p| p.contains("node_modules") || p.contains("target/"));
+            match is_dep_dig {
+                true => ZeroEditStepKind::ShellOrFailure,
+                false => ZeroEditStepKind::WorkspaceRead,
+            }
+        }
+        _ => ZeroEditStepKind::OtherInspection,
+    }
+}
+
+/// Decides whether a mutating worker with zero file edits should be stopped for spinning.
+///
+/// Algorithmic invariants:
+/// 1. Always honors a 3-turn grace window after the zero-edit nudge (`turns_executed < nudge + 3`)
+///    so the worker has room to finish reading workspace specs and emit its first edit.
+/// 2. At the early spin threshold (`2/3` of budget, clamped `10..=13`), inspects the last 4 steps
+///    against prior steps and aborts only when spinning (`>= 2` shell/failed/dependency-digging
+///    steps, or zero novel workspace file reads).
+/// 3. Enforces a hard upper safety ceiling (`3/4` of budget, clamped `13..=16`) so a mutating
+///    worker never burns its entire budget without touching a file.
+fn should_abort_zero_edit_spin(
+    turns_executed: usize,
+    live_max_turns: usize,
+    nudge_turn_sent: Option<usize>,
+    steps: &[crate::agent::subagent::transcript::SubagentStepRecord],
+) -> bool {
+    let Some(nudge_turn) = nudge_turn_sent else {
+        return false;
+    };
+    if live_max_turns < 10 || turns_executed < nudge_turn.saturating_add(3) {
+        return false;
+    }
+
+    let hard_cap = ((live_max_turns * 3) / 4).clamp(13, 16);
+    if turns_executed >= hard_cap {
+        return true;
+    }
+
+    let early_spin_turn = ((live_max_turns * 2) / 3).clamp(10, 13);
+    if turns_executed < early_spin_turn {
+        return false;
+    }
+
+    let recent_len = steps.len().min(4);
+    let split = steps.len().saturating_sub(recent_len);
+    let prior = &steps[..split];
+    let recent = &steps[split..];
+
+    let mut shell_or_failed = 0usize;
+    let mut novel_workspace_reads = std::collections::HashSet::new();
+
+    for step in recent {
+        match classify_zero_edit_step(step) {
+            ZeroEditStepKind::ShellOrFailure => shell_or_failed += 1,
+            ZeroEditStepKind::WorkspaceRead => {
+                let seen_earlier = prior
+                    .iter()
+                    .any(|p| p.tool_name == step.tool_name && p.arguments == step.arguments);
+                if !seen_earlier {
+                    novel_workspace_reads.insert(step.arguments.to_string());
+                }
+            }
+            ZeroEditStepKind::OtherInspection => {}
+        }
+    }
+
+    shell_or_failed >= 2 || novel_workspace_reads.is_empty()
+}
+
 /// Scans a `Vision` MiniPub's initial prompt for existing image file paths (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`)
 /// in the workspace and attaches them as `ImageAttachment`s so the Vision LLM can inspect them immediately.
 fn extract_prompt_image_attachments(
@@ -3617,5 +3713,66 @@ mod tests {
             res.final_summary
         );
         assert!(res.final_summary.contains("No defects found."));
+    }
+
+    #[test]
+    fn test_should_abort_zero_edit_spin_spares_distinct_workspace_spec_reads_and_aborts_spin() {
+        use crate::agent::subagent::transcript::SubagentStepRecord;
+        let mk_step = |idx: usize, tool: &str, path_or_cmd: &str, ok: bool| {
+            let args = match tool {
+                "exec_cmd" => serde_json::json!({ "command": path_or_cmd }),
+                _ => serde_json::json!({ "path": path_or_cmd }),
+            };
+            SubagentStepRecord::new(idx, idx, tool.to_string(), args, "ok".to_string(), ok, 10)
+        };
+
+        // 1. Productive Frontend worker reading distinct workspace specs at turn 11 & 13 (budget 24)
+        let productive_steps = vec![
+            mk_step(1, "read_file", "minikit_docs/core/design.md", true),
+            mk_step(2, "read_file", "minikit_docs/core/content.md", true),
+            mk_step(3, "read_file", "minikit_docs/core/spec.md", true),
+            mk_step(4, "read_file", "src/data/siteData.ts", true),
+        ];
+        assert!(
+            !should_abort_zero_edit_spin(10, 24, Some(8), &productive_steps),
+            "3-turn grace window after nudge at turn 8 must spare turn 10"
+        );
+        assert!(
+            !should_abort_zero_edit_spin(11, 24, Some(8), &productive_steps),
+            "Turn 11 (< early_spin_turn 13) with distinct spec reads must not abort"
+        );
+        assert!(
+            !should_abort_zero_edit_spin(13, 24, Some(8), &productive_steps),
+            "Turn 13 with novel workspace spec reads must be spared before hard_cap 16"
+        );
+        assert!(
+            should_abort_zero_edit_spin(16, 24, Some(8), &productive_steps),
+            "Hard safety ceiling at turn 16 must still abort zero-edit workers"
+        );
+
+        // 2. Worker spinning on shell commands / failures after grace window must abort early
+        let spinning_steps = vec![
+            mk_step(1, "read_file", "package.json", true),
+            mk_step(2, "exec_cmd", "ls node_modules", true),
+            mk_step(3, "exec_cmd", "cat node_modules/pkg/index.d.ts", false),
+            mk_step(4, "read_file", "node_modules/react/index.d.ts", true),
+        ];
+        assert!(
+            should_abort_zero_edit_spin(10, 16, Some(6), &spinning_steps),
+            "Exploratory shell / node_modules spinning after grace window must abort at early_spin_turn"
+        );
+
+        // 3. Worker cycling on the exact same read_file already read earlier must abort
+        let repeat_steps = vec![
+            mk_step(1, "read_file", "src/App.tsx", true),
+            mk_step(2, "read_file", "src/App.tsx", true),
+            mk_step(3, "read_file", "src/App.tsx", true),
+            mk_step(4, "read_file", "src/App.tsx", true),
+            mk_step(5, "read_file", "src/App.tsx", true),
+        ];
+        assert!(
+            should_abort_zero_edit_spin(10, 16, Some(6), &repeat_steps),
+            "Repeated identical reads with zero novel files must abort as spin"
+        );
     }
 }

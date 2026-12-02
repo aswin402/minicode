@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod budget;
+pub mod common_ground;
 pub mod decision_record;
 pub mod doc_convert;
 pub mod doc_tree;

@@ -392,14 +392,12 @@ impl VaultStore {
                     let rendered = skill.render_instructions(&self.workspace_root);
                     let body = rendered.trim();
                     let bundled = skill.discover_bundled_resources();
-                    let bundled_line = if !bundled.is_empty() {
-                        format!(
-                            "\n_Level-3 Bundled Resources: {}_\n",
-                            bundled.join(", ")
-                        )
-                    } else {
-                        String::new()
-                    };
+                    let bundled_line = Self::format_bundled_resources_line(
+                        &skill.name,
+                        body,
+                        prompt,
+                        &bundled,
+                    );
 
                     let is_fork =
                         skill.frontmatter.context_mode() == crate::vault::models::SkillContextMode::Fork;
@@ -1127,5 +1125,249 @@ impl VaultStore {
             }
         }
         matches
+    }
+
+    /// Formats the Level-3 bundled resources line for an active skill.
+    /// When the skill defines a `## Reference Routing Table` and a live `prompt` is available,
+    /// runs Smooth-IDF cosine resolution against the routing rows so only the 1–2 relevant
+    /// `references/*.md` files are surfaced for progressive on-demand loading.
+    pub(crate) fn format_bundled_resources_line(
+        skill_name: &str,
+        body: &str,
+        prompt: Option<&str>,
+        bundled: &[String],
+    ) -> String {
+        if bundled.is_empty() {
+            return String::new();
+        }
+        let entries = parse_reference_routing_table(body);
+        let matched = prompt
+            .filter(|_| !entries.is_empty())
+            .map(|p| match_routing_references(&entries, p, bundled))
+            .unwrap_or_default();
+
+        match matched.is_empty() {
+            false => {
+                let pointers: Vec<String> = matched
+                    .iter()
+                    .map(|path| {
+                        format!("`vault_show(name=\"{skill_name}\", file_path=\"{path}\")`")
+                    })
+                    .collect();
+                format!(
+                    "\n_↳ Matched Reference(s) for this prompt: {} (all Level-3 resources: {})_\n",
+                    pointers.join(", "),
+                    bundled.join(", ")
+                )
+            }
+            true => format!("\n_Level-3 Bundled Resources: {}_\n", bundled.join(", ")),
+        }
+    }
+}
+
+/// Sorted ASCII stop-words ignored when computing Smooth-IDF reference-routing similarity.
+const ROUTING_STOP_WORDS: &[&str] = &[
+    "about", "all", "and", "any", "are", "can", "for", "from", "have", "how", "into", "need",
+    "only", "our", "out", "that", "the", "this", "use", "using", "when", "with", "you", "your",
+];
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum RoutingParseState {
+    SeekingHeading,
+    InRoutingSection,
+}
+
+/// Parses a Markdown `## Reference Routing Table` section into `(trigger_description, relative_path)` pairs.
+/// Pure line-state machine — zero regexes.
+#[must_use]
+pub fn parse_reference_routing_table(instructions: &str) -> Vec<(String, String)> {
+    let mut state = RoutingParseState::SeekingHeading;
+    let mut rows = Vec::new();
+
+    for raw_line in instructions.lines() {
+        let trimmed = raw_line.trim();
+        let is_heading = trimmed.starts_with('#');
+        state = match (state, is_heading) {
+            (RoutingParseState::SeekingHeading, true)
+                if trimmed.to_ascii_lowercase().contains("reference routing") =>
+            {
+                RoutingParseState::InRoutingSection
+            }
+            (RoutingParseState::InRoutingSection, true) => break,
+            (s, _) => s,
+        };
+
+        if state != RoutingParseState::InRoutingSection || !trimmed.starts_with('|') {
+            continue;
+        }
+
+        let cells: Vec<&str> = trimmed
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
+        if cells.len() < 2 {
+            continue;
+        }
+
+        let is_separator = cells
+            .iter()
+            .all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')));
+        if is_separator {
+            continue;
+        }
+
+        let trigger = cells[0].trim();
+        let target = cells[1].trim().trim_matches('`').trim();
+        let valid_target = target.starts_with("references/")
+            || target.starts_with("scripts/")
+            || target.starts_with("assets/");
+        if !trigger.is_empty() && valid_target {
+            rows.push((trigger.to_string(), target.to_string()));
+        }
+    }
+
+    rows
+}
+
+fn tokenize_routing_text(text: &str) -> std::collections::HashSet<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .flat_map(|chunk| chunk.split(['_', '-']))
+        .map(str::to_ascii_lowercase)
+        .filter(|tok| tok.len() >= 3 && ROUTING_STOP_WORDS.binary_search(&tok.as_str()).is_err())
+        .collect()
+}
+
+/// Resolves the top 1–2 bundled Level-3 references matching `prompt` via Smooth-IDF weighted
+/// cosine similarity over parsed `## Reference Routing Table` rows.
+#[must_use]
+pub fn match_routing_references(
+    entries: &[(String, String)],
+    prompt: &str,
+    bundled: &[String],
+) -> Vec<String> {
+    let query_tokens = tokenize_routing_text(prompt);
+    if query_tokens.is_empty() || entries.is_empty() || bundled.is_empty() {
+        return Vec::new();
+    }
+
+    let valid_entries: Vec<(String, std::collections::HashSet<String>)> = entries
+        .iter()
+        .filter_map(|(trigger, target)| {
+            let resolved = bundled
+                .iter()
+                .find(|b| b.as_str() == target.as_str() || b.ends_with(target.as_str()))?;
+            let mut row_tokens = tokenize_routing_text(trigger);
+            row_tokens.extend(tokenize_routing_text(target));
+            (!row_tokens.is_empty()).then(|| (resolved.clone(), row_tokens))
+        })
+        .collect();
+
+    if valid_entries.is_empty() {
+        return Vec::new();
+    }
+
+    let doc_count = valid_entries.len() as f64;
+    let mut df: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (_, tokens) in &valid_entries {
+        for tok in tokens {
+            *df.entry(tok.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let idf = |tok: &str| -> f64 {
+        let freq = df.get(tok).copied().unwrap_or(0) as f64;
+        (1.0 + (doc_count + 1.0) / (freq + 1.0)).ln()
+    };
+
+    let query_norm_sq: f64 = query_tokens.iter().map(|t| idf(t).powi(2)).sum();
+    if query_norm_sq <= f64::EPSILON {
+        return Vec::new();
+    }
+
+    let mut scored: Vec<(f64, String)> = valid_entries
+        .into_iter()
+        .filter_map(|(path, row_tokens)| {
+            let row_norm_sq: f64 = row_tokens.iter().map(|t| idf(t).powi(2)).sum();
+            let dot: f64 = query_tokens
+                .intersection(&row_tokens)
+                .map(|t| idf(t).powi(2))
+                .sum();
+            let denom = (query_norm_sq * row_norm_sq).sqrt();
+            let score = if denom > f64::EPSILON {
+                dot / denom
+            } else {
+                0.0
+            };
+            (score >= 0.18).then_some((score, path))
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    let mut out = Vec::new();
+    for (_, path) in scored {
+        if !out.contains(&path) {
+            out.push(path);
+            if out.len() >= 2 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod routing_table_tests {
+    use super::*;
+
+    #[test]
+    fn test_routing_table_parser_and_smooth_idf_resolver() {
+        let skill_body = "\
+# Codebase Skill
+
+## Reference Routing Table
+
+| When you need... | Load Reference |
+| :--- | :--- |
+| Public API symbols, module boundaries, or detected architecture patterns | `references/api-patterns.md` |
+| Real usage snippets and test patterns mined from the workspace test suite | `references/test-examples.md` |
+| Docs-vs-code contradictions, broken paths, or renamed symbols to fix | `references/conflicts.md` |
+
+## Notes
+Unrelated section
+";
+        let rows = parse_reference_routing_table(skill_body);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].1, "references/test-examples.md");
+
+        let bundled = vec![
+            "references/api-patterns.md".to_string(),
+            "references/test-examples.md".to_string(),
+            "references/conflicts.md".to_string(),
+        ];
+
+        let matched = match_routing_references(
+            &rows,
+            "show me real usage snippets from the test suite",
+            &bundled,
+        );
+        assert_eq!(
+            matched.first().map(String::as_str),
+            Some("references/test-examples.md")
+        );
+
+        let line = VaultStore::format_bundled_resources_line(
+            "demo-codebase",
+            skill_body,
+            Some("find broken paths and renamed symbols in docs"),
+            &bundled,
+        );
+        assert!(line
+            .contains("vault_show(name=\"demo-codebase\", file_path=\"references/conflicts.md\")"));
     }
 }

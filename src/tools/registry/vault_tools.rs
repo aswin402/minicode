@@ -548,6 +548,56 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                 }
             }),
         },
+        ToolSchema {
+            name: "vault_seek".to_string(),
+            description: "Run the native Three-Stream Skill Seeker (AST pattern mining + test-suite API example extraction + Docs-vs-Code conflict audit), manifest drift detection, or Common-Ground assumption & brownfield characterization gap analysis — zero LLM tokens, pure deterministic AST/graph/set algorithms.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["scan", "conflicts", "drift", "common_ground"],
+                        "description": "Operation: 'scan' (default — three-stream AST + test-mining + conflict synthesis), 'conflicts' (audit Markdown docs against live paths & AST symbols with Levenshtein suggestions), 'drift' (compare manifest FNV-1a fingerprint & stack tokens against last seeker run), or 'common_ground' (infer workspace assumptions & rank untested high-centrality brownfield gaps)"
+                    },
+                    "apply": {
+                        "type": "boolean",
+                        "description": "When true: for 'scan', writes lean Tier-1 SKILL.md (with Reference Routing Table) + Tier-2 references/*.md and archives obsolete slugs; for 'common_ground', syncs `.minicode/common_ground.md` preserving `[Overridden]` human edits (default: false)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["markdown", "json"],
+                        "description": "Output format: 'markdown' (default) or 'json'"
+                    }
+                }
+            }),
+        },
+        ToolSchema {
+            name: "vault_export".to_string(),
+            description: "Export verified (non-quarantined) MiniVault project skills and their Level-3 bundled resources (`references/`, `scripts/`, `assets/`) to cross-agent native formats (Claude Code, Cursor `.mdc`, OpenAI Codex `.agents/skills/`, Gemini CLI `.gemini/skills/`, GitHub Copilot `.instructions.md`, or all).".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "enum": ["claude", "cursor", "codex", "gemini", "copilot", "all"],
+                        "description": "Target coding agent format: 'claude', 'cursor', 'codex', 'gemini', 'copilot', or 'all' (default)"
+                    },
+                    "skill_name": {
+                        "type": "string",
+                        "description": "Optional specific project skill name to export (omit to export all safe project skills)"
+                    },
+                    "output_dir": {
+                        "type": "string",
+                        "description": "Optional destination base directory (defaults to workspace root)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["markdown", "json"],
+                        "description": "Output format: 'markdown' (default) or 'json'"
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -1492,6 +1542,110 @@ pub async fn dispatch(
             .await
         }
 
+        "vault_seek" | "skill_seek" | "skill_seeker" => {
+            let action = opt_str(args, "action").unwrap_or("scan").to_ascii_lowercase();
+            let apply = opt_bool(args, "apply", false);
+            let want_json = opt_str(args, "format")
+                .unwrap_or("markdown")
+                .eq_ignore_ascii_case("json");
+            let ws = workspace_root.to_path_buf();
+
+            match tokio::task::spawn_blocking(move || -> std::result::Result<String, String> {
+                match action.as_str() {
+                    "conflicts" => {
+                        let report =
+                            crate::vault::seeker::conflicts::DocsCodeConflictDetector::scan(&ws, None);
+                        Ok(match want_json {
+                            true => serde_json::to_string_pretty(&report)
+                                .unwrap_or_else(|_| "{}".to_string()),
+                            false => report.format_markdown(),
+                        })
+                    }
+                    "drift" => {
+                        let drift = crate::vault::seeker::SkillSeeker::detect_manifest_drift(&ws);
+                        Ok(match (want_json, drift) {
+                            (true, d) => serde_json::to_string_pretty(&d)
+                                .unwrap_or_else(|_| "null".to_string()),
+                            (false, None) => "✔ No workspace manifest drift detected relative to the last Skill Seeker snapshot.".to_string(),
+                            (false, Some(d)) => format!(
+                                "⚠ **Workspace Manifest Drift Detected** (`{:016x}` → `{:016x}`)\n• **Added stack tokens:** `{}`\n• **Removed stack tokens:** `{}`\n💡 Run `vault_seek(action=\"scan\", apply=true)` to regenerate codebase skills and archive obsolete framework packs.",
+                                d.previous_fingerprint,
+                                d.current_fingerprint,
+                                if d.added_tokens.is_empty() { "none".to_string() } else { d.added_tokens.join("`, `") },
+                                if d.removed_tokens.is_empty() { "none".to_string() } else { d.removed_tokens.join("`, `") }
+                            ),
+                        })
+                    }
+                    "common_ground" => {
+                        let report = match apply {
+                            true => crate::context::common_ground::CommonGroundEngine::sync_to_disk(
+                                &ws,
+                            )
+                            .unwrap_or_else(|| {
+                                crate::context::common_ground::CommonGroundEngine::analyze(&ws)
+                            }),
+                            false => {
+                                crate::context::common_ground::CommonGroundEngine::analyze(&ws)
+                            }
+                        };
+                        Ok(match want_json {
+                            true => serde_json::to_string_pretty(&report)
+                                .unwrap_or_else(|_| "{}".to_string()),
+                            false => {
+                                crate::context::common_ground::CommonGroundEngine::render_markdown(
+                                    &report,
+                                )
+                            }
+                        })
+                    }
+                    _ => {
+                        let report = crate::vault::seeker::SkillSeeker::seek(&ws, apply)?;
+                        Ok(match want_json {
+                            true => serde_json::to_string_pretty(&report)
+                                .unwrap_or_else(|_| "{}".to_string()),
+                            false => report.format_markdown(),
+                        })
+                    }
+                }
+            })
+            .await
+            {
+                Ok(Ok(s)) => Ok(s),
+                Ok(Err(e)) => Err(ToolError::ExecutionFailed(e).into()),
+                Err(e) => Err(ToolError::ExecutionFailed(format!("vault_seek task join error: {e}")).into()),
+            }
+        }
+
+        "vault_export" | "skill_export" => {
+            let target = opt_str(args, "target").unwrap_or("all").to_string();
+            let skill_name = opt_str(args, "skill_name").map(str::to_string);
+            let output_dir = opt_str(args, "output_dir").map(std::path::PathBuf::from);
+            let want_json = opt_str(args, "format")
+                .unwrap_or("markdown")
+                .eq_ignore_ascii_case("json");
+            let ws = workspace_root.to_path_buf();
+
+            match tokio::task::spawn_blocking(move || -> std::result::Result<String, String> {
+                let report = crate::vault::seeker::export::export_skills(
+                    &ws,
+                    &target,
+                    skill_name.as_deref(),
+                    output_dir.as_deref(),
+                )?;
+                Ok(match want_json {
+                    true => serde_json::to_string_pretty(&report)
+                        .unwrap_or_else(|_| "{}".to_string()),
+                    false => report.format_markdown(),
+                })
+            })
+            .await
+            {
+                Ok(Ok(s)) => Ok(s),
+                Ok(Err(e)) => Err(ToolError::ExecutionFailed(e).into()),
+                Err(e) => Err(ToolError::ExecutionFailed(format!("vault_export task join error: {e}")).into()),
+            }
+        }
+
         _ => return None,
     };
 
@@ -1646,5 +1800,60 @@ mod tests {
         .unwrap();
         assert!(scan_sarif.contains("\"version\": \"2.1.0\""));
         assert!(scan_sarif.contains("\"safeToInstall\": true"));
+    }
+
+    #[tokio::test]
+    async fn test_vault_seek_and_export_dispatch() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(
+            ws.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nthiserror = \"2\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("src/engine.rs"),
+            "pub struct OrderBuilder;\npub fn create_order() -> OrderBuilder { OrderBuilder }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("README.md"),
+            "See `src/missing_module.rs` for legacy logic.\n",
+        )
+        .unwrap();
+
+        let cg_res = dispatch(
+            "vault_seek",
+            &json!({ "action": "common_ground", "apply": true }),
+            ws,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(cg_res.contains("Common Ground"));
+        assert!(ws.join(".minicode/common_ground.md").is_file());
+
+        let conflict_res = dispatch("vault_seek", &json!({ "action": "conflicts" }), ws)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(conflict_res.contains("src/missing_module.rs"));
+
+        let seek_res = dispatch(
+            "vault_seek",
+            &json!({ "action": "scan", "apply": true }),
+            ws,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(seek_res.contains("Skill Seeker Three-Stream Synthesis"));
+
+        let export_res = dispatch("vault_export", &json!({ "target": "claude" }), ws)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(export_res.contains("Cross-Agent Skill Export Complete"));
     }
 }

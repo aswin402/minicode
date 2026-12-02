@@ -281,9 +281,11 @@ pub async fn run_sleep_cycle_with_store(store: &VaultStore, opts: SleepOptions) 
         .unwrap_or_default();
     let telemetry = store.load_skill_telemetry();
 
+    let workspace_tokens = collect_workspace_scope_tokens(workspace_root);
+
     let project_skills: Vec<VaultSkill> = catalog
         .iter()
-        .filter(|s| s.scope == SkillScope::Project)
+        .filter(|s| s.scope == SkillScope::Project && !is_immutable_upstream_or_core_skill(s))
         .cloned()
         .collect();
 
@@ -308,7 +310,14 @@ pub async fn run_sleep_cycle_with_store(store: &VaultStore, opts: SleepOptions) 
             .tier2_overlap
             .intra_section_redundancies
             .iter()
-            .filter(|r| r.cosine_similarity >= 0.58)
+            .filter(|r| {
+                r.cosine_similarity >= 0.58
+                    && !headings_are_protected_variants(
+                        &r.section_a,
+                        &r.section_b,
+                        r.cosine_similarity,
+                    )
+            })
             .take(MAX_OPS_PER_STEP)
         {
             let sec_a = sections.iter().find(|s| s.heading == red.section_a);
@@ -380,6 +389,12 @@ pub async fn run_sleep_cycle_with_store(store: &VaultStore, opts: SleepOptions) 
         let existing = project_skills
             .iter()
             .find(|s| s.name.eq_ignore_ascii_case(&skill_name));
+        if existing.is_none()
+            && !workspace_tokens.is_empty()
+            && !scope_matches_workspace_stack(&scope_label, &workspace_tokens)
+        {
+            continue;
+        }
         let base_instructions = existing.map(|s| s.instructions.clone()).unwrap_or_else(|| {
             format!(
                 "# Learned {} Verification Invariants\n\n\
@@ -698,4 +713,213 @@ async fn propose_llm_bounded_patch(
         .await
         .ok()
         .flatten()
+}
+
+/// Declarative contrasting-polarity heading token pairs that must NEVER be merged/pruned
+/// even when their code blocks share high lexical cosine similarity.
+const CONTRASTING_HEADING_PAIRS: &[(&str, &str)] = &[
+    ("pass", "fail"),
+    ("valid", "invalid"),
+    ("good", "bad"),
+    ("do", "dont"),
+    ("dos", "donts"),
+    ("allow", "deny"),
+    ("before", "after"),
+    ("correct", "incorrect"),
+    ("positive", "negative"),
+    ("recommended", "without"),
+    ("read", "write"),
+    ("get", "post"),
+    ("request", "response"),
+    ("client", "server"),
+    ("sync", "async"),
+    ("vite", "next"),
+    ("webpack", "vite"),
+];
+
+/// Generic structural heading nouns that indicate sibling framework/variant sections
+/// (e.g. `Vite config` vs `Next config`, `Recommended setup` vs `Custom setup`).
+const VARIANT_GROUP_NOUNS: &[&str] = &[
+    "config",
+    "configuration",
+    "setup",
+    "example",
+    "examples",
+    "usage",
+    "mode",
+    "option",
+    "options",
+];
+
+/// Declarative ecosystem alias table mapping gotcha scope tokens to equivalent workspace stack tokens.
+const SCOPE_ALIAS_TABLE: &[(&str, &[&str])] = &[
+    ("rust", &["rust", "cargo", "tokio", "rs"]),
+    ("tokio", &["rust", "cargo", "tokio", "rs"]),
+    (
+        "typescript",
+        &[
+            "typescript",
+            "ts",
+            "tsx",
+            "react",
+            "vite",
+            "nextjs",
+            "node",
+            "bun",
+        ],
+    ),
+    (
+        "javascript",
+        &[
+            "javascript",
+            "js",
+            "jsx",
+            "node",
+            "bun",
+            "react",
+            "vite",
+            "vue",
+            "svelte",
+        ],
+    ),
+    ("react", &["react", "tsx", "jsx", "nextjs", "vite"]),
+    ("tailwind", &["tailwind", "tailwindcss", "css"]),
+    (
+        "python",
+        &["python", "py", "pytest", "fastapi", "django", "uv"],
+    ),
+    ("go", &["go", "golang"]),
+];
+
+/// Returns `true` for auto-generated upstream package docs (`minikit_docs/packages/*.md`) and
+/// authoritative core specs (`SkillKind::Core`) which `SkillOpt-Sleep` must never rewrite or prune.
+#[must_use]
+pub(crate) fn is_immutable_upstream_or_core_skill(skill: &VaultSkill) -> bool {
+    let lower = skill.name.to_ascii_lowercase();
+    let is_doc_prefix = lower.starts_with("minikit-") || lower.starts_with("pkg-");
+    let is_doc_path = skill.path.as_ref().is_some_and(|p| {
+        p.components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some("packages" | "core")))
+    });
+    skill.kind() == crate::vault::models::SkillKind::Core || is_doc_prefix || is_doc_path
+}
+
+fn tokenize_heading_words(heading: &str) -> std::collections::HashSet<String> {
+    heading
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || *c == '-' || *c == '_')
+        .collect::<String>()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .filter(|w| w.len() >= 2)
+        .collect()
+}
+
+/// Protects contrasting-polarity sections (e.g. `Pass` vs `Fail`) and distinct sibling variant
+/// sections (e.g. `Vite config` vs `Next config`) from destructive cosine pruning.
+#[must_use]
+pub(crate) fn headings_are_protected_variants(
+    heading_a: &str,
+    heading_b: &str,
+    cosine_similarity: f64,
+) -> bool {
+    let ta = tokenize_heading_words(heading_a);
+    let tb = tokenize_heading_words(heading_b);
+
+    let has_contrasting_pair = CONTRASTING_HEADING_PAIRS.iter().any(|(lhs, rhs)| {
+        (ta.contains(*lhs) && tb.contains(*rhs)) || (ta.contains(*rhs) && tb.contains(*lhs))
+    });
+    if has_contrasting_pair {
+        return true;
+    }
+
+    let shares_variant_noun = VARIANT_GROUP_NOUNS
+        .iter()
+        .any(|noun| ta.contains(*noun) && tb.contains(*noun));
+    let has_distinct_qualifiers = !ta.is_subset(&tb) && !tb.is_subset(&ta);
+
+    shares_variant_noun && has_distinct_qualifiers && cosine_similarity < 0.92
+}
+
+fn collect_workspace_scope_tokens(workspace_root: &Path) -> std::collections::HashSet<String> {
+    let mut tokens =
+        crate::context::workspace_profile::WorkspaceProfile::extract_stack_tokens(workspace_root);
+    let (_, code_files, _) =
+        crate::context::workspace_profile::WorkspaceProfile::scan(workspace_root);
+    for path in code_files.iter().take(60) {
+        let label =
+            crate::context::workspace_profile::WorkspaceProfile::language_label_for_path(path);
+        for tok in label
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .map(str::to_ascii_lowercase)
+            .filter(|t| t.len() >= 2)
+        {
+            tokens.insert(tok);
+        }
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            tokens.insert(ext.to_ascii_lowercase());
+        }
+    }
+    tokens
+}
+
+/// Evaluates whether a global gotcha's `context_scope` (e.g. `"Rust/Tokio"`, `"TypeScript/React"`)
+/// intersects the current workspace's detected stack & source-language token set.
+#[must_use]
+pub(crate) fn scope_matches_workspace_stack(
+    scope_label: &str,
+    workspace_tokens: &std::collections::HashSet<String>,
+) -> bool {
+    let scope_tokens: Vec<String> = scope_label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .filter(|t| t.len() >= 2)
+        .collect();
+    if scope_tokens.is_empty() {
+        return false;
+    }
+
+    scope_tokens.iter().any(|tok| {
+        if workspace_tokens.contains(tok) {
+            return true;
+        }
+        SCOPE_ALIAS_TABLE
+            .iter()
+            .find(|(key, _)| *key == tok.as_str())
+            .is_some_and(|(_, aliases)| aliases.iter().any(|a| workspace_tokens.contains(*a)))
+    })
+}
+
+#[cfg(test)]
+mod sleep_guard_tests {
+    use super::*;
+
+    #[test]
+    fn test_sleep_guards_protect_variants_upstream_docs_and_cross_ecosystem_scopes() {
+        assert!(headings_are_protected_variants("Pass", "Fail", 0.86));
+        assert!(headings_are_protected_variants(
+            "Vite config",
+            "Next config",
+            0.78
+        ));
+        assert!(headings_are_protected_variants(
+            "Recommended config",
+            "Without config",
+            0.75
+        ));
+        assert!(!headings_are_protected_variants(
+            "Core Invariant",
+            "Repeated Reminder",
+            0.79
+        ));
+
+        let react_ws: std::collections::HashSet<String> =
+            ["react", "vite", "typescript", "tailwindcss", "tsx"]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+        assert!(!scope_matches_workspace_stack("Rust/Tokio", &react_ws));
+        assert!(scope_matches_workspace_stack("TypeScript/React", &react_ws));
+        assert!(scope_matches_workspace_stack("tailwind-v4", &react_ws));
+    }
 }

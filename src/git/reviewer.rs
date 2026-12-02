@@ -792,6 +792,64 @@ impl GitReviewer {
             }
         }
 
+        // 8. Surgical-Diff Hygiene Gate (`andrej-karpathy-skills` deterministic enforcement):
+        //    Multiset whitespace/reflow churn + active-plan target set-difference drift.
+        for hygiene_finding in
+            Self::analyze_surgical_diff_hygiene(workspace_root, &diff_text, &target_files)
+        {
+            Self::deduct_low_capped(&mut score, &mut low_deductions, 2);
+            findings.push(hygiene_finding);
+        }
+
+        // 9. Docs-vs-Code Conflict Detection (`Skill_Seekers` deterministic AST/path audit):
+        //    Whenever Markdown docs are modified in the diff, verify every cited file path & symbol.
+        let modified_docs: Vec<String> = target_files
+            .iter()
+            .filter(|f| {
+                let low = f.to_ascii_lowercase();
+                (low.ends_with(".md") || low.ends_with(".mdx"))
+                    && !f.starts_with(".minicode/")
+                    && !f.starts_with("node_modules/")
+                    && workspace_root.join(f).is_file()
+            })
+            .cloned()
+            .collect();
+        if !modified_docs.is_empty() {
+            let conflict_report = crate::vault::seeker::conflicts::DocsCodeConflictDetector::scan(
+                workspace_root,
+                Some(&modified_docs),
+            );
+            for conflict in conflict_report.conflicts.into_iter().take(6) {
+                let (severity, points) = match conflict.kind {
+                    crate::vault::seeker::conflicts::ConflictKind::MissingFilePath => ("MEDIUM", 6),
+                    crate::vault::seeker::conflicts::ConflictKind::MissingSymbol => ("LOW", 2),
+                };
+                let suggestion_hint = conflict
+                    .suggestion
+                    .as_deref()
+                    .map(|s| format!(" Closest live match: `{s}`."))
+                    .unwrap_or_default();
+                findings.push(ReviewFinding {
+                    category: "Docs-vs-Code Drift".to_string(),
+                    severity: severity.to_string(),
+                    title: format!(
+                        "{}: `{}` not found in live workspace",
+                        conflict.kind.label(),
+                        conflict.cited
+                    ),
+                    details: format!(
+                        "Documentation cites `{}` at `{}:L{}`, which does not exist in the current filesystem/AST.{}",
+                        conflict.cited, conflict.doc_file, conflict.line, suggestion_hint
+                    ),
+                    line_hint: Some(format!("{}:L{}", conflict.doc_file, conflict.line)),
+                });
+                match severity {
+                    "MEDIUM" => score = score.saturating_sub(points),
+                    _ => Self::deduct_low_capped(&mut score, &mut low_deductions, points),
+                }
+            }
+        }
+
         let lean_line = if lean_lines_saveable > 0 {
             format!(
                 "• **Lean Potential:** `Lean: -{} lines possible`\n",
@@ -837,6 +895,190 @@ impl GitReviewer {
             *low_deductions = low_deductions.saturating_add(applied);
             *score = score.saturating_sub(applied);
         }
+    }
+
+    /// Pure algorithmic Surgical-Diff Hygiene analyzer (zero regex, zero LLM tokens):
+    /// 1. **Multiset Whitespace/Reflow Churn:** Computes normalized token-stream equality and
+    ///    multiset intersection cardinality $|R_{\text{norm}} \cap A_{\text{norm}}|$ per modified
+    ///    file to flag large (>=6 lines, >=80%) pure-formatting drive-by diffs.
+    /// 2. **Active-Plan Scope Drift:** Computes set difference `modified_code \ (declared_plan_targets ∪ tests)`
+    ///    when an active `.minicode/plan/` declares target files.
+    pub fn analyze_surgical_diff_hygiene(
+        workspace_root: &Path,
+        diff_text: &str,
+        target_files: &[String],
+    ) -> Vec<ReviewFinding> {
+        let mut findings = Vec::new();
+        let mut per_file_hunks: std::collections::BTreeMap<String, (Vec<String>, Vec<String>)> =
+            std::collections::BTreeMap::new();
+        let mut current_file: Option<String> = None;
+
+        for line in diff_text.lines() {
+            if let Some(rest) = line.strip_prefix("+++ ") {
+                let cleaned = rest.trim().strip_prefix("b/").unwrap_or(rest.trim());
+                current_file =
+                    (cleaned != "/dev/null" && !cleaned.is_empty()).then(|| cleaned.to_string());
+                continue;
+            }
+            if line.starts_with("--- ")
+                || line.starts_with("@@ ")
+                || line.starts_with("diff --git ")
+            {
+                continue;
+            }
+            let Some(ref file) = current_file else {
+                continue;
+            };
+            match line.as_bytes().first().copied() {
+                Some(b'-') => {
+                    per_file_hunks
+                        .entry(file.clone())
+                        .or_default()
+                        .0
+                        .push(line[1..].to_string());
+                }
+                Some(b'+') => {
+                    per_file_hunks
+                        .entry(file.clone())
+                        .or_default()
+                        .1
+                        .push(line[1..].to_string());
+                }
+                _ => {}
+            }
+        }
+
+        let collapse_ws = |s: &str| -> String {
+            s.chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect::<String>()
+        };
+
+        for (file, (removed, added)) in per_file_hunks {
+            let total_changed = removed.len() + added.len();
+            if total_changed < 6 {
+                continue;
+            }
+            let removed_norm: Vec<String> = removed
+                .iter()
+                .map(|l| collapse_ws(l))
+                .filter(|l| !l.is_empty())
+                .collect();
+            let added_norm: Vec<String> = added
+                .iter()
+                .map(|l| collapse_ws(l))
+                .filter(|l| !l.is_empty())
+                .collect();
+
+            let whole_stream_equal = {
+                let r_all: String = removed_norm.concat();
+                let a_all: String = added_norm.concat();
+                !r_all.is_empty() && r_all == a_all
+            };
+
+            let mut multiset: std::collections::HashMap<&str, usize> =
+                std::collections::HashMap::new();
+            for r in &removed_norm {
+                *multiset.entry(r.as_str()).or_insert(0) += 1;
+            }
+            let mut matched_pairs = 0usize;
+            for a in &added_norm {
+                if let Some(cnt) = multiset.get_mut(a.as_str()) {
+                    if *cnt > 0 {
+                        *cnt -= 1;
+                        matched_pairs += 1;
+                    }
+                }
+            }
+            let non_empty_total = removed_norm.len() + added_norm.len();
+            let ws_only_ratio = match non_empty_total {
+                0 => 1.0,
+                n => (matched_pairs.saturating_mul(2) as f64) / (n as f64),
+            };
+
+            if whole_stream_equal || ws_only_ratio >= 0.80 {
+                findings.push(ReviewFinding {
+                    category: "Surgical Diff Hygiene".to_string(),
+                    severity: "LOW".to_string(),
+                    title: format!("Pure Formatting / Whitespace Drive-By Churn in `{file}`"),
+                    details: format!(
+                        "{} changed lines in `{file}` are {:.0}% whitespace/formatting reflow with no semantic edit. Keep diffs strictly scoped to the task and avoid reformatting untouched regions.",
+                        total_changed,
+                        if whole_stream_equal { 100.0 } else { ws_only_ratio * 100.0 }
+                    ),
+                    line_hint: Some(file),
+                });
+            }
+        }
+
+        // Active-plan scope drift: set difference against declared plan target paths
+        let declared_targets = Self::collect_active_plan_target_paths(workspace_root);
+        if !declared_targets.is_empty() {
+            let outside_scope: Vec<String> = target_files
+                .iter()
+                .filter(|f| {
+                    let norm = f.replace('\\', "/");
+                    let low = norm.to_ascii_lowercase();
+                    let is_aux = low.ends_with(".md")
+                        || low.ends_with(".mdx")
+                        || low.ends_with(".lock")
+                        || low.ends_with(".json")
+                        || low.ends_with(".toml")
+                        || norm.starts_with(".minicode/")
+                        || crate::context::common_ground::is_test_path(&norm);
+                    let in_plan = declared_targets.iter().any(|t| {
+                        norm == *t
+                            || norm.ends_with(&format!("/{t}"))
+                            || t.ends_with(&format!("/{norm}"))
+                    });
+                    !is_aux && !in_plan
+                })
+                .cloned()
+                .collect();
+
+            if outside_scope.len() >= 2 && outside_scope.len() > declared_targets.len() {
+                findings.push(ReviewFinding {
+                    category: "Surgical Diff Hygiene".to_string(),
+                    severity: "LOW".to_string(),
+                    title: "Modified Code Files Extend Beyond Active Plan Scope".to_string(),
+                    details: format!(
+                        "Active plan declares {} target path(s), but {} additional source file(s) were modified outside plan scope: `{}`. Verify every edit is directly required by the current task.",
+                        declared_targets.len(),
+                        outside_scope.len(),
+                        outside_scope.iter().take(6).cloned().collect::<Vec<_>>().join("`, `")
+                    ),
+                    line_hint: outside_scope.first().cloned(),
+                });
+            }
+        }
+
+        findings
+    }
+
+    fn collect_active_plan_target_paths(
+        workspace_root: &Path,
+    ) -> std::collections::BTreeSet<String> {
+        let mut paths = std::collections::BTreeSet::new();
+        let dag_path = workspace_root.join(".minicode/plan/task_dag.json");
+        if let Ok(raw) = std::fs::read_to_string(&dag_path) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(tasks) = json.get("tasks").and_then(|v| v.as_array()) {
+                    for task in tasks {
+                        for key in ["files", "target_files", "paths"] {
+                            if let Some(arr) = task.get(key).and_then(|v| v.as_array()) {
+                                for item in arr.iter().filter_map(|v| v.as_str()) {
+                                    let cleaned = item.trim().replace('\\', "/");
+                                    if !cleaned.is_empty() && cleaned.contains('/') {
+                                        paths.insert(cleaned);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        paths
     }
 
     /// Infers the concrete consequence of skipping a finding (`If we skip it` in the Ponytail 4-part review format).
@@ -1239,6 +1481,55 @@ mod tests {
                 .any(|f| f.title == "Code Changes Detected Without Associated Tests"),
             "Formatting-only AST diff must not trigger missing-tests penalty; got findings: {:?}",
             report.findings
+        );
+    }
+
+    #[test]
+    fn test_surgical_diff_hygiene_flags_whitespace_churn_and_plan_drift() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".minicode/plan")).expect("mkdir plan");
+        std::fs::write(
+            root.join(".minicode/plan/task_dag.json"),
+            r#"{"tasks":[{"id":"t1","files":["src/target.rs"]}]}"#,
+        )
+        .expect("write dag");
+
+        let diff = "\
+diff --git a/src/target.rs b/src/target.rs
+--- a/src/target.rs
++++ b/src/target.rs
+@@ -1,4 +1,4 @@
+-pub fn alpha(x: i32) -> i32 { x + 1 }
+-pub fn beta(x: i32) -> i32 { x + 2 }
+-pub fn gamma(x: i32) -> i32 { x + 3 }
++pub fn alpha(x: i32) -> i32 {  x + 1  }
++pub fn beta(x: i32) -> i32 {  x + 2  }
++pub fn gamma(x: i32) -> i32 {  x + 3  }
+";
+        let findings = GitReviewer::analyze_surgical_diff_hygiene(
+            root,
+            diff,
+            &[
+                "src/target.rs".to_string(),
+                "src/unrelated_a.rs".to_string(),
+                "src/unrelated_b.rs".to_string(),
+            ],
+        );
+
+        assert!(
+            findings.iter().any(|f| f
+                .title
+                .contains("Pure Formatting / Whitespace Drive-By Churn")),
+            "expected formatting churn finding, got: {:?}",
+            findings
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.title.contains("Extend Beyond Active Plan Scope")),
+            "expected plan scope drift finding, got: {:?}",
+            findings
         );
     }
 }

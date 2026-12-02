@@ -790,6 +790,128 @@ fn build_scoped_reviewer_static_context(
     out
 }
 
+/// Extracts relative file paths cited inside `ReviewFinding` entries (from `file` or `path:line`
+/// prefixes in `description`) using pure token scanning — zero regexes.
+fn extract_finding_paths(findings: &[ReviewFinding]) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut push_clean = |raw: &str| {
+        let stripped = raw.trim().trim_matches(|c: char| {
+            matches!(c, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ',' | ';')
+        });
+        let without_line = match stripped.rfind(':') {
+            Some(idx)
+                if stripped[idx + 1..]
+                    .trim_start_matches('L')
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '-')
+                    && !stripped[idx + 1..].is_empty() =>
+            {
+                &stripped[..idx]
+            }
+            _ => stripped,
+        };
+        let norm = without_line.replace('\\', "/");
+        if norm.contains('/')
+            && !norm.contains("://")
+            && norm
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.contains('.'))
+            && !paths.contains(&norm)
+        {
+            paths.push(norm);
+        }
+    };
+
+    for f in findings {
+        if let Some(ref file) = f.file {
+            push_clean(file);
+        }
+        for tok in f.description.split_whitespace().take(12) {
+            push_clean(tok);
+        }
+    }
+    paths
+}
+
+/// Boilerplate/aux filenames deprioritized behind application source hunks when truncating large
+/// uncommitted diffs for inline review context.
+const AUX_DIFF_FILENAMES: &[&str] = &[
+    ".gitignore",
+    "readme.md",
+    "bun.lock",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "cargo.lock",
+];
+
+/// Selects the highest-signal unified diff hunks up to `max_chars`:
+/// 1. Prioritizes hunks belonging to `priority_files` (e.g. findings under verification on re-review).
+/// 2. Deprioritizes boilerplate files (`.gitignore`, `README.md`, lockfiles) behind code hunks so
+///    large uncommitted diffs never truncate before real source changes appear.
+fn select_priority_diff_for_prompt(
+    raw_diff: &str,
+    priority_files: &[String],
+    max_chars: usize,
+) -> String {
+    if raw_diff.trim().is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    if !priority_files.is_empty() {
+        let scoped = extract_scoped_diff_excerpt(raw_diff, priority_files, max_chars);
+        if !scoped.trim().is_empty() {
+            return scoped;
+        }
+    }
+
+    let mut code_hunks = String::new();
+    let mut aux_hunks = String::new();
+    let mut current_is_aux = false;
+
+    for line in raw_diff.lines() {
+        if line.starts_with("diff --git ") {
+            let path = line
+                .split_whitespace()
+                .last()
+                .unwrap_or("")
+                .trim_start_matches("b/")
+                .replace('\\', "/");
+            let leaf = path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&path)
+                .to_ascii_lowercase();
+            current_is_aux = AUX_DIFF_FILENAMES.contains(&leaf.as_str())
+                || path.starts_with("minikit_docs/")
+                || path.starts_with("onpkg_docs/");
+        }
+        let bucket = match current_is_aux {
+            true => &mut aux_hunks,
+            false => &mut code_hunks,
+        };
+        bucket.push_str(line);
+        bucket.push('\n');
+    }
+
+    let ordered = match (code_hunks.is_empty(), aux_hunks.is_empty()) {
+        (false, false) => format!("{code_hunks}{aux_hunks}"),
+        (false, true) => code_hunks,
+        (true, false) => aux_hunks,
+        (true, true) => raw_diff.to_string(),
+    };
+
+    if ordered.chars().count() > max_chars {
+        let mut truncated: String = ordered.chars().take(max_chars).collect();
+        truncated.push_str(
+            "\n# ... unified diff truncated (inspect remaining hunks with batch_read) ...",
+        );
+        truncated
+    } else {
+        ordered
+    }
+}
+
 /// Filters a unified git diff down to hunks belonging to `allowed_files` (or returns the full diff
 /// if `allowed_files` is empty), capped cleanly at `max_chars` for fast inline Reviewer grounding.
 fn extract_scoped_diff_excerpt(
@@ -1853,23 +1975,6 @@ pub async fn dispatch(
                     .filter(|f| f.severity == "HIGH" || f.severity == "MEDIUM")
                     .count();
 
-                let actual_diff_for_prompt: String = if raw_audited_diff.trim().is_empty() {
-                    format!(
-                        "(no tracked git diff — {} file(s) audited; inspect target files directly with batch_read)",
-                        report.files_audited
-                    )
-                } else if raw_audited_diff.chars().count() > 8_000 {
-                    let mut truncated: String = raw_audited_diff.chars().take(8_000).collect();
-                    truncated.push_str(
-                        "\n# ... unified diff truncated (inspect remaining hunks with batch_read) ...",
-                    );
-                    truncated
-                } else {
-                    raw_audited_diff.clone()
-                };
-
-                let mut reviewer_rubric = String::new();
-                let mut implementer_fix_prompt = String::new();
                 let is_rereview =
                     stage_arg == "re-review" || stage_arg == "rereview" || !prior_findings.is_empty();
                 let findings_to_check: Vec<ReviewFinding> = if is_rereview {
@@ -1878,12 +1983,10 @@ pub async fn dispatch(
                             .findings
                             .iter()
                             .map(|f| ReviewFinding {
-                                severity: if f.severity == "HIGH" {
-                                    ReviewSeverity::Critical
-                                } else if f.severity == "MEDIUM" {
-                                    ReviewSeverity::Important
-                                } else {
-                                    ReviewSeverity::Minor
+                                severity: match f.severity.as_str() {
+                                    "HIGH" => ReviewSeverity::Critical,
+                                    "MEDIUM" => ReviewSeverity::Important,
+                                    _ => ReviewSeverity::Minor,
                                 },
                                 description: format!("{}: {}", f.title, f.details),
                                 file: f.line_hint.clone(),
@@ -1896,6 +1999,40 @@ pub async fn dispatch(
                 } else {
                     Vec::new()
                 };
+
+                let rereview_priority_files = extract_finding_paths(&findings_to_check);
+                let actual_diff_for_prompt: String = if raw_audited_diff.trim().is_empty() {
+                    format!(
+                        "(no tracked git diff — {} file(s) audited; inspect target files directly with batch_read)",
+                        report.files_audited
+                    )
+                } else {
+                    select_priority_diff_for_prompt(
+                        &raw_audited_diff,
+                        &rereview_priority_files,
+                        8_000,
+                    )
+                };
+
+                let explicit_subagent = args.get("subagent_review").and_then(|v| v.as_bool());
+                let has_live_runtime = crate::agent::subagent::has_live_non_mock_runtime();
+                let existing_active_reviewer =
+                    crate::agent::subagent::try_get_global_subagent_pool()
+                        .is_some_and(|p| p.has_active_worker_with_role(SubagentRole::Reviewer));
+                let prior_subagent_runs = read_review_subagent_runs(workspace_root);
+                let effective_is_rereview = is_rereview || prior_subagent_runs >= 1;
+                let effective_fix_round = fix_round.max(prior_subagent_runs);
+                let should_run_subagent_review = should_spawn_power_review_subagent(
+                    explicit_subagent,
+                    report.files_audited,
+                    actionable_count,
+                    effective_is_rereview,
+                    effective_fix_round,
+                    has_live_runtime,
+                );
+
+                let mut reviewer_rubric = String::new();
+                let mut implementer_fix_prompt = String::new();
                 if is_rereview {
                     reviewer_rubric.push_str(&MiniPowerEngine::format_scoped_rereview_prompt(
                         &mp_task,
@@ -1903,14 +2040,14 @@ pub async fn dispatch(
                         &actual_diff_for_prompt,
                         fix_round,
                     ));
-                    // Only emit an actionable "Fix Required" prompt if the static audit STILL
-                    // found open issues — never contradict a clean 100/100 0-finding re-review!
+                    // Only emit an actionable "Fix Required" block when blocking HIGH/MEDIUM static
+                    // findings remain AND no async Reviewer subagent is running to verify the fixes.
                     if !findings_to_check.is_empty()
-                        && !report.findings.is_empty()
+                        && actionable_count > 0
+                        && !should_run_subagent_review
+                        && !existing_active_reviewer
                         && fix_round < MiniPowerEngine::MAX_FIX_LOOP_ROUNDS
                     {
-                        // Keep the implementer's Fix-Loop Contract out of `reviewer_rubric` so the
-                        // read-only Reviewer subagent is never instructed to edit files or re-run tests.
                         implementer_fix_prompt.push('\n');
                         implementer_fix_prompt.push_str(&MiniPowerEngine::format_fix_prompt(
                             &mp_task,
@@ -1995,22 +2132,6 @@ pub async fn dispatch(
                 let review_dir = workspace_root.join(".minicode/plan");
                 let _ = std::fs::create_dir_all(&review_dir);
 
-                let explicit_subagent = args.get("subagent_review").and_then(|v| v.as_bool());
-                let has_live_runtime = crate::agent::subagent::has_live_non_mock_runtime();
-                let existing_active_reviewer =
-                    crate::agent::subagent::try_get_global_subagent_pool()
-                        .is_some_and(|p| p.has_active_worker_with_role(SubagentRole::Reviewer));
-                let prior_subagent_runs = read_review_subagent_runs(workspace_root);
-                let effective_is_rereview = is_rereview || prior_subagent_runs >= 1;
-                let effective_fix_round = fix_round.max(prior_subagent_runs);
-                let should_run_subagent_review = should_spawn_power_review_subagent(
-                    explicit_subagent,
-                    report.files_audited,
-                    actionable_count,
-                    effective_is_rereview,
-                    effective_fix_round,
-                    has_live_runtime,
-                );
                 if existing_active_reviewer {
                     formatted.push_str(
                         "\n### 🧑‍⚖️ Reviewer Subagent Report\n⏳ **Reviewer Subagent Already Running**: An async Reviewer MiniPub worker is still executing in the background. Do NOT spawn a duplicate reviewer or archive the plan yet — wait for its `<completed_minipub_boomerang>` notification.\n",
@@ -2117,11 +2238,15 @@ pub async fn dispatch(
                             .map(|c| c.files.as_slice())
                             .unwrap_or(&selection.reviewable_files);
                         let rules_prompt = rule_engine.format_rules_for_prompt(single_files, 2400);
-                        let diff_excerpt = extract_scoped_diff_excerpt(
-                            &raw_audited_diff,
-                            single_files,
-                            12_000,
-                        );
+                        let diff_excerpt = if !rereview_priority_files.is_empty() {
+                            select_priority_diff_for_prompt(
+                                &raw_audited_diff,
+                                &rereview_priority_files,
+                                12_000,
+                            )
+                        } else {
+                            extract_scoped_diff_excerpt(&raw_audited_diff, single_files, 12_000)
+                        };
                         let single_static_report = build_scoped_reviewer_static_context(
                             &report,
                             None,
@@ -3182,5 +3307,47 @@ diff --git a/old.ts b/old.ts
         let task = build_active_minipower_task(dir.path(), &json!({}), "Workspace diff review");
         assert_eq!(task.title, "minicode premium landing page");
         assert_ne!(task.id, "banned-token-grep");
+    }
+
+    #[test]
+    fn test_rereview_priority_diff_puts_finding_source_files_before_gitignore_and_readme() {
+        let findings = vec![
+            ReviewFinding {
+                severity: ReviewSeverity::Important,
+                description: "src/index.css:1 — Google Fonts import violates no-external-network"
+                    .to_string(),
+                file: None,
+                line: None,
+            },
+            ReviewFinding {
+                severity: ReviewSeverity::Important,
+                description: "src/components/Navbar.tsx:49 — fragment links broken from 404"
+                    .to_string(),
+                file: None,
+                line: None,
+            },
+        ];
+        let paths = extract_finding_paths(&findings);
+        assert_eq!(paths, vec!["src/index.css", "src/components/Navbar.tsx"]);
+
+        let big_readme = "+line of readme\n".repeat(400);
+        let raw_diff = format!(
+            "diff --git a/.gitignore b/.gitignore\n--- /dev/null\n+++ b/.gitignore\n+node_modules\n\
+             diff --git a/README.md b/README.md\n--- /dev/null\n+++ b/README.md\n{big_readme}\
+             diff --git a/src/index.css b/src/index.css\n--- /dev/null\n+++ b/src/index.css\n+@import '@fontsource-variable/geist';\n"
+        );
+        let excerpt = select_priority_diff_for_prompt(&raw_diff, &paths, 400);
+        assert!(
+            excerpt.contains("src/index.css") && excerpt.contains("@fontsource-variable/geist"),
+            "priority re-review diff must surface finding-referenced source files before .gitignore/README: {excerpt}"
+        );
+        assert!(!excerpt.contains("diff --git a/.gitignore"));
+
+        // Even with empty priority_files, code hunks must come ahead of .gitignore / README.md
+        let fallback_excerpt = select_priority_diff_for_prompt(&raw_diff, &[], 400);
+        assert!(
+            fallback_excerpt.contains("src/index.css"),
+            "fallback diff ordering must prioritize source files over .gitignore/README: {fallback_excerpt}"
+        );
     }
 }

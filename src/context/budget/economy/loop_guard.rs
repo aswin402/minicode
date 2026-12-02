@@ -266,16 +266,19 @@ pub(crate) fn fingerprint_error_block(output: &str) -> Option<(u64, String)> {
         return None;
     }
 
-    // Preserve top diagnostic excerpt (highest score first, stable order)
+    // Preserve top diagnostic excerpt (highest score first, preferring earlier root cause on ties)
     let best_excerpt_line = scored_lines
         .iter()
-        .max_by_key(|(s, _)| *s)
-        .map(|(_, l)| *l)
+        .copied()
+        .reduce(|best, cur| if cur.0 > best.0 { cur } else { best })
+        .map(|(_, l)| l)
         .unwrap_or(scored_lines[0].1);
 
-    // Build normalized token skeleton across up to 6 diagnostic lines for 64-bit SimHash
+    // Build normalized token skeleton across up to 6 diagnostic lines (sorted by signal score desc)
+    let mut top_lines = scored_lines;
+    top_lines.sort_by(|a, b| b.0.cmp(&a.0));
     let mut skeleton = String::new();
-    for (_, line) in scored_lines.iter().take(6) {
+    for (_, line) in top_lines.iter().take(6) {
         normalize_diagnostic_tokens(line, &mut skeleton);
         skeleton.push('\n');
     }
@@ -285,35 +288,97 @@ pub(crate) fn fingerprint_error_block(output: &str) -> Option<(u64, String)> {
     Some((hash, excerpt))
 }
 
-/// Scores how strongly a line looks like a compiler/runtime/test error (0 = neutral, 1..3 = strong).
+/// Package-runner / shell exit-code wrapper lines that carry no root-cause rule identifier.
+const RUNNER_WRAPPER_NOISE: &[&str] = &[
+    "exited with code",
+    "exited with status",
+    "command failed with exit code",
+    "npm err!",
+    "elifecycle",
+    "process didn't exit successfully",
+    "could not compile",
+];
+
+/// Declarative scoring table `(substring_markers, prefix_markers, score)` evaluated from highest
+/// specificity to lowest (zero regexes, zero sprawling if/else chains).
+struct DiagnosticSignalTier {
+    score: u8,
+    prefixes: &'static [&'static str],
+    contains: &'static [&'static str],
+}
+
+const DIAGNOSTIC_SIGNAL_TIERS: &[DiagnosticSignalTier] = &[
+    DiagnosticSignalTier {
+        score: 4,
+        prefixes: &["error["],
+        contains: &[
+            "error ts",
+            ": error:",
+            "assertionerror",
+            "panicked at",
+            "typeerror:",
+            "syntaxerror:",
+            "referenceerror:",
+            "undefined reference",
+        ],
+    },
+    DiagnosticSignalTier {
+        score: 3,
+        prefixes: &["error:", "fatal:", "fail:", "failed:"],
+        contains: &["exception:", "cannot find ", "mismatched types"],
+    },
+    DiagnosticSignalTier {
+        score: 2,
+        prefixes: &[],
+        contains: &["expected "],
+    },
+    DiagnosticSignalTier {
+        score: 1,
+        prefixes: &[],
+        contains: &["failed", "error"],
+    },
+];
+
+/// Pure lexical check for linter/compiler coordinate diagnostics (`<line>:<col> error ...` such as
+/// ESLint `15:14  error  ...  react-refresh/only-export-components`).
+fn is_structured_line_col_error(lower: &str) -> bool {
+    let mut parts = lower.split_whitespace();
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let Some(second) = parts.next() else {
+        return false;
+    };
+    let is_coord = first.split_once(':').is_some_and(|(l, c)| {
+        !l.is_empty()
+            && !c.is_empty()
+            && l.bytes().all(|b| b.is_ascii_digit())
+            && c.bytes().all(|b| b.is_ascii_digit())
+    });
+    is_coord && second == "error"
+}
+
+/// Scores how strongly a line looks like a root-cause compiler/linter/runtime error (`0..=4`).
+/// Demotes generic script-exit wrappers (`error: script "lint" exited with code 1`) below real
+/// rule/compiler diagnostics so `ContinualSkillHarvester` captures the actual root rule.
 fn diagnostic_signal_score(line: &str) -> u8 {
     let lower = line.to_ascii_lowercase();
-    if lower.starts_with("error[")
-        || lower.starts_with("error:")
-        || lower.starts_with("fatal:")
-        || lower.contains("assertionerror")
-        || lower.contains("panicked at")
-        || lower.contains("typeerror:")
-        || lower.contains("syntaxerror:")
-        || lower.contains("referenceerror:")
-        || lower.contains("undefined reference")
-        || (lower.contains("expected ") && lower.contains("found "))
-    {
-        3
-    } else if lower.contains(": error:")
-        || lower.contains("error ts")
-        || lower.starts_with("fail:")
-        || lower.starts_with("failed:")
-        || lower.contains("exception:")
-        || lower.contains("cannot find ")
-        || lower.contains("mismatched types")
-    {
-        2
-    } else if lower.contains("failed") || lower.contains("error") {
-        1
-    } else {
-        0
+    if RUNNER_WRAPPER_NOISE.iter().any(|p| lower.contains(p)) {
+        return 1;
     }
+    if is_structured_line_col_error(&lower) {
+        return 4;
+    }
+    if lower.contains("expected ") && lower.contains("found ") {
+        return 4;
+    }
+    DIAGNOSTIC_SIGNAL_TIERS
+        .iter()
+        .find(|tier| {
+            tier.prefixes.iter().any(|p| lower.starts_with(p))
+                || tier.contains.iter().any(|c| lower.contains(c))
+        })
+        .map_or(0, |tier| tier.score)
 }
 
 /// Normalizes volatile numbers, hex literals, line:col markers, and quoted paths into stable
@@ -433,5 +498,21 @@ mod tests {
             second,
             LoopIntervention::Redirect { cycles: 2, .. }
         ));
+    }
+
+    #[test]
+    fn test_fingerprint_prefers_eslint_rule_line_over_bun_exit_wrapper() {
+        let out = "\
+/ws/src/components/sections/SwarmDag.tsx
+  15:14  error  Fast refresh only works when a file only exports components  react-refresh/only-export-components
+  42:14  error  Fast refresh only works when a file only exports components  react-refresh/only-export-components
+
+error: script \"lint\" exited with code 1
+";
+        let (_, excerpt) = fingerprint_error_block(out).expect("should fingerprint");
+        assert!(
+            excerpt.contains("react-refresh/only-export-components"),
+            "must select actual ESLint rule line over generic bun exit wrapper, got: {excerpt}"
+        );
     }
 }

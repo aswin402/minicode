@@ -141,7 +141,7 @@ impl MultiAgentOrchestrator {
 }
 
 /// Dynamic repository classification based on filesystem discovery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RepoState {
     /// Completely fresh workspace with no source code or documentation
     FreshWorkspace,
@@ -469,6 +469,33 @@ impl WorkflowRouter {
             );
             s_block.push_str("</staged_skill_updates>");
             sections.push(s_block);
+        }
+
+        // Automatic zero-command Common-Ground assumption & brownfield gap grounding (<15ms, 0 LLM tokens)
+        if let Some(cg_block) =
+            crate::context::common_ground::CommonGroundEngine::format_prompt_block(workspace_root)
+        {
+            sections.push(cg_block);
+        }
+
+        // Automatic zero-command Skill Seeker manifest drift detection (<2ms, 0 LLM tokens)
+        if let Some(drift) =
+            crate::vault::seeker::SkillSeeker::detect_manifest_drift(workspace_root)
+        {
+            let added = if drift.added_tokens.is_empty() {
+                "none".to_string()
+            } else {
+                drift.added_tokens.join(", ")
+            };
+            let removed = if drift.removed_tokens.is_empty() {
+                "none".to_string()
+            } else {
+                drift.removed_tokens.join(", ")
+            };
+            sections.push(format!(
+                "<skill_drift_notice>\n  Workspace manifests changed since the last Skill Seeker snapshot ({:016x} -> {:016x}).\n  • Added stack tokens: {}\n  • Removed stack tokens: {}\n  Directive: When updating workspace docs or skills, refresh generated codebase skills via `vault_seek(action=\"scan\", apply=true)` (old skills are archived safely in `.minicode/skills/.archived/`).\n</skill_drift_notice>",
+                drift.previous_fingerprint, drift.current_fingerprint, added, removed
+            ));
         }
 
         let lower = prompt.to_ascii_lowercase();

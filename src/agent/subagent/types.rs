@@ -1256,15 +1256,24 @@ impl SubagentConfig {
             + prompt_depth_bonus;
 
         if total_turn_bonus > 0 {
-            // Keep dynamic turn expansion proportional to the configured baseline (at most 2x
-            // baseline, capped at 75% of MAX_MINIPUB_TURNS) so a `default_max_turns = 15` config
-            // never silently balloons to 48-64 turns on a routine multi-bullet prompt.
-            let proportional_cap = self.max_turns.saturating_mul(2).max(12);
-            let auto_max_turns =
-                ((crate::constants::MAX_MINIPUB_TURNS * 3) / 4).min(proportional_cap);
-            let auto_max_budget = (crate::constants::MAX_MINIPUB_TOKEN_BUDGET * 5) / 8;
+            // Keep dynamic turn expansion proportional to the configured baseline so routine
+            // multi-bullet prompts never silently balloon to 44+ turns. Read-only roles
+            // (`Reviewer`, `Scout`, `Security`, etc.) stay bounded to `baseline + 4` (max 16)
+            // unless `explicit_max_turns` was requested by the Orchestrator.
+            let role_auto_cap = match self.role.is_mutating() {
+                true => ((crate::constants::MAX_MINIPUB_TURNS * 3) / 4)
+                    .min(self.max_turns.saturating_mul(2).max(12)),
+                false => self.max_turns.saturating_add(4).min(16),
+            };
+            let auto_max_budget = match self.role.is_mutating() {
+                true => (crate::constants::MAX_MINIPUB_TOKEN_BUDGET * 5) / 8,
+                false => role_auto_cap
+                    .saturating_mul(tokens_per_turn)
+                    .max(self.token_budget.saturating_add(tokens_per_turn))
+                    .min((crate::constants::MAX_MINIPUB_TOKEN_BUDGET * 5) / 8),
+            };
             self.max_turns = (self.max_turns + total_turn_bonus)
-                .clamp(crate::constants::MIN_MINIPUB_TURNS, auto_max_turns);
+                .clamp(crate::constants::MIN_MINIPUB_TURNS, role_auto_cap);
             self.token_budget = self
                 .token_budget
                 .max(self.max_turns.saturating_mul(tokens_per_turn))
@@ -1276,26 +1285,29 @@ impl SubagentConfig {
     pub fn category_directive(&self) -> Option<&'static str> {
         let cat = self.category.as_deref()?;
         let norm = cat.replace(['-', ' '], "_");
-        match norm.as_str() {
-            "ultrabrain" | "deep" | "deep_reasoning" => Some(
+        match (norm.as_str(), self.role.is_mutating()) {
+            ("ultrabrain" | "deep" | "deep_reasoning", _) => Some(
                 "CATEGORY DIRECTIVE (`ultrabrain` / Deep Reasoning): Perform exhaustive root-cause and architectural analysis before acting. Trace cross-module invariants, verify edge cases, and never take shallow shortcuts.",
             ),
-            "visual_engineering" | "artistry" | "ui_engineering" => Some(
+            ("visual_engineering" | "artistry" | "ui_engineering", _) => Some(
                 "CATEGORY DIRECTIVE (`visual-engineering` / UI Taste v2.1): Follow the dealt `<taste_art_direction>` brief. Keep hero `<h1>` <= 2 lines (<= 10 words), maintain symmetric outer margins, never leave lopsided sections (>= 42% empty width) or ragged card row heights, include one live interactive `data-ui=\"true\"` product fragment on Pages (or `tabular-nums` + right-aligned numbers on App Screens), and eliminate all AI-slop tells (`bg-clip-text`, unrequested indigo/purple gradients, `01/02/03` badges, `Lorem ipsum`, stock buzzwords, `transition-all`).",
             ),
-            "quick" | "unspecified_low" => Some(
+            ("quick" | "unspecified_low", _) => Some(
                 "CATEGORY DIRECTIVE (`quick` / Fast Surgical Execution): Execute the requested single-file or targeted change with minimal tool calls, zero scope creep, and immediate compiler/syntax verification.",
             ),
-            "explore" | "librarian" => Some(
+            ("explore" | "librarian", _) => Some(
                 "CATEGORY DIRECTIVE (`explore` / Fast Codebase & Docs Reconnaissance): Perform rapid, parallel symbol and grep lookups across the codebase and return exact file paths, line ranges, and signatures.",
             ),
-            "security_audit" => Some(
+            ("security_audit", _) => Some(
                 "CATEGORY DIRECTIVE (`security-audit`): Audit for injection vectors, auth bypasses, secret leaks, unsafe deserialization, and boundary violations with concrete file:line evidence.",
             ),
-            "test_verification" => Some(
+            ("test_verification", true) => Some(
                 "CATEGORY DIRECTIVE (`test-verification`): Write and execute deterministic unit/integration tests covering happy paths, boundary conditions, and regressions.",
             ),
-            "writing" => Some(
+            ("test_verification", false) => Some(
+                "CATEGORY DIRECTIVE (`test-verification` / Read-Only Audit): Verify existing tests, assertions, and edge cases via read-only inspection; do NOT create temporary `/tmp` test harnesses or mutate files.",
+            ),
+            ("writing", _) => Some(
                 "CATEGORY DIRECTIVE (`writing`): Produce clear, technically accurate, well-structured documentation grounded in the actual codebase symbols and file paths.",
             ),
             _ => None,
@@ -1629,6 +1641,36 @@ mod tests {
             .with_todos(vec!["Fix typo".to_string(), "Verify".to_string()])
             .with_dynamic_scope("Fix single-line typo in README.md");
         assert_eq!(quick_coder.max_turns, 8);
+
+        // Read-only Reviewer with `test-verification` must remain capped (<= 16 turns)
+        // and receive the read-only verification directive (never instructed to write `/tmp` harnesses).
+        let reviewer_qa = SubagentConfig::for_role(SubagentRole::Reviewer)
+            .with_category(Some("test-verification".to_string()))
+            .with_todos(vec![
+                "Check hero layout".to_string(),
+                "Check swarm interactivity".to_string(),
+                "Check responsive mobile".to_string(),
+                "Check console errors".to_string(),
+                "Check contrast".to_string(),
+                "Check build".to_string(),
+            ])
+            .with_file_boundaries(vec!["src/".to_string(), "public/".to_string()])
+            .with_until_loop(Some("bun run build".to_string()), Some(3))
+            .with_dynamic_scope(
+                "Perform exhaustive end-to-end visual and browser verification across all sections.",
+            );
+        assert!(
+            reviewer_qa.max_turns <= 16,
+            "Read-only Reviewer must stay capped <= 16 turns, got {}",
+            reviewer_qa.max_turns
+        );
+        let directive = reviewer_qa
+            .category_directive()
+            .expect("test-verification directive");
+        assert!(
+            directive.contains("Read-Only Audit") && directive.contains("do NOT create"),
+            "Read-only Reviewer must receive read-only test-verification directive, got: {directive}"
+        );
     }
 
     #[test]

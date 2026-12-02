@@ -2390,6 +2390,85 @@ always_apply: false
         name: "mini-review",
         content: include_str!("../tools/minikit/builtin_skills/mini-review/SKILL.md"),
     },
+    BuiltinSkillDef {
+        name: "karpathy-guidelines",
+        content: r#"---
+name: "karpathy-guidelines"
+description: "Use when implementing features, bugfixes, or refactors to enforce disciplined engineering: surface assumptions before coding, prefer minimal complexity, keep diffs strictly surgical, and verify against concrete acceptance criteria."
+category: "quality"
+kind: "workflow"
+triggers: ["karpathy", "surgical", "simplicity", "assumptions", "minimal diff", "overengineering", "clean patch"]
+allowed_tools: ["power_review", "power_verify", "ask_user", "read_file", "patch_file"]
+always_apply: false
+---
+
+# Karpathy Engineering Discipline (`andrej-karpathy-skills`)
+
+## 1. Think Before Coding
+- Surface hidden assumptions explicitly before writing code; never silently pick between conflicting interpretations when a single concise clarification (`ask_user`) resolves ambiguity.
+- State trade-offs plainly and push back when a simpler, cleaner approach exists.
+
+## 2. Simplicity First
+- Write the minimum code that solves the stated requirement. Do not introduce speculative abstractions, single-use wrappers, or hypothetical configurability.
+- Prefer pure algebraic data types, lookup tables, and standard algorithms over ad-hoc branching chains.
+
+## 3. Surgical Changes
+- Touch only lines directly required by the task. Never reformat untouched code, rename unrelated symbols, or bundle drive-by refactors into a targeted fix (`GitReviewer` automatically audits whitespace-reflow churn and plan scope drift).
+- Remove only dead code/imports orphaned by your own edit; leave unrelated pre-existing issues untouched unless requested.
+
+## 4. Goal-Driven Execution
+- Convert imperative goals into falsifiable checks (repro test, type check, invariant assertion) and loop until verified green via `power_verify` / `power_review`.
+"#,
+    },
+    BuiltinSkillDef {
+        name: "common-ground",
+        content: r#"---
+name: "common-ground"
+description: "Use when onboarding onto an existing brownfield repository, surfacing implicit architectural assumptions, checking untested high-centrality modules, or persisting verified conventions in `.minicode/common_ground.md`."
+category: "architecture"
+kind: "workflow"
+triggers: ["common ground", "common-ground", "assumptions", "brownfield", "characterization", "legacy codebase", "onboard", "intake"]
+allowed_tools: ["vault_seek", "code_explore", "read_file", "ask_user"]
+always_apply: false
+---
+
+# Common-Ground Assumption & Brownfield Characterization Engine
+
+## 1. Deterministic Assumption Grounding (`vault_seek(action="common_ground")`)
+- Run `vault_seek(action="common_ground", apply=true)` to infer workspace ecosystem, package manager, error-handling convention, and manifest fingerprint (`FNV-1a`) into `.minicode/common_ground.md`.
+- Every row carries an explicit verification status (`[Verified]`, `[Inferred]`, or `[Overridden]`). Human `[Overridden]` rows are preserved losslessly across re-scans.
+
+## 2. Brownfield Characterization-Gap Prioritization
+- The engine ranks core source files by `centrality * (1.0 - test_proximity)` so high-fan-in modules with missing test neighbors surface first.
+- Before refactoring any flagged high-centrality gap, write a focused characterization test locking current observable behavior, then apply surgical changes.
+"#,
+    },
+    BuiltinSkillDef {
+        name: "skill-seeker",
+        content: r#"---
+name: "skill-seeker"
+description: "Use when synthesizing codebase skills from live AST/tests (`vault_seek`), auditing docs-vs-code path/symbol contradictions with Levenshtein suggestions, detecting manifest drift, or exporting MiniVault skills to Claude Code, Cursor, Codex, Gemini CLI, or Copilot (`vault_export`)."
+category: "orchestrator"
+kind: "workflow"
+triggers: ["skill seeker", "skill-seeker", "vault_seek", "vault_export", "docs conflict", "doc drift", "export skills", "cursor mdc", "copilot instructions"]
+allowed_tools: ["vault_seek", "vault_export", "vault_eval", "vault_scan", "vault_show"]
+always_apply: false
+---
+
+# Three-Stream Skill Seeker, Conflict Auditor & Cross-Agent Exporter
+
+## 1. Three-Stream Codebase Synthesis (`vault_seek(action="scan", apply=true)`)
+- **Stream 1 (AST & Test Mining)**: Extracts public API symbols via Tree-sitter, matches structural architectural patterns, and intersects AST-called identifiers in test suites with public symbols to mine grounded usage examples.
+- **Stream 2 (Manifest & Common Ground)**: Fingerprints workspace manifests and stack tokens, automatically detecting framework drift (`vault_seek(action="drift")`).
+- **Stream 3 (Progressive Skill Emission & Safe Archiving)**: Emits a lean Tier-1 `.minicode/skills/<project>-codebase/SKILL.md` with a `## Reference Routing Table` plus Tier-2 `references/{api-patterns,test-examples,conflicts}.md`, and moves obsolete skills into `.minicode/skills/.archived/<timestamp>/` instead of deleting them.
+
+## 2. Docs-vs-Code Conflict Audit (`vault_seek(action="conflicts")`)
+- Lexically scans Markdown documentation backtick citations (skipping fenced code blocks) against live workspace file paths and AST symbol tables, flagging broken paths/symbols with Wagner-Fischer Levenshtein nearest-match suggestions.
+
+## 3. Cross-Agent Skill Export (`vault_export(target="all"|"claude"|"cursor"|"codex"|"gemini"|"copilot")`)
+- Exports verified (non-quarantined) project skills plus Level-3 `references/`, `scripts/`, and `assets/` into native agent directories via polymorphic `SkillExportAdaptor` strategies.
+"#,
+    },
 ];
 
 /// Returns all built-in skills as parsed `VaultSkill` items.
@@ -3023,6 +3102,36 @@ mod tests {
             !activated.iter().any(|s| s == "docx"),
             "`docx` must NOT false-positive activate on code review prompt, got: {:?}",
             activated
+        );
+    }
+
+    #[test]
+    fn test_native_karpathy_common_ground_and_skill_seeker_builtins() {
+        for native_skill in ["karpathy-guidelines", "common-ground", "skill-seeker"] {
+            let s = find_builtin_skill(native_skill)
+                .unwrap_or_else(|| panic!("Missing built-in `{native_skill}` skill in MiniVault"));
+            assert_eq!(s.kind(), crate::vault::models::SkillKind::Workflow);
+            let scan = crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+            assert_eq!(
+                scan.recommendation,
+                crate::vault::skillspector::InstallRecommendation::Safe,
+                "Built-in skill '{native_skill}' must pass SkillSpector with Safe recommendation: {:?}",
+                scan.findings
+            );
+        }
+
+        // Verify BM25F auto-promotes `vault_seek` / `vault_export` when prompt asks for docs-vs-code conflicts or skill export
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let vstore = crate::vault::store::VaultStore::new(tmp.path());
+        let tools = vstore.collect_active_skill_allowed_tools(
+            Some("Run skill-seeker to check docs conflict and export skills to cursor mdc"),
+            None,
+            &Vec::<String>::new(),
+        );
+        assert!(
+            tools.iter().any(|t| t == "vault_seek") && tools.iter().any(|t| t == "vault_export"),
+            "Expected skill-seeker to auto-promote vault_seek & vault_export, got: {:?}",
+            tools
         );
     }
 }

@@ -1624,11 +1624,23 @@ impl BrowserInteractor {
 
 const JS_CLICK_DISPATCH_BODY: &str = r#"target.scrollIntoView({ behavior: 'instant', block: 'center' });
             target.focus();
-            ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(evt => {
-                target.dispatchEvent(new MouseEvent(evt, { bubbles: true, cancelable: true, view: window }));
-            });
+            const rect = target.getBoundingClientRect();
+            const cx = rect.left + rect.width / 2;
+            const cy = rect.top + rect.height / 2;
+            const ptrOpts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, pointerType: 'mouse' };
+            const mouseOpts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+            if (typeof PointerEvent === 'function') {
+                target.dispatchEvent(new PointerEvent('pointerdown', ptrOpts));
+            }
+            target.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+            if (typeof PointerEvent === 'function') {
+                target.dispatchEvent(new PointerEvent('pointerup', ptrOpts));
+            }
+            target.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
             if (typeof target.click === 'function') {
-                try { target.click(); } catch (_) {}
+                target.click();
+            } else {
+                target.dispatchEvent(new MouseEvent('click', mouseOpts));
             }
             return 'OK';"#;
 
@@ -1716,7 +1728,8 @@ fn build_click_js(el: &AriaElement) -> String {
     let payload = json!({
         "ref": &el.ref_id,
         "tag": &el.tag,
-        "name": el.name.replace('"', "\\\""),
+        "name": &el.name,
+        "aria_label": el.attributes.get("aria-label").map(|s| s.as_str()).unwrap_or(""),
         "id": el.attributes.get("id").map(|s| s.as_str()).unwrap_or(""),
         "attr_name": el.attributes.get("name").map(|s| s.as_str()).unwrap_or(""),
         "href": el.attributes.get("href").map(|s| s.as_str()).unwrap_or(""),
@@ -1725,6 +1738,8 @@ fn build_click_js(el: &AriaElement) -> String {
     format!(
         r#"(function() {{
             const p = {payload};
+            const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const wantName = norm(p.name);
             let target = null;
             if (window.__minicode_page_agent && typeof window.__minicode_page_agent.resolveElement === 'function') {{
                 target = window.__minicode_page_agent.resolveElement(p.ref, p.name, null);
@@ -1734,6 +1749,9 @@ fn build_click_js(el: &AriaElement) -> String {
             }}
             if (!target && p.id) {{
                 target = document.getElementById(p.id);
+            }}
+            if (!target && p.aria_label) {{
+                try {{ target = document.querySelector('[aria-label="' + CSS.escape(p.aria_label) + '"]'); }} catch (_) {{}}
             }}
             if (!target && p.attr_name) {{
                 try {{ target = document.querySelector('[name="' + CSS.escape(p.attr_name) + '"]'); }} catch (_) {{}}
@@ -1747,8 +1765,13 @@ fn build_click_js(el: &AriaElement) -> String {
                     if (p.id && el.id === p.id) return true;
                     if (p.attr_name && el.name === p.attr_name) return true;
                     if (p.href && el.getAttribute('href') === p.href) return true;
-                    if (el.innerText && el.innerText.trim().toLowerCase() === p.name.toLowerCase()) return true;
-                    if (el.innerText && el.innerText.trim().includes(p.name)) return true;
+                    if (wantName) {{
+                        const al = norm(el.getAttribute('aria-label'));
+                        const tl = norm(el.getAttribute('title'));
+                        const tx = norm(el.innerText);
+                        if (al === wantName || tl === wantName || tx === wantName) return true;
+                        if ((al && al.includes(wantName)) || (tx && tx.includes(wantName))) return true;
+                    }}
                     return false;
                 }});
             }}
@@ -1793,19 +1816,144 @@ fn build_fill_js(el: &AriaElement, text: &str) -> String {
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClickSelectorSpec {
+    base: String,
+    has_text: Option<String>,
+    nth: Option<usize>,
+}
+
+/// Pure-string lexical parser for CSS selectors augmented with Playwright-style
+/// `:has-text("...")` text filtering and/or trailing `>> nth=N` indexing (zero regex).
+fn parse_click_selector_spec(selector: &str) -> ClickSelectorSpec {
+    let mut working = selector.trim().to_string();
+    let mut nth: Option<usize> = None;
+
+    // 1. Strip optional trailing `>> nth=<digits>` suffix
+    if let Some((left, right)) = working.rsplit_once(">>") {
+        let rhs = right.trim();
+        let rhs_lower = rhs.to_ascii_lowercase();
+        if let Some(rest) = rhs_lower.strip_prefix("nth=") {
+            if let Ok(idx) = rest.trim().parse::<usize>() {
+                nth = Some(idx);
+                working = left.trim().to_string();
+            }
+        }
+    }
+
+    // 2. Extract optional `:has-text(...)` pseudo-class (supports quoted or unquoted args)
+    let mut has_text: Option<String> = None;
+    let lower = working.to_ascii_lowercase();
+    if let Some(open_idx) = lower.find(":has-text(") {
+        let content_start = open_idx + ":has-text(".len();
+        let bytes = working.as_bytes();
+        let mut cursor = content_start;
+        let mut quote: Option<u8> = None;
+        let mut escaped = false;
+        let mut close_idx: Option<usize> = None;
+
+        while cursor < bytes.len() {
+            let b = bytes[cursor];
+            if escaped {
+                escaped = false;
+                cursor += 1;
+                continue;
+            }
+            match (quote, b) {
+                (Some(_), b'\\') => escaped = true,
+                (Some(q), c) if c == q => quote = None,
+                (None, b'"' | b'\'') => quote = Some(b),
+                (None, b')') => {
+                    close_idx = Some(cursor);
+                    break;
+                }
+                _ => {}
+            }
+            cursor += 1;
+        }
+
+        if let Some(end_paren) = close_idx {
+            let raw_arg = working[content_start..end_paren].trim();
+            let unquoted = match (raw_arg.as_bytes().first(), raw_arg.as_bytes().last()) {
+                (Some(b'"'), Some(b'"')) | (Some(b'\''), Some(b'\'')) if raw_arg.len() >= 2 => {
+                    &raw_arg[1..raw_arg.len() - 1]
+                }
+                _ => raw_arg,
+            };
+            let decoded = unquoted
+                .replace("\\\"", "\"")
+                .replace("\\'", "'")
+                .replace("\\\\", "\\");
+            has_text = Some(decoded);
+
+            let combined = format!("{}{}", &working[..open_idx], &working[end_paren + 1..]);
+            working = combined.trim().to_string();
+        }
+    }
+
+    let base = match working.is_empty() {
+        true => "*".to_string(),
+        false => working,
+    };
+
+    ClickSelectorSpec {
+        base,
+        has_text,
+        nth,
+    }
+}
+
 fn build_click_by_selector_js(selector: &str) -> String {
-    let payload = json!({ "selector": selector });
+    let spec = parse_click_selector_spec(selector);
+    let payload = json!({
+        "selector": selector,
+        "base": spec.base,
+        "has_text": spec.has_text,
+        "nth": spec.nth,
+    });
     format!(
         r#"(function() {{
             const p = {payload};
-            const nthMatch = /^(.*?)\s*>>\s*nth=(\d+)\s*$/i.exec(p.selector);
+            const collapseWs = s => {{
+                let out = '';
+                let prevWs = true;
+                const str = String(s || '');
+                for (let i = 0; i < str.length; i++) {{
+                    const ch = str[i];
+                    const isWs = ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+                    if (isWs) {{
+                        if (!prevWs) out += ' ';
+                        prevWs = true;
+                    }} else {{
+                        out += ch;
+                        prevWs = false;
+                    }}
+                }}
+                return out.trim().toLowerCase();
+            }};
             let target = null;
-            if (nthMatch) {{
-                const all = document.querySelectorAll(nthMatch[1].trim());
-                const idx = parseInt(nthMatch[2], 10);
-                target = idx >= 0 && idx < all.length ? all[idx] : null;
-            }} else {{
-                target = document.querySelector(p.selector);
+            try {{
+                if (p.has_text !== null || p.nth !== null) {{
+                    let matches = Array.from(document.querySelectorAll(p.base));
+                    if (p.has_text !== null) {{
+                        const want = collapseWs(p.has_text);
+                        matches = matches.filter(el => {{
+                            const txt = collapseWs(el.innerText || el.textContent || '');
+                            const aria = collapseWs((el.getAttribute && el.getAttribute('aria-label')) || '');
+                            return txt.includes(want) || aria.includes(want);
+                        }});
+                        if (matches.length > 1) {{
+                            const leafMatches = matches.filter(el => !matches.some(other => other !== el && el.contains(other)));
+                            if (leafMatches.length > 0) matches = leafMatches;
+                        }}
+                    }}
+                    const idx = p.nth !== null ? p.nth : 0;
+                    target = idx >= 0 && idx < matches.length ? matches[idx] : null;
+                }} else {{
+                    target = document.querySelector(p.base);
+                }}
+            }} catch (e) {{
+                return 'Error: Invalid selector "' + p.selector + '": ' + (e && e.message ? e.message : String(e));
             }}
             if (!target) return 'Error: Element matching selector "' + p.selector + '" not found in DOM';
             {JS_CLICK_DISPATCH_BODY}
@@ -1817,7 +1965,8 @@ fn build_hover_js(el: &AriaElement) -> String {
     let payload = json!({
         "ref": &el.ref_id,
         "tag": &el.tag,
-        "name": el.name.replace('"', "\\\""),
+        "name": &el.name,
+        "aria_label": el.attributes.get("aria-label").map(|s| s.as_str()).unwrap_or(""),
         "id": el.attributes.get("id").map(|s| s.as_str()).unwrap_or(""),
         "attr_name": el.attributes.get("name").map(|s| s.as_str()).unwrap_or(""),
         "href": el.attributes.get("href").map(|s| s.as_str()).unwrap_or(""),
@@ -1826,9 +1975,14 @@ fn build_hover_js(el: &AriaElement) -> String {
     format!(
         r#"(function() {{
             const p = {payload};
+            const norm = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const wantName = norm(p.name);
             let target = null;
             if (window.__minicode_page_agent && typeof window.__minicode_page_agent.resolveElement === 'function') {{
                 target = window.__minicode_page_agent.resolveElement(p.ref, p.name, null);
+            }}
+            if (!target && p.aria_label) {{
+                try {{ target = document.querySelector('[aria-label="' + CSS.escape(p.aria_label) + '"]'); }} catch (_) {{}}
             }}
             if (!target) {{
                 const candidates = Array.from(document.querySelectorAll(p.tag));
@@ -1836,7 +1990,11 @@ fn build_hover_js(el: &AriaElement) -> String {
                     if (p.id && el.id === p.id) return true;
                     if (p.attr_name && el.name === p.attr_name) return true;
                     if (p.href && el.getAttribute('href') === p.href) return true;
-                    if (el.innerText && el.innerText.trim().includes(p.name)) return true;
+                    if (wantName) {{
+                        const al = norm(el.getAttribute('aria-label'));
+                        const tx = norm(el.innerText);
+                        if (al === wantName || tx === wantName || (al && al.includes(wantName)) || (tx && tx.includes(wantName))) return true;
+                    }}
                     return false;
                 }}) || candidates[0];
             }}
@@ -2439,5 +2597,57 @@ mod tests {
         assert_eq!(steps[2], BatchStep::Snapshot {});
         assert_eq!(steps[3], BatchStep::Snapshot {});
         assert_eq!(steps[4], BatchStep::Snapshot {});
+    }
+
+    #[test]
+    fn test_build_click_js_dispatches_single_click_and_matches_aria_label() {
+        let mut attrs = std::collections::HashMap::new();
+        attrs.insert(
+            "aria-label".to_string(),
+            "frontend: UI components".to_string(),
+        );
+        let el = AriaElement {
+            ref_id: "@v12:e19".to_string(),
+            role: "button".to_string(),
+            name: "frontend: UI components".to_string(),
+            tag: "button".to_string(),
+            attributes: attrs,
+        };
+        let js = build_click_js(&el);
+        // Must NOT fire both dispatchEvent('click') and target.click() unconditionally
+        assert!(
+            !js.contains("'mouseup', 'click'"),
+            "JS_CLICK_DISPATCH_BODY must not fire duplicate click events"
+        );
+        assert!(js.contains("if (typeof target.click === 'function')"));
+        assert!(js.contains("aria-label"));
+        assert!(js.contains("frontend: UI components"));
+    }
+
+    #[test]
+    fn test_parse_click_selector_spec_supports_has_text_and_nth() {
+        let s1 = parse_click_selector_spec(
+            r#"#swarm button[aria-pressed="false"]:has-text("security")"#,
+        );
+        assert_eq!(s1.base, r#"#swarm button[aria-pressed="false"]"#);
+        assert_eq!(s1.has_text.as_deref(), Some("security"));
+        assert_eq!(s1.nth, None);
+
+        let s2 = parse_click_selector_spec(r#"button:has-text("Run") >> nth=1"#);
+        assert_eq!(s2.base, "button");
+        assert_eq!(s2.has_text.as_deref(), Some("Run"));
+        assert_eq!(s2.nth, Some(1));
+
+        let s3 = parse_click_selector_spec(r#":has-text('Continue')"#);
+        assert_eq!(s3.base, "*");
+        assert_eq!(s3.has_text.as_deref(), Some("Continue"));
+        assert_eq!(s3.nth, None);
+
+        let js = build_click_by_selector_js(
+            r#"#swarm button[aria-pressed="false"]:has-text("security")"#,
+        );
+        assert!(js.contains(r#""base":"#));
+        assert!(js.contains(r#""has_text":"security""#));
+        assert!(js.contains("document.querySelectorAll(p.base)"));
     }
 }

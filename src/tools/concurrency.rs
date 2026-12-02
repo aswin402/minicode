@@ -311,7 +311,9 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "vault_bundle_load"
         | "vault_bundle_create"
         | "vault_ingest_source"
-        | "vault_sleep" => ToolSafetyLevel::Mutating,
+        | "vault_sleep"
+        | "vault_seek"
+        | "vault_export" => ToolSafetyLevel::Mutating,
 
         // Fail-safe default: treat any unrecognized tool as Mutating barrier
         _ => ToolSafetyLevel::Mutating,
@@ -319,23 +321,33 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
 }
 
 /// Classifies a tool call using both tool name and JSON arguments so multi-action tools
-/// (`project_brain`) allow read-only actions (`list`, `read`, `search`, `validate`) to run
-/// concurrently while write actions (`init`, `bootstrap`, `create`, `update_truth`,
-/// `append_timeline`) remain sequential `Mutating` barriers.
+/// (`project_brain`, `vault_seek`) allow read-only actions to run concurrently while write
+/// actions remain sequential `Mutating` barriers.
 pub fn classify_tool_with_args(name: &str, args: &serde_json::Value) -> ToolSafetyLevel {
     let canonical = crate::tools::meta::canonical_name(name);
-    if canonical == "project_brain" {
-        let action = args
-            .get("action")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        return if matches!(action, "list" | "read" | "search" | "validate") {
-            ToolSafetyLevel::ReadOnly
-        } else {
-            ToolSafetyLevel::Mutating
-        };
+    match canonical {
+        "project_brain" => {
+            let action = args
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            match action {
+                "list" | "read" | "search" | "validate" => ToolSafetyLevel::ReadOnly,
+                _ => ToolSafetyLevel::Mutating,
+            }
+        }
+        "vault_seek" => {
+            let apply = args
+                .get("apply")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            match apply {
+                true => ToolSafetyLevel::Mutating,
+                false => ToolSafetyLevel::ReadOnly,
+            }
+        }
+        _ => classify_tool(canonical),
     }
-    classify_tool(canonical)
 }
 
 /// Declarative capability bitflags describing tool behavior so agent-loop hooks and

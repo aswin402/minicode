@@ -915,13 +915,8 @@ impl ContinualSkillHarvester {
 
         let mut triggers: BTreeSet<String> = BTreeSet::new();
         triggers.insert(gotcha.context_scope.to_ascii_lowercase());
-        for tok in gotcha
-            .trigger
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .filter(|t| t.len() >= 4)
-            .take(4)
-        {
-            triggers.insert(tok.to_ascii_lowercase());
+        for tok in extract_high_signal_triggers(&gotcha.trigger, 5) {
+            triggers.insert(tok);
         }
 
         let entry_bullet = format!(
@@ -1075,6 +1070,51 @@ impl ContinualSkillHarvester {
             );
         }
     }
+}
+
+/// Sorted generic noise tokens excluded from auto-harvested skill triggers so BM25F matching
+/// stays sharp on real diagnostic rule IDs, symbols, and framework concepts.
+const HARVEST_TRIGGER_NOISE: &[&str] = &[
+    "between", "code", "command", "error", "errors", "exit", "exited", "fail", "failed", "failure",
+    "file", "files", "from", "line", "only", "script", "status", "that", "this", "when", "with",
+    "works",
+];
+
+/// Extracts high-signal diagnostic triggers (prioritizing rule identifiers like
+/// `react-refresh/only-export-components` or compiler codes like `e0597`, while skipping generic
+/// shell/runner noise words). Pure lexical tokenizer — zero regexes.
+fn extract_high_signal_triggers(trigger_text: &str, max_count: usize) -> Vec<String> {
+    let mut ranked: Vec<(u8, String)> = Vec::new();
+    for raw in trigger_text.split_whitespace() {
+        let cleaned = raw
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '/'))
+            .to_ascii_lowercase();
+        if cleaned.len() < 4 || cleaned.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if HARVEST_TRIGGER_NOISE
+            .binary_search(&cleaned.as_str())
+            .is_ok()
+        {
+            continue;
+        }
+        let score = if cleaned.contains('/') || cleaned.contains('-') || cleaned.contains('_') {
+            3
+        } else if cleaned.chars().any(|c| c.is_ascii_digit()) {
+            2
+        } else {
+            1
+        };
+        if !ranked.iter().any(|(_, existing)| existing == &cleaned) {
+            ranked.push((score, cleaned));
+        }
+    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    ranked
+        .into_iter()
+        .take(max_count)
+        .map(|(_, tok)| tok)
+        .collect()
 }
 
 fn summarize_file_list(files: &[String]) -> String {
@@ -1684,5 +1724,23 @@ mod tests {
             extract_structural_module_tag(Path::new("crates/minibrowse/src/lib.rs")).as_deref(),
             Some("minibrowse")
         );
+    }
+
+    #[test]
+    fn test_extract_high_signal_triggers_prioritizes_rule_ids_and_drops_generic_noise() {
+        let triggers = extract_high_signal_triggers(
+            "15:14 error Fast refresh only works when a file only exports components react-refresh/only-export-components",
+            4,
+        );
+        assert_eq!(
+            triggers.first().map(String::as_str),
+            Some("react-refresh/only-export-components")
+        );
+        for noise in ["error", "exited", "script", "only", "when", "file", "works"] {
+            assert!(
+                !triggers.iter().any(|t| t == noise),
+                "generic noise token `{noise}` leaked into triggers: {triggers:?}"
+            );
+        }
     }
 }

@@ -5,6 +5,7 @@ pub mod evaluator;
 pub mod models;
 pub mod optimizer;
 pub mod ranking;
+pub mod seeker;
 pub mod skillspector;
 pub mod store;
 
