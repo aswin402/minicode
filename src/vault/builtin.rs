@@ -2819,7 +2819,7 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
     },
     BuiltinBundleDef {
         name: "fullstack-specialists-suite",
-        description: "Curated polyglot, framework, infrastructure, API, architecture, data/ML, and critical-reasoning specialist suite from Jeffallan/claude-skills (including The Fool 5-mode adversarial reviewer and Common-Ground).",
+        description: "Complete polyglot, framework, infrastructure, AI/LLM, testing, debugging, security, and critical-reasoning specialist suite from Jeffallan/claude-skills (38 built-in specialists including Rails, Flask, Spark, Embedded, Prompt/LLM/Fine-Tuning, Cloud Architect, Test Master, Debugging Wizard, Secure Code Guardian, and The Fool).",
         category: "fullstack",
         skills: &[
             "typescript",
@@ -2834,6 +2834,8 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "php-laravel",
             "nestjs",
             "django",
+            "rails",
+            "flask",
             "vue",
             "nuxt",
             "angular",
@@ -2845,9 +2847,18 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "architecture-designer",
             "kubernetes",
             "terraform",
+            "cloud-architect",
             "devops-cicd",
             "playwright",
             "data-ml",
+            "spark-engineer",
+            "embedded-systems",
+            "prompt-engineer",
+            "llm-architect",
+            "fine-tuning-expert",
+            "test-master",
+            "debugging-wizard",
+            "secure-code-guardian",
             "the-fool",
             "common-ground",
         ],
@@ -2856,6 +2867,11 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "typescript",
             "python",
             "golang",
+            "rails",
+            "flask",
+            "spark",
+            "embedded",
+            "llm-architect",
             "kubernetes",
             "terraform",
             "graphql",
@@ -2866,18 +2882,26 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
     },
     BuiltinBundleDef {
         name: "awesome-dev-workflows-suite",
-        description: "High-signal engineering workflow skills curated from ComposioHQ/awesome-claude-skills: Changelog Generator, Backward Root-Cause Tracing, Condition-Based Waiting, AWS Cloud/CDK, Evidence-Backed Technical Writing, Safe File Organization, plus MCP Builder, Webapp Testing, and TDD.",
+        description: "Complete engineering, document & visualization workflow suite curated from ComposioHQ/awesome-claude-skills + anthropics/skills: Frontend Design, Changelog Generator, Root-Cause Tracing, Condition-Based Waiting, AWS Cloud/CDK, D3.js Visualization, Content Research Writer, Meeting Insights Analyzer, Markdown-to-EPUB, File Organizer, MCP Builder, Webapp Testing, Web Artifacts Builder, and Office docs (docx/pdf/pptx/xlsx).",
         category: "workflow",
         skills: &[
+            "frontend-design",
             "changelog-generator",
             "root-cause-tracing",
             "condition-based-waiting",
             "aws-cloud",
+            "d3-visualization",
             "content-research-writer",
+            "meeting-insights-analyzer",
+            "markdown-to-epub",
             "file-organizer",
             "mcp-builder",
             "webapp-testing",
             "web-artifacts-builder",
+            "docx",
+            "pdf",
+            "pptx",
+            "xlsx",
             "tdd-workflow",
             "systematic-debugging",
             "finishing-a-development-branch",
@@ -2885,10 +2909,14 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
         tags: &[
             "composio",
             "awesome-claude-skills",
+            "frontend-design",
             "changelog",
             "root-cause",
             "flaky-tests",
             "aws",
+            "d3",
+            "epub",
+            "meetings",
             "writing",
             "file-organizer",
         ],
@@ -4109,6 +4137,158 @@ mod tests {
                 "Prompt {:?} should auto-activate '{}', got: {:?}",
                 prompt,
                 expected_skill,
+                active
+            );
+        }
+    }
+
+    #[test]
+    fn test_anthropic_frontend_design_and_embedded_md_jeffallan_composio_skills() {
+        // 1. Verify upgraded Anthropic frontend-design SKILL.md (v3.0.0) & all 14 newly embedded .md skills
+        let frontend = find_builtin_skill("frontend-design").expect("frontend-design");
+        assert!(frontend.instructions.contains("anthropics/skills"));
+        assert!(frontend.instructions.contains("design_system"));
+        assert!(frontend.instructions.contains("design_audit"));
+
+        let embedded_md_skills = [
+            "frontend-design",
+            "rails",
+            "flask",
+            "spark-engineer",
+            "embedded-systems",
+            "prompt-engineer",
+            "llm-architect",
+            "fine-tuning-expert",
+            "cloud-architect",
+            "test-master",
+            "debugging-wizard",
+            "secure-code-guardian",
+            "d3-visualization",
+            "meeting-insights-analyzer",
+            "markdown-to-epub",
+        ];
+        for name in embedded_md_skills {
+            let s = find_builtin_skill(name)
+                .unwrap_or_else(|| panic!("Missing embedded SKILL.md in MiniVault: {name}"));
+            assert!(
+                crate::tools::minikit::builtin_skills::find_builtin_skill(name).is_some(),
+                "Missing embedded SKILL.md in MiniKit: {name}"
+            );
+            let report = crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+            assert_eq!(
+                report.recommendation,
+                crate::vault::skillspector::InstallRecommendation::Safe,
+                "Embedded SKILL.md '{name}' failed SkillSpector gate: {:?}",
+                report.findings
+            );
+        }
+
+        // 2. Verify stack-token auto-activation (Flask + D3 + Rails glob) and zero bloat on fresh workspace
+        let ws = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            ws.path().join("requirements.txt"),
+            "flask==3.0.0\npyspark==3.5.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.path().join("package.json"),
+            r#"{"name":"viz","dependencies":{"d3":"^7.9.0"}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(ws.path().join("config")).unwrap();
+        std::fs::write(
+            ws.path().join("config/routes.rb"),
+            "Rails.application.routes.draw {}\n",
+        )
+        .unwrap();
+        let store = crate::vault::store::VaultStore::new(ws.path())
+            .with_custom_global_vault(ws.path().join("global"));
+        let synced = store.sync_project_active_skills(&["config/routes.rb"]);
+        assert!(synced.contains(&"flask".to_string()));
+        assert!(synced.contains(&"spark-engineer".to_string()));
+        assert!(synced.contains(&"d3-visualization".to_string()));
+        assert!(synced.contains(&"rails".to_string()));
+
+        let empty_ws = tempfile::tempdir().expect("tempdir");
+        let empty_store = crate::vault::store::VaultStore::new(empty_ws.path())
+            .with_custom_global_vault(empty_ws.path().join("global"));
+        let empty_synced = empty_store.sync_project_active_skills::<&str>(&[]);
+        for name in embedded_md_skills {
+            assert!(
+                !empty_synced.contains(&name.to_string()),
+                "Fresh workspace should not eagerly sync '{name}'"
+            );
+        }
+
+        // 3. Verify natural-language zero-command BM25F auto-activation
+        for (prompt, expected) in [
+            (
+                "Use frontend-design to craft a distinctive editorial landing page without generic fonts",
+                "frontend-design",
+            ),
+            (
+                "Optimize ActiveRecord N+1 queries and Hotwire Turbo Frames in our Ruby on Rails app",
+                "rails",
+            ),
+            (
+                "Structure a Flask application factory with modular Blueprints and Gunicorn",
+                "flask",
+            ),
+            (
+                "Eliminate PySpark data skew and Python UDF overhead using Spark SQL broadcast joins",
+                "spark-engineer",
+            ),
+            (
+                "Write a zero-heap STM32 FreeRTOS DMA ISR driver with volatile MMIO registers",
+                "embedded-systems",
+            ),
+            (
+                "Design a golden eval set and structured prompt engineering rubric defending against prompt injection",
+                "prompt-engineer",
+            ),
+            (
+                "Design a production llm-architect gateway with model routing, token budgets, and observability",
+                "llm-architect",
+            ),
+            (
+                "Run QLoRA PEFT fine-tuning with dataset deduplication and contamination guards",
+                "fine-tuning-expert",
+            ),
+            (
+                "Design a multi-cloud landing zone with FinOps governance and RPO/RTO disaster recovery",
+                "cloud-architect",
+            ),
+            (
+                "Build a test-master property-based and contract testing pyramid for our API",
+                "test-master",
+            ),
+            (
+                "Use git bisect, CPU flamegraphs, and heap snapshots to isolate this deadlock and memory leak",
+                "debugging-wizard",
+            ),
+            (
+                "Audit our auth endpoints with secure-code-guardian against IDOR, SSRF, XSS, and SQL injection",
+                "secure-code-guardian",
+            ),
+            (
+                "Build an interactive responsive D3.js treemap and force graph chart with d3-visualization",
+                "d3-visualization",
+            ),
+            (
+                "Analyze this meeting transcript with meeting-insights-analyzer to extract action items and decisions",
+                "meeting-insights-analyzer",
+            ),
+            (
+                "Convert our Markdown manuscript folder to a validated EPUB3 ebook using pandoc markdown-to-epub",
+                "markdown-to-epub",
+            ),
+        ] {
+            let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            assert!(
+                active.iter().any(|s| s == expected),
+                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                prompt,
+                expected,
                 active
             );
         }

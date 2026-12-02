@@ -1,62 +1,53 @@
 ---
 name: frontend-design
-description: "Design and build distinctive, production-grade frontend interfaces, landing pages, dashboards, and interactive web applications with editorial typography, curated color palettes, tactile motion, and clean modular architecture."
+description: "Create distinctive, production-grade frontend interfaces, web apps, landing pages, and dashboards with high aesthetic craft (anthropics/skills/frontend-design): committed visual direction, non-commodity typography, cohesive CSS-variable palettes, grid-breaking spatial composition, restrained high-impact motion, and zero AI slop."
 kind: "workflow"
 category: "frontend"
 globs: ["**/*.tsx", "**/*.jsx", "**/*.html", "**/*.css", "**/*.vue", "**/*.svelte"]
-triggers: ["landing page", "frontend", "ui", "ux", "design", "css", "layout", "responsive", "website", "dashboard", "page"]
+triggers: ["frontend-design", "landing page", "frontend", "ui", "ux", "design", "css", "layout", "responsive", "website", "dashboard", "page", "distinctive ui"]
+allowed_tools: ["design_system", "design_audit", "design_motion", "block_palettes", "block_search", "block_scaffold", "browser_navigate", "browser_screenshot", "browser_qa_audit", "read_file", "write_file", "patch_file"]
 metadata:
-  version: 2.0.0
+  version: 3.0.0
+  source: "anthropics/skills/skills/frontend-design/SKILL.md"
 ---
 
-# Frontend Design & Aesthetic Engineering
+# Frontend Design & Distinctive Aesthetic Craft (`anthropics/skills`)
 
-Build distinctive, memorable, production-grade user interfaces that avoid generic AI templates. Every interface must have a clear aesthetic point of view, cohesive color tokens, editorial typography, and interactive polish.
-
----
-
-## 1. Aesthetic Direction & Design Tokens
-
-Before writing component markup, establish a cohesive visual language:
-- **Palette Selection (`block_palettes`)**: Query `block_palettes` for curated industry-specific color palettes (surface backgrounds, elevated cards, muted borders, primary/accent tokens, semantic status colors) and inject CSS custom properties (`--bg-primary`, `--surface-elevated`, `--border-subtle`, `--accent-primary`) in your global stylesheet.
-- **Component Accelerators (`block_search` & `block_scaffold`)**: Search `block_search` for production-tested UI patterns (hero sections, bento grids, pricing matrices, testimonials, interactive navbars) and adapt them to the project's domain rather than writing boilerplate from scratch.
-- **Intentional Theme Polarity**:
-  - **High-Craft Dark UI**: Deep carbon/obsidian canvas (`#090A0F` to `#0D1117`), elevated slate surfaces (`#131722`) with `1px solid rgba(255,255,255,0.08)` hairline borders, crisp alabaster primary text (`#F8FAFC`), and cool slate muted text (`#94A3B8`).
-  - **Editorial Light UI**: Warm ivory/alabaster canvas (`#FAF8F5` or `#F8FAFC`), pure surface cards (`#FFFFFF`) with subtle border (`#E2E8F0`), deep ink text (`#0F172A`), and restrained accent highlights.
+Create distinctive, memorable, production-grade frontend interfaces that avoid generic AI templates ("AI slop"). Implement real, working code with exceptional attention to aesthetic direction, typography, color cohesion, spatial composition, and visual craft.
 
 ---
 
-## 2. Typography & Scannable Hierarchy
-
-- **Font Pairing**: Pair an expressive display/geometric heading font (`Space Grotesk`, `Plus Jakarta Sans`, `Syne`, `Outfit`, or `Instrument Serif`) with a highly legible UI body font (`Inter`, `DM Sans`) and a crisp monospace font (`JetBrains Mono`, `Fira Code`) for metrics, code, and badges.
-- **Scale & Tracking**:
-  - Hero Headline: `clamp(2.5rem, 5vw, 4.25rem)`, `font-weight: 700–800`, tight tracking (`-0.03em`), line-height `1.08`.
-  - Section Header: `clamp(1.75rem, 3vw, 2.5rem)`, `font-weight: 700`, tracking `-0.02em`.
-  - Eyebrow / Kicker Badge: `0.75rem` (`12px`), uppercase, letter-spacing `0.08em`, monospace or semi-bold, pill container with subtle border.
-  - Body Copy: `1rem–1.125rem` (`16px–18px`), line-height `1.65`, constrained to `60ch–70ch` max-width for effortless reading.
-- **Numeric Discipline**: Always apply `tabular-nums` (`font-variant-numeric: tabular-nums`) to counters, pricing tables, live metrics, and timestamps.
+## 1. Design Thinking Before Writing Code
+Before generating markup or styles, understand the domain and commit to a **BOLD, intentional aesthetic direction**:
+- **Purpose & Audience**: Name the exact problem this interface solves and who uses it every day.
+- **Committed Tone**: Pick one concrete aesthetic register rather than bland corporate defaults — e.g., *brutally minimal*, *editorial/magazine*, *Swiss technical datasheet*, *retro-futuristic*, *organic/natural*, *luxury/refined*, *warm archival daylight*, or *industrial/utilitarian*.
+- **Anchor Tokens First**: Ground in workspace `DESIGN.md`, apply one of 18 WCAG-verified presets via `design_system(action="apply_preset", ...)` or deal a trade-aware brief with `design_system(action="deal", variance=..., motion=..., density=...)`, and browse `block_palettes` / `block_search` for production-tested primitives.
+- **Differentiation**: Decide the ONE unforgettable element or live interactive product fragment (`data-ui="true"`) someone will immediately remember.
 
 ---
 
-## 3. Spatial Architecture & Viewport Budget
-
-- **Above-the-Fold Discipline**: Maximum 2 distinct component groups visible without scrolling (e.g., Sticky Glass Navbar + Hero Split/Centered Section). Never stack multiple heavy banners above the fold.
-- **Fixed Navbar Clearance**: When using a `fixed` or `sticky` top navigation bar (`h-16` / `64px` or `h-20` / `80px`), always give the hero section sufficient top padding (`pt-28` to `pt-36` / `112px–144px`) so the headline or eyebrow badge never collides with the header.
-- **Bento Grids & Card Density**:
-  - Maximum 3–4 data points per card (Icon/Badge, Title, 2-line description, optional metric or micro-preview).
-  - Maximum 3 cards in a single desktop row (`grid-cols-1 md:grid-cols-2 lg:grid-cols-3`, `gap-6` / `24px`).
-  - Maintain at least 25% open canvas/whitespace across the viewport (`py-20` to `py-28` vertical section rhythm).
-- **Performant Ambient Glows**: Use lightweight CSS `radial-gradient(...)` backgrounds for atmospheric depth instead of oversized `filter: blur(128px)` DOM nodes that cause GPU repaint lag and text contrast washout.
+## 2. Distinctive Typography (Never Commodity Defaults)
+- **Reject Generic Defaults**: Avoid defaulting to overused fonts (`Inter`, `Roboto`, `Arial`, generic `system-ui`) unless explicitly dictated by an existing design system.
+- **Characterful Pairings**: Pair an expressive display font (`Instrument Serif`, `Fraunces`, `Syne`, `Space Grotesk`, `Bricolage Grotesque`, `Newsreader`, `Plus Jakarta Sans`) with a refined readable body font (`Source Sans 3`, `IBM Plex Sans`, `DM Sans`, `Satoshi`, `Geist`) and a crisp monospace (`JetBrains Mono`, `IBM Plex Mono`, `Fira Code`) for code, IDs, and metrics.
+- **Scale, Tracking & Numerics**:
+  - Hero Headline: `clamp(2.5rem, 5vw, 4.5rem)`, tight tracking (`-0.03em`), line-height `1.0–1.08`, max 2 rendered lines above the fold.
+  - Body Copy: `1rem–1.125rem`, line-height `1.6–1.65`, constrained to `55ch–68ch` measure.
+  - Always apply `font-variant-numeric: tabular-nums` to counters, pricing tables, metrics, and timestamps.
 
 ---
 
-## 4. Interactive Craft & Functional Completeness
+## 3. Color Cohesion, Atmospheric Depth & Spatial Composition
+- **Dominant + Sharp Accent Discipline**: Build 85% quiet ground + 10% elevated surface (`1px` structural hairline border) + <= 5% single decisive accent via CSS custom properties (`:root` / Tailwind v4 `@theme`). Never reach for clichés like purple-on-white gradients or `bg-clip-text text-transparent` headings.
+- **Unexpected Spatial Composition**: Break cookie-cutter 3-column icon-in-a-circle card grids with intentional asymmetry (`5/7` editorial splits, `8/4` bento layouts, hairline specification grids, generous negative space or controlled operational density) while preserving symmetric outer viewport margins and equal card heights per row.
+- **Atmospheric Texture Over Flat Chrome**: Create depth via layered luminance steps, subtle CSS `radial-gradient` light pools, fine grid hairlines, or delicate noise/grain — never oversized `filter: blur(128px)` DOM blobs that cause repaint lag.
+- **Fixed Navbar Clearance**: Always give hero sections sufficient top clearance (`pt-28` to `pt-36`) under sticky/fixed headers so content never collides with navigation.
 
-- **Real Interactive State**: Every filter tab, billing toggle (Monthly/Annual), interactive demo control, command palette, or modal trigger MUST be wired to real state (`useState` / reactive state) with visible feedback.
-- **Micro-Interactions**:
-  - Cards: Subtle border luminance shift and `translateY(-2px)` lift on `:hover` (`transition-[border-color,transform] duration-200`).
-  - Buttons: Clear `:hover`, `:focus-visible` (`ring-2 ring-offset-2`), and `:active` (`scale-[0.98]`) states.
-- **Iconography Hygiene**:
-  - Use `lucide-react` (or inline SVG) for interface icons (`Terminal`, `Cpu`, `Sparkles`, `Shield`, `Zap`, `Check`, `ArrowRight`).
-  - **NEVER import deprecated brand icons** (`Github`, `Twitter`, `Linkedin`, `Discord`, `Slack`) from `lucide-react` — they do not exist in modern `lucide-react` releases and will crash TypeScript compilation. Always render brand/social logos as clean inline `<svg viewBox="0 0 24 24">` components.
-- **Modular Component Architecture**: Split complex pages into focused section components under `src/components/` (`Navbar.tsx`, `HeroSection.tsx`, `BentoFeatures.tsx`, `InteractiveDemo.tsx`, `PricingSection.tsx`, `Footer.tsx`), keeping each file under 200 lines.
+---
+
+## 4. Restrained, High-Impact Motion & Implementation Craft
+- **One Orchestrated Moment Over Scattered Noise**: Focus motion budget on one high-impact entrance choreography (staggered reveals with `animation-delay` or `design_motion` RK4 springs) and crisp state feedback (`transform`, `opacity` only — never `transition-all`) rather than bouncing every card. Always honor `@media (prefers-reduced-motion: reduce)`.
+- **Match Complexity to Vision**: Maximalist or creative briefs deserve bespoke interactive canvases and layered choreography; minimalist or utilitarian dashboards demand razor-sharp alignment, keyboard speed, and restraint.
+- **Icon & Component Discipline**:
+  - Use clean inline `<svg viewBox="0 0 24 24">` for brand logos (never import deprecated brand icons like `Github`/`Twitter`/`Linkedin` from `lucide-react`).
+  - Keep components modular (`< ~200` lines per file) with real working interactive state (tabs, filters, toggles, calculators, drawers).
+- **Mandatory Verification Gate**: Before shipping, run `design_audit(action="gate")`, `design_audit(action="checklist")`, and verify desktop (`1440px`) + mobile (`390px`) layouts in `MiniBrowse` (`browser_qa_audit` + `browser_screenshot`).

@@ -614,4 +614,51 @@ Use this skill to eliminate sycophancy, surface blind spots, and stress-test arc
 4. **Hardened Synthesis**: Propose concrete mitigations, kill criteria, or lightweight verification experiments and record accepted architectural invariants with `record_decision`.
 "#,
     },
+    // =========================================================================
+    // 5. Additional Jeffallan/claude-skills Specialists (Embedded .md via include_str!)
+    // =========================================================================
+    BuiltinSkillDef {
+        name: "rails",
+        content: include_str!("../../tools/minikit/builtin_skills/rails/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "flask",
+        content: include_str!("../../tools/minikit/builtin_skills/flask/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "spark-engineer",
+        content: include_str!("../../tools/minikit/builtin_skills/spark-engineer/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "embedded-systems",
+        content: include_str!("../../tools/minikit/builtin_skills/embedded-systems/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "prompt-engineer",
+        content: include_str!("../../tools/minikit/builtin_skills/prompt-engineer/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "llm-architect",
+        content: include_str!("../../tools/minikit/builtin_skills/llm-architect/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "fine-tuning-expert",
+        content: include_str!("../../tools/minikit/builtin_skills/fine-tuning-expert/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "cloud-architect",
+        content: include_str!("../../tools/minikit/builtin_skills/cloud-architect/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "test-master",
+        content: include_str!("../../tools/minikit/builtin_skills/test-master/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "debugging-wizard",
+        content: include_str!("../../tools/minikit/builtin_skills/debugging-wizard/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "secure-code-guardian",
+        content: include_str!("../../tools/minikit/builtin_skills/secure-code-guardian/SKILL.md"),
+    },
 ];

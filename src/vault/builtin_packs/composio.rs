@@ -152,4 +152,21 @@ always_apply: false
 4. **Verify Zero Regressions**: Run the workspace build, linter, and test suite (`power_verify`) after moving files to prove zero broken imports or missing assets.
 "#,
     },
+    // =========================================================================
+    // Additional ComposioHQ/awesome-claude-skills Workflows (Embedded .md via include_str!)
+    // =========================================================================
+    BuiltinSkillDef {
+        name: "d3-visualization",
+        content: include_str!("../../tools/minikit/builtin_skills/d3-visualization/SKILL.md"),
+    },
+    BuiltinSkillDef {
+        name: "meeting-insights-analyzer",
+        content: include_str!(
+            "../../tools/minikit/builtin_skills/meeting-insights-analyzer/SKILL.md"
+        ),
+    },
+    BuiltinSkillDef {
+        name: "markdown-to-epub",
+        content: include_str!("../../tools/minikit/builtin_skills/markdown-to-epub/SKILL.md"),
+    },
 ];

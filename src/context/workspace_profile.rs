@@ -1343,6 +1343,10 @@ fn expand_canonical_ecosystem_aliases(tokens: &mut HashSet<String>) {
             ],
             "lottie-motion-design",
         ),
+        (&["rails", "railties"], "rails"),
+        (&["flask"], "flask"),
+        (&["pyspark"], "spark-engineer"),
+        (&["d3", "d3-scale", "d3-selection"], "d3-visualization"),
     ];
     for (variants, canonical) in CANONICAL_PACKAGE_ALIASES {
         if variants.iter().any(|v| tokens.contains(*v)) {
