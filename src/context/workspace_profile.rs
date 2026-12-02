@@ -766,6 +766,7 @@ impl WorkspaceProfile {
             ("build.gradle", "java-spring"),
             ("build.gradle.kts", "kotlin"),
             ("artisan", "php-laravel"),
+            ("Motion.md", "openmotion"),
         ] {
             if workspace_root.join(file_marker).exists() {
                 tokens.insert(token.to_string());

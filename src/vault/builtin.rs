@@ -2913,6 +2913,103 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "discipline",
         ],
     },
+    BuiltinBundleDef {
+        name: "effective-html-suite",
+        description: "Complete plannotator/effective-html single-file browser artifact suite: HTML Hub (html), Low-Fidelity Wireframes (html-wireframe), Clickable Prototypes (html-prototype), Visual Roadmaps (html-plan), SVG Architecture Diagrams (html-diagram), Big Pics Little Words, One-Pagers, and Design Artifact direction.",
+        category: "frontend",
+        skills: &[
+            "html",
+            "html-wireframe",
+            "html-prototype",
+            "html-plan",
+            "html-diagram",
+            "big-pics-little-words",
+            "one-pager",
+            "design-artifact",
+        ],
+        tags: &[
+            "effective-html",
+            "html",
+            "wireframe",
+            "prototype",
+            "diagram",
+            "one-pager",
+            "roadmap",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "taste-frontend-suite",
+        description: "Complete leonxlnx/taste-skill v2.1 anti-slop frontend craft suite paired with MiniCode's native Rust Taste dealer & MiniBrowse geometry finish-gates: Core UI Taste (design-taste-frontend), Minimalist Editorial UI (minimalist-ui), Safe Project Redesigns (redesign-existing-projects), and High-End Visual Polish (high-end-visual-design).",
+        category: "frontend",
+        skills: &[
+            "design-taste-frontend",
+            "minimalist-ui",
+            "redesign-existing-projects",
+            "high-end-visual-design",
+            "frontend-design",
+        ],
+        tags: &[
+            "taste-skill",
+            "anti-slop",
+            "frontend",
+            "minimalist",
+            "redesign",
+            "visual-design",
+            "art-direction",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "openmotion-studio-suite",
+        description: "Complete nexu-io/openmotion HTML/CSS/JS programmatic video & motion studio suite: Motion.md Core Studio (openmotion), Creative Director (openmotion-director), Safe-Area Visual Design (openmotion-design), Production & Export (openmotion-production), Reference Video Recreation (openmotion-recreate), and Browser Game Studio (openmotion-game), paired with GSAP.",
+        category: "creative",
+        skills: &[
+            "openmotion",
+            "openmotion-director",
+            "openmotion-design",
+            "openmotion-production",
+            "openmotion-recreate",
+            "openmotion-game",
+            "gsap",
+            "gsap-timeline",
+        ],
+        tags: &[
+            "openmotion",
+            "motion.md",
+            "video",
+            "motion-graphics",
+            "storyboard",
+            "game-studio",
+            "gsap",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "mattpocock-engineering-suite",
+        description: "Complete mattpocock/skills real-engineer workflow suite: Decision-Tree Grilling (grill-me), Deep-Module Architecture Survey (improve-codebase-architecture), Codebase & Interface Design (codebase-design), Domain Modeling & Ubiquitous Language (domain-modeling), Problem-First Specs (to-spec), Vertical-Slice Issues (to-issues), Vertical-Slice TDD (tdd-vertical-slices), Session Handoff (handoff), Wayfinder, and Active-Recall Teaching (teach).",
+        category: "quality",
+        skills: &[
+            "grill-me",
+            "improve-codebase-architecture",
+            "codebase-design",
+            "domain-modeling",
+            "to-spec",
+            "to-issues",
+            "tdd-vertical-slices",
+            "handoff",
+            "wayfinder",
+            "teach",
+        ],
+        tags: &[
+            "mattpocock",
+            "grill-me",
+            "deep-modules",
+            "domain-modeling",
+            "to-spec",
+            "to-issues",
+            "vertical-slices",
+            "tdd",
+            "handoff",
+        ],
+    },
 ];
 
 /// Returns all built-in bundles as `VaultBundle` items.
@@ -3428,5 +3525,135 @@ mod tests {
             "Expected root-cause-tracing auto-activation, got: {:?}",
             trace_active
         );
+    }
+
+    #[test]
+    fn test_native_effective_html_taste_openmotion_and_mattpocock_packs() {
+        // 1. Verify all 4 new bundles exist and every referenced skill resolves
+        for bundle_name in [
+            "effective-html-suite",
+            "taste-frontend-suite",
+            "openmotion-studio-suite",
+            "mattpocock-engineering-suite",
+        ] {
+            let bundle = find_builtin_bundle(bundle_name)
+                .unwrap_or_else(|| panic!("Missing built-in bundle: {bundle_name}"));
+            assert!(!bundle.skills.is_empty());
+            for skill_name in &bundle.skills {
+                assert!(
+                    find_builtin_skill(skill_name).is_some(),
+                    "Bundle '{bundle_name}' references missing skill '{skill_name}'"
+                );
+            }
+        }
+
+        // 2. Verify all 28 new skills exist in MiniVault + MiniKit and pass SkillSpector `Safe`
+        let new_packs: &[&[BuiltinSkillDef]] = &[
+            crate::vault::builtin_packs::effective_html::EFFECTIVE_HTML_PACK_SKILLS,
+            crate::vault::builtin_packs::taste::TASTE_PACK_SKILLS,
+            crate::vault::builtin_packs::openmotion::OPENMOTION_PACK_SKILLS,
+            crate::vault::builtin_packs::mattpocock::MATTPOCOCK_PACK_SKILLS,
+        ];
+        let mut count = 0usize;
+        for pack in new_packs {
+            for def in *pack {
+                count += 1;
+                let s = find_builtin_skill(def.name)
+                    .unwrap_or_else(|| panic!("Missing pack skill in MiniVault: {}", def.name));
+                assert!(
+                    crate::tools::minikit::builtin_skills::find_builtin_skill(def.name).is_some(),
+                    "Missing pack skill in MiniKit adapter: {}",
+                    def.name
+                );
+                let report =
+                    crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+                assert_eq!(
+                    report.recommendation,
+                    crate::vault::skillspector::InstallRecommendation::Safe,
+                    "Built-in skill '{}' failed SkillSpector gate: {:?}",
+                    def.name,
+                    report.findings
+                );
+            }
+        }
+        assert_eq!(count, 28, "Expected 28 skills across the 4 new packs");
+
+        // 3. Verify `Motion.md` workspace auto-activates `openmotion` via set-inclusion (and not on non-motion repos)
+        let motion_ws = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            motion_ws.path().join("Motion.md"),
+            "# Product Launch Reel\n1920x1080 60fps\n",
+        )
+        .unwrap();
+        let motion_store = crate::vault::store::VaultStore::new(motion_ws.path())
+            .with_custom_global_vault(motion_ws.path().join("global"));
+        let motion_synced = motion_store.sync_project_active_skills::<&str>(&[]);
+        assert!(
+            motion_synced.contains(&"openmotion".to_string()),
+            "Workspace with Motion.md should auto-sync `openmotion`, got: {:?}",
+            motion_synced
+        );
+
+        let empty_ws = tempfile::tempdir().expect("tempdir");
+        let empty_store = crate::vault::store::VaultStore::new(empty_ws.path())
+            .with_custom_global_vault(empty_ws.path().join("global"));
+        let empty_synced = empty_store.sync_project_active_skills::<&str>(&[]);
+        assert!(!empty_synced.contains(&"openmotion".to_string()));
+        assert!(!empty_synced.contains(&"html-wireframe".to_string()));
+        assert!(!empty_synced.contains(&"grill-me".to_string()));
+
+        // 4. Verify Reference Routing Tables on hubs (`html`, `design-taste-frontend`, `openmotion`)
+        for hub in ["html", "design-taste-frontend", "openmotion"] {
+            let s = find_builtin_skill(hub).expect("hub skill");
+            assert!(
+                s.instructions.contains("## Reference Routing Table"),
+                "Hub skill '{hub}' should expose a Reference Routing Table"
+            );
+        }
+
+        // 5. Verify zero-command BM25F automatic activation on natural-language prompts
+        for (prompt, expected_skill) in [
+            (
+                "Create a low-fidelity html-wireframe skeleton to validate navigation hierarchy",
+                "html-wireframe",
+            ),
+            (
+                "Draw an interactive SVG html-diagram showing our event-driven system architecture",
+                "html-diagram",
+            ),
+            (
+                "Build a premium landing page following design-taste-frontend anti-slop rules",
+                "design-taste-frontend",
+            ),
+            (
+                "Use openmotion-recreate to reverse engineer this reference video into Motion.md",
+                "openmotion-recreate",
+            ),
+            (
+                "Please grill-me on this migration plan and walk every branch before we code",
+                "grill-me",
+            ),
+            (
+                "Run improve-codebase-architecture to survey shallow modules and git churn hotspots",
+                "improve-codebase-architecture",
+            ),
+            (
+                "Implement this feature using tdd-vertical-slices one behavioral test at the seam at a time",
+                "tdd-vertical-slices",
+            ),
+            (
+                "Write a session handoff document so another agent can resume cleanly",
+                "handoff",
+            ),
+        ] {
+            let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            assert!(
+                active.iter().any(|s| s == expected_skill),
+                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                prompt,
+                expected_skill,
+                active
+            );
+        }
     }
 }

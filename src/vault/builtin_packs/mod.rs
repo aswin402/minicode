@@ -4,8 +4,12 @@
 //! multi-repository skill packs through a single declarative slice table.
 
 pub mod composio;
+pub mod effective_html;
 pub mod fullstack;
 pub mod gsap;
+pub mod mattpocock;
+pub mod openmotion;
+pub mod taste;
 
 use crate::vault::builtin::BuiltinSkillDef;
 
@@ -15,4 +19,8 @@ pub const ALL_PACK_SKILLS: &[&[BuiltinSkillDef]] = &[
     gsap::GSAP_PACK_SKILLS,
     fullstack::FULLSTACK_PACK_SKILLS,
     composio::COMPOSIO_PACK_SKILLS,
+    effective_html::EFFECTIVE_HTML_PACK_SKILLS,
+    taste::TASTE_PACK_SKILLS,
+    openmotion::OPENMOTION_PACK_SKILLS,
+    mattpocock::MATTPOCOCK_PACK_SKILLS,
 ];
