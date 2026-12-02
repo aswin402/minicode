@@ -39,12 +39,101 @@ impl UiSurfaceKind {
     }
 }
 
+/// Tunable 1–10 aesthetic control dials from `leonxlnx/taste-skill`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TasteDials {
+    /// `DESIGN_VARIANCE` (`1..=10`): `1-3` symmetrical/predictable, `4-7` balanced editorial asymmetry, `8-10` experimental kinetic layout.
+    pub design_variance: u8,
+    /// `MOTION_INTENSITY` (`1..=10`): `1-3` crisp micro-hovers only, `4-6` calm spring/entrance polish, `7-10` choreographed scroll/physics motion.
+    pub motion_intensity: u8,
+    /// `VISUAL_DENSITY` (`1..=10`): `1-3` gallery whitespace, `4-6` balanced SaaS rhythm, `7-10` high-density operational cockpit/tabular workbench.
+    pub visual_density: u8,
+}
+
+impl Default for TasteDials {
+    fn default() -> Self {
+        Self {
+            design_variance: 6,
+            motion_intensity: 5,
+            visual_density: 5,
+        }
+    }
+}
+
+impl TasteDials {
+    /// Derives default dials calibrated from surface kind & optional trade/industry cue.
+    #[must_use]
+    pub fn calibrated(
+        surface: UiSurfaceKind,
+        trade_note: Option<&str>,
+        variance: Option<u8>,
+        motion: Option<u8>,
+        density: Option<u8>,
+    ) -> Self {
+        let mut base = match surface {
+            UiSurfaceKind::Page => Self {
+                design_variance: 7,
+                motion_intensity: 6,
+                visual_density: 4,
+            },
+            UiSurfaceKind::AppScreen => Self {
+                design_variance: 3,
+                motion_intensity: 3,
+                visual_density: 8,
+            },
+        };
+        if let Some(note) = trade_note {
+            if note.starts_with("Fintech") || note.starts_with("Healthcare") {
+                base.design_variance = base.design_variance.min(4);
+                base.motion_intensity = base.motion_intensity.min(4);
+            } else if note.starts_with("Creative") {
+                base.design_variance = base.design_variance.max(8);
+                base.motion_intensity = base.motion_intensity.max(7);
+            } else if note.starts_with("Editorial") {
+                base.motion_intensity = base.motion_intensity.min(4);
+                base.visual_density = base.visual_density.min(5);
+            }
+        }
+        Self {
+            design_variance: variance.unwrap_or(base.design_variance).clamp(1, 10),
+            motion_intensity: motion.unwrap_or(base.motion_intensity).clamp(1, 10),
+            visual_density: density.unwrap_or(base.visual_density).clamp(1, 10),
+        }
+    }
+
+    /// Formats deterministic numerical constraints derived from the 3 dials.
+    #[must_use]
+    pub fn format_summary(self) -> String {
+        let layout_rule = match self.design_variance {
+            1..=3 => "symmetric grid & predictable navigation rhythm",
+            4..=7 => "intentional asymmetric 5/7 or 8/4 splits with balanced negative space",
+            _ => "expressive editorial / bento asymmetry anchored by strict outer margin symmetry",
+        };
+        let motion_rule = match self.motion_intensity {
+            1..=3 => "subtle 140–200ms hover/focus transitions only (zero scroll choreography)",
+            4..=6 => "restrained GPU entrances + tactile springs (`design_motion`) honoring reduced-motion",
+            _ => "choreographed scroll/spring sequences (`design_motion` / GSAP / Motion) strictly on transform/opacity",
+        };
+        let density_rule = match self.visual_density {
+            1..=3 => "generous editorial breathing room (`>= 96px` section rhythm, spacious padding)",
+            4..=6 => "balanced SaaS spacing (`64–88px` bands, `20–24px` card padding)",
+            _ => "high-density tabular workbench (`12–16px` gutters, compact headers, `tabular-nums`)",
+        };
+        format!(
+            "DESIGN_VARIANCE={}/10 ({layout_rule}) | MOTION_INTENSITY={}/10 ({motion_rule}) | VISUAL_DENSITY={}/10 ({density_rule})",
+            self.design_variance, self.motion_intensity, self.visual_density
+        )
+    }
+}
+
 /// A concrete, non-generic art direction brief dealt automatically for UI work.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtDirectionBrief {
     pub id: String,
     pub name: String,
     pub surface_kind: UiSurfaceKind,
+    #[serde(default)]
+    pub dials: TasteDials,
     pub thesis: String,
     pub typography_scale: String,
     pub surface_and_color: String,
@@ -264,12 +353,37 @@ pub fn deal_art_direction_with_options(
     forced_trade: Option<&str>,
     rotate: bool,
 ) -> ArtDirectionBrief {
+    deal_art_direction_with_dials(
+        workspace_root,
+        prompt,
+        forced_surface,
+        forced_trade,
+        None,
+        None,
+        None,
+        rotate,
+    )
+}
+
+/// Deals an `ArtDirectionBrief` with full optional `taste-skill` numeric dials (`variance`, `motion`, `density` in `1..=10`).
+#[allow(clippy::too_many_arguments)]
+pub fn deal_art_direction_with_dials(
+    workspace_root: &Path,
+    prompt: &str,
+    forced_surface: Option<UiSurfaceKind>,
+    forced_trade: Option<&str>,
+    variance: Option<u8>,
+    motion: Option<u8>,
+    density: Option<u8>,
+    rotate: bool,
+) -> ArtDirectionBrief {
     let surface_kind =
         forced_surface.unwrap_or_else(|| detect_ui_surface_kind(workspace_root, prompt));
     let persist_path = workspace_root.join(".minicode/taste_direction.json");
+    let custom_dials = variance.is_some() || motion.is_some() || density.is_some();
 
-    // Reuse persisted art direction for this workspace if surface kind matches and rotation not requested
-    if !rotate {
+    // Reuse persisted art direction for this workspace if surface kind matches and no rotation/dial override requested
+    if !rotate && !custom_dials {
         if let Ok(raw) = std::fs::read_to_string(&persist_path) {
             if let Ok(existing) = serde_json::from_str::<ArtDirectionBrief>(&raw) {
                 if existing.surface_kind == surface_kind {
@@ -295,8 +409,10 @@ pub fn deal_art_direction_with_options(
     let idx = (ws_hash.wrapping_add(seq)) % pool.len();
     let tpl = &pool[idx];
 
-    let thesis = match detect_trade_tailoring(prompt, forced_trade) {
-        Some(trade_note) => format!("{} {trade_note}", tpl.thesis),
+    let trade_note = detect_trade_tailoring(prompt, forced_trade);
+    let dials = TasteDials::calibrated(surface_kind, trade_note, variance, motion, density);
+    let thesis = match trade_note {
+        Some(note) => format!("{} {note}", tpl.thesis),
         None => tpl.thesis.to_string(),
     };
 
@@ -304,6 +420,7 @@ pub fn deal_art_direction_with_options(
         id: tpl.id.to_string(),
         name: tpl.name.to_string(),
         surface_kind: tpl.surface_kind,
+        dials,
         thesis,
         typography_scale: tpl.typography_scale.to_string(),
         surface_and_color: tpl.surface_and_color.to_string(),
@@ -329,6 +446,7 @@ impl ArtDirectionBrief {
         format!(
             "<taste_art_direction id=\"{id}\" surface=\"{surface}\">\n\
              \x20 Dealt Direction: **{name}** ({surface_label})\n\
+             \x20 Taste Dials: {dials}\n\
              \x20 Thesis: {thesis}\n\
              \x20 Typography & Scale: {typo}\n\
              \x20 Surface & Color Proportions: {color}\n\
@@ -348,6 +466,7 @@ impl ArtDirectionBrief {
             },
             name = self.name,
             surface_label = self.surface_kind.label(),
+            dials = self.dials.format_summary(),
             thesis = self.thesis,
             typo = self.typography_scale,
             color = self.surface_and_color,

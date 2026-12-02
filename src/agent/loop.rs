@@ -563,6 +563,12 @@ impl AgentLoop {
             let flag_path = crate::agent::ponytail::default_flag_path(&ws_root);
             let _ = crate::agent::ponytail::write_flag_safe(&flag_path, ponytail_level);
         }
+        if let Some(focus_mode) =
+            crate::agent::focus::FocusMode::detect_natural_trigger(user_prompt)
+        {
+            let flag_path = crate::agent::focus::default_flag_path(&ws_root);
+            let _ = crate::agent::focus::write_flag_safe(&flag_path, focus_mode);
+        }
 
         // Zone 1: Primacy Zone (static system prompt frozen per session for KV cache hits,
         // automatically invalidated if Caveman or Ponytail level changed via natural language,

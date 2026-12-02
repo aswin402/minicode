@@ -525,6 +525,13 @@ impl WorkflowRouter {
             }
         }
 
+        // 8. Active REA Evidence & Obligation Ledger (`.minicode/evidence/ledger.json` — zero cost when empty)
+        if let Some(ev_block) =
+            crate::agent::minipower::evidence::format_active_evidence_prompt_block(workspace_root)
+        {
+            sections.push(ev_block);
+        }
+
         if sections.is_empty() {
             (None, newly_inlined)
         } else {
@@ -652,11 +659,9 @@ impl WorkflowRouter {
     ) -> String {
         let mut out = String::from("<orchestrator_dynamic_guidance>\n");
         if let Some(pct) = context_pressure_pct {
-            if pct >= 45 {
-                out.push_str(&format!(
-                    "  Context Budget Pressure: {}% used — preserve orchestrator headroom by delegating broad multi-file searches (`delegate_task(role=\"scout\")`) and independent parallel sub-waves (`execute_task_dag(from_active_plan=true)`).\n",
-                    pct
-                ));
+            let rot_tier = crate::agent::minipower::karpathy::ContextRotTier::classify(pct);
+            if let Some(directive) = rot_tier.orchestrator_directive(pct) {
+                out.push_str(&format!("  {directive}\n"));
             }
         }
         let wm = crate::context::working_memory::WorkingMemory::new(workspace_root);
@@ -855,7 +860,7 @@ impl WorkflowRouter {
         out.push_str("     2. Component Discovery: call `block_search(query=..., category=..., include_code=true)` (auto-detects workspace framework) before writing UI sections from scratch, or `block_get(id=...)` for full component details.\n");
         out.push_str("     3. Component Placement & Wiring: call `block_scaffold(component_name=..., category=..., palette=..., wire_to=...)` to generate a themed component and wire its import, `block_insert(component_id=..., target_file=...)` to inject code, or `block_import(component_name=..., consumer_file=..., wire=true)`.\n");
         out.push_str("     4. Warehouse Curation: use `block_save`, `block_update`, `block_delete`, and `block_stats` when saving or managing reusable components.\n");
-        out.push_str("     5. Core Design, Taste, Impeccable & Motion Tools: use `design_system(action=\"list_presets\"|\"apply_preset\"|\"deal\"|\"extract_tokens\"|\"find_photos\")` for 18 WCAG-verified `DESIGN.md` brand presets & real Wikimedia photos, `design_motion(action=\"spring\"|\"curves\"|\"safe_area\"|\"loop_math\")` for physics-based easing & safe areas, and `design_audit(action=\"gate\"|\"contrast\"|\"steer\")` as your P0-P3 finish gate before shipping.\n");
+        out.push_str("     5. Core Design, Taste Dials, Impeccable, Front-End Checklist & Motion Tools: use `design_system(action=\"list_presets\"|\"apply_preset\"|\"deal\"|\"extract_tokens\"|\"find_photos\")` (with optional `variance`/`motion`/`density` 1..=10 Taste Dials) for 18 WCAG-verified `DESIGN.md` presets & real Wikimedia photos, `design_motion(action=\"spring\"|\"curves\"|\"safe_area\"|\"loop_math\")` for physics easing & safe areas, and `design_audit(action=\"gate\"|\"checklist\"|\"contrast\"|\"steer\")` for P0-P3 + 8-category Front-End Checklist finish gates before shipping.\n");
         out.push_str("</recommended_miniblocks>");
 
         // Automatically deal or load the workspace's combinatorial Art Direction brief (`taste-skill` v2.1)

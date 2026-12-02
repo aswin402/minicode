@@ -4,6 +4,7 @@
 //! multi-repository skill packs through a single declarative slice table.
 
 pub mod composio;
+pub mod core_superpowers;
 pub mod diagrams_icons;
 pub mod effective_html;
 pub mod fullstack;
@@ -31,4 +32,5 @@ pub const ALL_PACK_SKILLS: &[&[BuiltinSkillDef]] = &[
     motion_skills::MOTION_SKILLS_PACK,
     motion_video::MOTION_VIDEO_PACK_SKILLS,
     diagrams_icons::DIAGRAMS_ICONS_PACK_SKILLS,
+    core_superpowers::CORE_SUPERPOWERS_PACK_SKILLS,
 ];

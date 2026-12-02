@@ -1,5 +1,6 @@
 pub mod design_audit;
 pub mod design_systems;
+pub mod frontend_checklist;
 pub mod models;
 pub mod motion;
 pub mod scaffold;
@@ -18,6 +19,10 @@ pub use design_systems::{
     search_brand_presets, wcag_contrast_ratio, BrandDesignPreset, ExtractedWorkspaceTokens,
     ParsedDesignMdTokens, WcagContrastReport, WcagLevel, BRAND_DESIGN_PRESETS,
 };
+pub use frontend_checklist::{
+    format_frontend_checklist_report, run_frontend_checklist, ChecklistCategory, ChecklistItem,
+    ChecklistPriority, ChecklistStatus, FrontEndChecklistReport,
+};
 pub use models::*;
 pub use motion::{
     compute_loop_math, compute_safe_area, solve_spring, LoopMathSpec, MotionCurvePreset,
@@ -30,9 +35,10 @@ pub use scaffold::{
 pub use seed::{detect_project_framework, seed_default_blocks, ProjectStackInfo};
 pub use store::*;
 pub use taste::{
-    deal_art_direction, deal_art_direction_with_options, detect_trade_tailoring,
-    detect_ui_surface_kind, format_post_write_taste_notice, is_ui_source_file, lint_ui_source,
-    ArtDirectionBrief, TasteLintFinding, TasteLintSeverity, UiSurfaceKind,
+    deal_art_direction, deal_art_direction_with_dials, deal_art_direction_with_options,
+    detect_trade_tailoring, detect_ui_surface_kind, format_post_write_taste_notice,
+    is_ui_source_file, lint_ui_source, ArtDirectionBrief, TasteDials, TasteLintFinding,
+    TasteLintSeverity, UiSurfaceKind,
 };
 
 #[derive(Debug, thiserror::Error)]

@@ -94,13 +94,18 @@ impl AgentFeature {
                 "block_insert",
                 "block_scaffold",
                 "block_import",
+                "design_system",
+                "design_audit",
+                "design_motion",
             ],
             Self::MiniPowers => &[
                 "power_worktree_task",
                 "power_plan",
                 "power_review",
                 "power_verify",
+                "power_diagnose",
                 "power_speckit",
+                "power_evidence",
                 "project_doctor",
             ],
             Self::MiniPubs => &[
@@ -149,10 +154,10 @@ impl AgentFeature {
                 "Decomposes multi-step tasks into atomic 2-5 minute verifiable milestones, providing real-time progress visualization in the live TUI dock."
             }
             Self::MiniBlocks => {
-                "Provides 105+ verified color palette tokens and 1,080+ pre-built, tested UI components to prevent writing unstyled or monolithic CSS/JSX from scratch."
+                "Provides 105+ verified color palette tokens, 1,080+ tested UI components, 18 offline WCAG-verified DESIGN.md brand presets, tunable Taste Dials (`design_system`), RK4 spring/safe-area motion physics (`design_motion`), and P0-P3 Impeccable + 8-category Front-End Checklist finish gates (`design_audit`)."
             }
             Self::MiniPowers => {
-                "Provides structured methodologies (planning, Git worktree isolation, two-stage review, verification barriers, and native Rust MiniDoctor multi-stack health audits writing `.minicode/minidoctor/NEEDEDFIX.md`) for complex tasks."
+                "Provides core autonomous superpowers: structured planning, Git worktree isolation, two-stage review + Karpathy surgical-scope audit (`power_review`), 4-gate verification (`power_verify`), REA evidence/obligation ledgers (`power_evidence`), session/context-rot hygiene diagnostics (`power_diagnose`), and native Rust MiniDoctor audits (`.minicode/minidoctor/NEEDEDFIX.md`)."
             }
             Self::MiniPubs => {
                 "Spawns and manages 14 specialized subagent roles (scout, architect, planner, designer, frontend, backend, coder, vision, content_writer, debugger, reviewer, security, tester, simplifier) with Boomerang todos and file boundaries."

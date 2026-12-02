@@ -160,6 +160,7 @@ pub const DISCOVERY_SAFE_MUTATIONS: &[&str] = &[
     "forget_fact",
     "log_finding",
     "power_speckit",
+    "power_evidence",
     "vault_load",
     "vault_unload",
     "checkpoint_session",

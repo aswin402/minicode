@@ -1,4 +1,6 @@
 pub mod brainstorm_algebra;
+pub mod evidence;
+pub mod karpathy;
 pub mod plan_review;
 pub mod speckit;
 

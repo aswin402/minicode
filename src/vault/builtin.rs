@@ -2407,15 +2407,17 @@ always_apply: false
         name: "karpathy-guidelines",
         content: r#"---
 name: "karpathy-guidelines"
-description: "Always-on Karpathy senior engineering discipline (multica-ai/andrej-karpathy-skills): think before coding, simplicity first, surgical changes only, and goal-driven verification loops."
-category: "quality"
+description: "Always-on Karpathy core engineering superpower (multica-ai/andrej-karpathy-skills): think before coding, simplicity first, surgical changes enforced by native power_review diff scope auditing, and goal-driven verification loops."
+category: "orchestrator"
 kind: "workflow"
 triggers: ["karpathy", "karpathy-guidelines", "surgical", "simplicity", "assumptions", "minimal diff", "overengineering", "clean patch", "refactor", "bugfix"]
-allowed_tools: ["power_review", "power_verify", "ask_user", "read_file", "patch_file"]
+allowed_tools: ["power_review", "power_verify", "power_diagnose", "ask_user", "read_file", "patch_file"]
 always_apply: true
 ---
 
-# Karpathy Engineering Discipline (`multica-ai/andrej-karpathy-skills`)
+# Karpathy Core Engineering Superpower (`multica-ai/andrej-karpathy-skills`)
+
+Enforced natively by `minicode`'s Karpathy Discipline Auditor inside `power_review` (`src/agent/minipower/karpathy.rs`): checks surgical file scope (`modified \ planned`), comment/whitespace-only churn, concentrated bloat growth, and fresh passing tests.
 
 Four non-negotiable rules: (1) **Think Before Coding** — surface assumptions/ambiguities explicitly instead of guessing; (2) **Simplicity First** — write the minimum code that solves the problem, zero speculative abstractions; (3) **Surgical Changes** — touch only lines strictly required, zero drive-by refactors; (4) **Goal-Driven Execution** — define falsifiable checks first and loop until green.
 
@@ -2428,7 +2430,7 @@ Four non-negotiable rules: (1) **Think Before Coding** — surface assumptions/a
 - If a 200-line abstraction can be written cleanly in 40 lines using algebraic enums, declarative tables, and standard algorithms, rewrite it simpler.
 
 ## 3. Surgical Changes
-- Every changed line must trace directly to the user's request. Leave adjacent formatting, comments, and unrelated code untouched (`GitReviewer` enforces whitespace-churn and plan-drift hygiene).
+- Every changed line must trace directly to the user's request. Leave adjacent formatting, comments, and unrelated code untouched (`power_review` audits scope drift and churn automatically).
 - Clean up only imports, variables, or helpers orphaned by your own edit — mention unrelated pre-existing dead code rather than silently deleting it.
 
 ## 4. Goal-Driven Execution
@@ -3129,6 +3131,31 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "icons",
             "kubai-icons",
             "architecture",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "core-superpowers-suite",
+        description: "Core Engineering, Focus, Evidence & Frontend Superpowers uniting ayghri/i-have-adhd, leonxlnx/taste-skill (1-10 Taste Dials), morluto/rea (power_evidence ledger), shanraisshan/claude-code-best-practice (Context-Rot Guard & hygiene), thedaviddias/Front-End-Checklist (design_audit checklist), and multica-ai/andrej-karpathy-skills (karpathy-guidelines).",
+        category: "quality",
+        skills: &[
+            "i-have-adhd",
+            "design-taste-frontend",
+            "rea-evidence-engineering",
+            "agentic-best-practices",
+            "frontend-checklist",
+            "karpathy-guidelines",
+            "impeccable",
+        ],
+        tags: &[
+            "superpowers",
+            "i-have-adhd",
+            "focus",
+            "taste-skill",
+            "rea",
+            "evidence",
+            "claude-code-best-practice",
+            "frontend-checklist",
+            "karpathy",
         ],
     },
 ];
@@ -3999,6 +4026,81 @@ mod tests {
             (
                 "Draw a consistent 24x24 layered duotone animated SVG icon set following kubai-icons",
                 "kubai-icons",
+            ),
+        ] {
+            let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            assert!(
+                active.iter().any(|s| s == expected_skill),
+                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                prompt,
+                expected_skill,
+                active
+            );
+        }
+    }
+
+    #[test]
+    fn test_six_core_superpowers_pack_tools_and_engines() {
+        // 1. Verify core-superpowers-suite bundle & all 6 core superpower skills exist and pass SkillSpector `Safe`
+        let bundle = find_builtin_bundle("core-superpowers-suite")
+            .expect("Missing bundle core-superpowers-suite");
+        for skill_name in &bundle.skills {
+            let skill = find_builtin_skill(skill_name)
+                .unwrap_or_else(|| panic!("Missing core superpower in MiniVault: {skill_name}"));
+            assert!(
+                crate::tools::minikit::builtin_skills::find_builtin_skill(skill_name).is_some(),
+                "Missing core superpower in MiniKit: {skill_name}"
+            );
+            let report =
+                crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&skill, None);
+            assert_eq!(
+                report.recommendation,
+                crate::vault::skillspector::InstallRecommendation::Safe,
+                "Core superpower '{}' failed SkillSpector gate: {:?}",
+                skill_name,
+                report.findings
+            );
+        }
+
+        // 2. Verify zero bloat on unrelated fresh workspace (only always_apply karpathy-guidelines syncs)
+        let empty_ws = tempfile::tempdir().expect("tempdir");
+        let empty_store = crate::vault::store::VaultStore::new(empty_ws.path())
+            .with_custom_global_vault(empty_ws.path().join("global"));
+        let synced = empty_store.sync_project_active_skills::<&str>(&[]);
+        assert!(synced.contains(&"karpathy-guidelines".to_string()));
+        for opt_skill in [
+            "i-have-adhd",
+            "rea-evidence-engineering",
+            "agentic-best-practices",
+            "frontend-checklist",
+        ] {
+            assert!(
+                !synced.contains(&opt_skill.to_string()),
+                "Fresh workspace should not eagerly sync episodic/domain workflow '{opt_skill}'"
+            );
+        }
+
+        // 3. Verify automatic zero-command BM25F activation on natural-language prompts
+        for (prompt, expected_skill) in [
+            (
+                "I have ADHD — keep steps action-first with zero fluff and one next step",
+                "i-have-adhd",
+            ),
+            (
+                "Reverse engineer this artifact using REA power_evidence obligation ledger and verify reconstruction",
+                "rea-evidence-engineering",
+            ),
+            (
+                "Apply claude-code-best-practice context rot subagent isolation and lean rules hygiene",
+                "agentic-best-practices",
+            ),
+            (
+                "Run the Front-End Checklist SEO, meta tags, accessibility, and security audit before launch",
+                "frontend-checklist",
+            ),
+            (
+                "Design a high-craft anti-slop landing page using taste-skill dials",
+                "design-taste-frontend",
             ),
         ] {
             let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);

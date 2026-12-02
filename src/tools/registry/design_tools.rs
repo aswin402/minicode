@@ -15,8 +15,11 @@ use crate::blocks::design_systems::{
     check_wcag_contrast, extract_workspace_design_tokens, find_brand_preset,
     render_brand_css_tokens, render_brand_design_md, search_brand_presets, wcag_contrast_ratio,
 };
+use crate::blocks::frontend_checklist::{
+    format_frontend_checklist_report, run_frontend_checklist, ChecklistCategory,
+};
 use crate::blocks::motion::{compute_loop_math, compute_safe_area, solve_spring, MOTION_CURVES};
-use crate::blocks::taste::{deal_art_direction_with_options, UiSurfaceKind};
+use crate::blocks::taste::{deal_art_direction_with_dials, UiSurfaceKind};
 use crate::error::{Result, ToolError};
 use crate::tools::param::*;
 use serde_json::json;
@@ -27,14 +30,19 @@ pub fn get_schemas() -> Vec<ToolSchema> {
     vec![
         ToolSchema {
             name: "design_audit".to_string(),
-            description: "Native Impeccable + Taste v2.1 + Motion Finish Gate & Steering tool. Actions: 'gate' (default — deterministic P0-P3 anti-slop, a11y, reduced-motion, and DESIGN.md WCAG/drift audit returning GATE: PASS/FAIL), 'contrast' (exact WCAG 2.1 contrast ratio + auto-suggested compliant hex), 'steer' (18 Impeccable design playbooks: audit, critique, polish, bolder, quieter, distill, clarify, delight, harden, optimize, normalize, extract, typeset, layout, colorize, animate, adapt, overdrive), or 'waive' (record reasoned waiver, max 5).".to_string(),
+            description: "Native Impeccable + Taste v2.1 + Front-End Checklist + Motion Finish Gate & Steering tool. Actions: 'gate' (default — deterministic P0-P3 anti-slop, a11y, reduced-motion, and DESIGN.md WCAG/drift audit returning GATE: PASS/FAIL), 'checklist' (thedaviddias/Front-End-Checklist 8-category Head/HTML/CSS/JS/Accessibility/Performance/Security/SEO production audit), 'contrast' (exact WCAG 2.1 contrast ratio + auto-suggested compliant hex), 'steer' (18 Impeccable design playbooks), or 'waive' (record reasoned waiver, max 5).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["gate", "contrast", "steer", "waive"],
+                        "enum": ["gate", "checklist", "contrast", "steer", "waive"],
                         "description": "Audit operation to run (default: 'gate')"
+                    },
+                    "category": {
+                        "type": "string",
+                        "enum": ["all", "head", "html", "css", "javascript", "accessibility", "performance", "security", "seo"],
+                        "description": "Optional category filter for action='checklist' (default: 'all')"
                     },
                     "paths": {
                         "type": "array",
@@ -111,6 +119,18 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     "rotate": {
                         "type": "boolean",
                         "description": "Force dealing a fresh art direction instead of reusing persisted .minicode/taste_direction.json"
+                    },
+                    "variance": {
+                        "type": "integer",
+                        "description": "Taste-skill DESIGN_VARIANCE dial (1..=10) for action='deal'"
+                    },
+                    "motion": {
+                        "type": "integer",
+                        "description": "Taste-skill MOTION_INTENSITY dial (1..=10) for action='deal'"
+                    },
+                    "density": {
+                        "type": "integer",
+                        "description": "Taste-skill VISUAL_DENSITY dial (1..=10) for action='deal'"
                     },
                     "limit": {
                         "type": "integer",
@@ -218,6 +238,19 @@ async fn exec_design_audit(args: &serde_json::Value, workspace_root: &Path) -> R
             .map_err(|e| ToolError::ExecutionFailed(format!("design_audit join error: {e}")))?;
             Ok(format_finish_gate_report(&report))
         }
+        "checklist" | "frontend_checklist" => {
+            let category = opt_str(args, "category")
+                .filter(|c| !c.eq_ignore_ascii_case("all"))
+                .and_then(ChecklistCategory::parse_filter);
+            let root = workspace_root.to_path_buf();
+            let report =
+                tokio::task::spawn_blocking(move || run_frontend_checklist(&root, category))
+                    .await
+                    .map_err(|e| {
+                        ToolError::ExecutionFailed(format!("frontend_checklist join error: {e}"))
+                    })?;
+            Ok(format_frontend_checklist_report(&report))
+        }
         "contrast" => {
             let fg = require_str(args, "fg", "design_audit")?;
             let bg = require_str(args, "bg", "design_audit")?;
@@ -284,7 +317,7 @@ async fn exec_design_audit(args: &serde_json::Value, workspace_root: &Path) -> R
         other => Err(ToolError::InvalidArguments {
             name: "design_audit".to_string(),
             reason: format!(
-                "Unknown action '{other}'. Valid actions: gate, contrast, steer, waive."
+                "Unknown action '{other}'. Valid actions: gate, checklist, contrast, steer, waive."
             ),
         }
         .into()),
@@ -365,11 +398,26 @@ async fn exec_design_system(args: &serde_json::Value, workspace_root: &Path) -> 
             let trade = opt_str(args, "trade");
             let prompt = opt_str(args, "prompt").unwrap_or("");
             let rotate = opt_bool(args, "rotate", false);
-            let brief = deal_art_direction_with_options(
+            let variance = args
+                .get("variance")
+                .and_then(|v| v.as_u64())
+                .map(|v| v.clamp(1, 10) as u8);
+            let motion = args
+                .get("motion")
+                .and_then(|v| v.as_u64())
+                .map(|v| v.clamp(1, 10) as u8);
+            let density = args
+                .get("density")
+                .and_then(|v| v.as_u64())
+                .map(|v| v.clamp(1, 10) as u8);
+            let brief = deal_art_direction_with_dials(
                 workspace_root,
                 prompt,
                 forced_surface,
                 trade,
+                variance,
+                motion,
+                density,
                 rotate,
             );
             Ok(brief.format_prompt_block())
@@ -722,7 +770,7 @@ mod tests {
 
         let deal_out = dispatch(
             "design_system",
-            &json!({"action": "deal", "surface": "page", "trade": "fintech", "rotate": true}),
+            &json!({"action": "deal", "surface": "page", "trade": "fintech", "variance": 9, "motion": 8, "density": 3, "rotate": true}),
             ws,
         )
         .await
@@ -730,13 +778,22 @@ mod tests {
         .expect("deal");
         assert!(deal_out.contains("<taste_art_direction"));
         assert!(deal_out.contains("Fintech / Ledger Trade"));
+        assert!(deal_out.contains("DESIGN_VARIANCE=9/10"));
+        assert!(deal_out.contains("MOTION_INTENSITY=8/10"));
+        assert!(deal_out.contains("VISUAL_DENSITY=3/10"));
 
-        // 3. design_audit: gate, contrast, steer, waive
+        // 3. design_audit: gate, checklist, contrast, steer, waive
         let gate_out = dispatch("design_audit", &json!({"action": "gate"}), ws)
             .await
             .unwrap()
             .expect("gate");
         assert!(gate_out.contains("GATE: PASS"));
+
+        let checklist_out = dispatch("design_audit", &json!({"action": "checklist"}), ws)
+            .await
+            .unwrap()
+            .expect("checklist");
+        assert!(checklist_out.contains("Front-End Production Checklist"));
 
         let contrast_out = dispatch(
             "design_audit",

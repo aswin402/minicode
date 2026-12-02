@@ -380,6 +380,64 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                 }
             }),
         },
+        ToolSchema {
+            name: "power_evidence".to_string(),
+            description: "Native REA Evidence-First Investigation, Artifact Inspection & Obligation Ledger (`morluto/rea`). Actions: 'inspect' (pure-Rust magic-byte format detection, Shannon entropy, printable strings & API endpoints on a workspace file/binary, assigning immutable `EV-xxxxxxxx` id), 'record' (record source/runtime/test evidence), 'obligation' (add or verify a reconstruction obligation linked to `evidence_id`), 'unknown' (record or resolve an explicit open/blocking unknown), 'verify' (check reconstruction coverage, zero blocking unknowns & live file hash integrity), or 'summary' (display ledger state).".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["inspect", "record", "obligation", "unknown", "verify", "summary"],
+                        "description": "Evidence ledger operation to run (default: 'summary')"
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Workspace-relative file/artifact path for action='inspect' or optional source path for action='record'"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "description": "Evidence kind for action='record' (e.g. 'source_span', 'runtime_trace', 'dom_capture', 'test_proof')"
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "Concise factual observation for action='record'"
+                    },
+                    "line_range": {
+                        "type": "string",
+                        "description": "Optional line span (e.g. '42-88') for action='record'"
+                    },
+                    "id": {
+                        "type": "string",
+                        "description": "Optional existing obligation (`OBL-001`) or unknown (`UNK-001`) id to update/resolve"
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Obligation title (for action='obligation') or unknown description (for action='unknown')"
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Detailed unknown description for action='unknown'"
+                    },
+                    "source_evidence_id": {
+                        "type": "string",
+                        "description": "Originating `EV-xxxxxxxx` id for action='obligation'"
+                    },
+                    "verification_evidence_id": {
+                        "type": "string",
+                        "description": "Proof `EV-xxxxxxxx` id that closes an obligation or resolves an unknown"
+                    },
+                    "blocking": {
+                        "type": "boolean",
+                        "description": "Whether an unknown blocks reconstruction closure (default: true)"
+                    },
+                    "notes": {
+                        "type": "string",
+                        "description": "Optional resolution notes for action='obligation'"
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -2074,6 +2132,19 @@ pub async fn dispatch(
 
                 let explicit_single_stage = opt_str(args, "stage")
                     .is_some_and(|s| !s.eq_ignore_ascii_case("both"));
+                if !raw_audited_diff.trim().is_empty() {
+                    let karpathy_report =
+                        crate::agent::minipower::karpathy::audit_karpathy_discipline(
+                            workspace_root,
+                            &raw_audited_diff,
+                            &mp_task.target_files,
+                        );
+                    formatted.push_str(
+                        &crate::agent::minipower::karpathy::format_karpathy_audit_markdown(
+                            &karpathy_report,
+                        ),
+                    );
+                }
                 formatted.push_str("\n---\n");
                 if is_rereview || actionable_count > 0 || explicit_single_stage {
                     formatted.push_str(&reviewer_rubric);
@@ -2549,6 +2620,24 @@ pub async fn dispatch(
             let caveman_waste =
                 crate::context::budget_optimizer::CavemanWasteAnalyzer::analyze(workspace_root, &[]);
             diag.push_str(&caveman_waste.format_markdown());
+            let agentic_hygiene =
+                crate::agent::minipower::karpathy::audit_workspace_instruction_hygiene(
+                    workspace_root,
+                );
+            diag.push_str(
+                &crate::agent::minipower::karpathy::format_agentic_hygiene_markdown(
+                    &agentic_hygiene,
+                ),
+            );
+            if let Some(ev_block) =
+                crate::agent::minipower::evidence::format_active_evidence_prompt_block(
+                    workspace_root,
+                )
+            {
+                diag.push('\n');
+                diag.push_str(&ev_block);
+                diag.push('\n');
+            }
             Ok(diag)
         }),
         "project_doctor" | "minidoctor" | "doctor" => Some({
@@ -2721,7 +2810,169 @@ pub async fn dispatch(
                 }
             }
         }),
+        "power_evidence" | "minipower_evidence" | "rea_evidence" => {
+            Some(exec_power_evidence(args, workspace_root))
+        }
         _ => None,
+    }
+}
+
+fn exec_power_evidence(args: &serde_json::Value, workspace_root: &Path) -> Result<String> {
+    use crate::agent::minipower::evidence::{
+        inspect_workspace_artifact, record_evidence_note, EvidenceLedger, ObligationStatus,
+    };
+    let action = opt_str(args, "action")
+        .unwrap_or("summary")
+        .trim()
+        .to_ascii_lowercase();
+    match action.as_str() {
+        "inspect" => {
+            let path = require_str(args, "path", "power_evidence")?;
+            let (rec, strings) = inspect_workspace_artifact(workspace_root, path)
+                .map_err(|e| crate::error::MinicodeError::from(ToolError::ExecutionFailed(e)))?;
+            let mut out = format!(
+                "### 🔍 REA Artifact Inspection (`{}`)\n- **Evidence ID:** `{}`\n- **Summary:** {}\n",
+                rec.source_path.as_deref().unwrap_or(path),
+                rec.evidence_id,
+                rec.summary
+            );
+            if !rec.endpoints.is_empty() {
+                out.push_str(&format!(
+                    "- **Detected Endpoints / URLs ({}):** `{}`\n",
+                    rec.endpoints.len(),
+                    rec.endpoints.join("`, `")
+                ));
+            }
+            if !strings.is_empty() {
+                let sample: Vec<&str> = strings.iter().take(10).map(String::as_str).collect();
+                out.push_str(&format!(
+                    "- **Notable Printable Strings:** `{}`\n",
+                    sample.join("`, `")
+                ));
+            }
+            Ok(out)
+        }
+        "record" => {
+            let summary = require_str(args, "summary", "power_evidence")?;
+            let kind = opt_str(args, "kind").unwrap_or("observation");
+            let path = opt_str(args, "path");
+            let line_range = opt_str(args, "line_range");
+            let rec = record_evidence_note(workspace_root, kind, summary, path, line_range)
+                .map_err(|e| crate::error::MinicodeError::from(ToolError::ExecutionFailed(e)))?;
+            Ok(format!(
+                "Recorded evidence `{}` (kind: `{}`, source: `{}`). Summary: {}",
+                rec.evidence_id,
+                rec.kind,
+                rec.source_path.as_deref().unwrap_or("inline"),
+                rec.summary
+            ))
+        }
+        "obligation" => {
+            let mut ledger = EvidenceLedger::load(workspace_root);
+            let id_opt = opt_str(args, "id");
+            let title = opt_str(args, "title").unwrap_or("");
+            let src_ev = opt_str(args, "source_evidence_id").unwrap_or("");
+            let ver_ev = opt_str(args, "verification_evidence_id");
+            let notes = opt_str(args, "notes");
+            let entry = ledger
+                .upsert_obligation(id_opt, title, src_ev, ver_ev, notes)
+                .map_err(|e| crate::error::MinicodeError::from(ToolError::ExecutionFailed(e)))?;
+            ledger
+                .save(workspace_root)
+                .map_err(|e| crate::error::MinicodeError::from(ToolError::ExecutionFailed(e)))?;
+            let state = match entry.status {
+                ObligationStatus::Open => "OPEN",
+                ObligationStatus::Verified => "VERIFIED",
+            };
+            Ok(format!(
+                "Obligation `{}` [{}]: {} (source: `{}`{})",
+                entry.id,
+                state,
+                entry.title,
+                entry.source_evidence_id,
+                entry
+                    .verification_evidence_id
+                    .as_deref()
+                    .map(|v| format!(", proof: `{v}`"))
+                    .unwrap_or_default()
+            ))
+        }
+        "unknown" => {
+            let mut ledger = EvidenceLedger::load(workspace_root);
+            let id_opt = opt_str(args, "id");
+            let desc = opt_str(args, "description")
+                .or_else(|| opt_str(args, "title"))
+                .unwrap_or("");
+            let blocking = args
+                .get("blocking")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let res_ev = opt_str(args, "verification_evidence_id");
+            let entry = ledger
+                .upsert_unknown(id_opt, desc, blocking, res_ev)
+                .map_err(|e| crate::error::MinicodeError::from(ToolError::ExecutionFailed(e)))?;
+            ledger
+                .save(workspace_root)
+                .map_err(|e| crate::error::MinicodeError::from(ToolError::ExecutionFailed(e)))?;
+            Ok(format!(
+                "Unknown `{}` [{} | blocking={}]: {}",
+                entry.id,
+                if entry.resolved { "RESOLVED" } else { "OPEN" },
+                entry.blocking,
+                entry.description
+            ))
+        }
+        "verify" => {
+            let ledger = EvidenceLedger::load(workspace_root);
+            let rep = ledger.verify_closure(workspace_root);
+            let mut out = format!(
+                "### ✅ REA Reconstruction Closure Gate: **{}**\n\
+                 - **Evidence Records:** {} | **Obligations Verified:** {}/{} ({}%)\n\
+                 - **Open Blocking Unknowns:** {} | **Open Non-Blocking Unknowns:** {}\n",
+                rep.verdict.badge(),
+                rep.total_evidence,
+                rep.verified_obligations,
+                rep.total_obligations,
+                rep.coverage_pct,
+                rep.open_blocking_unknowns,
+                rep.open_nonblocking_unknowns
+            );
+            if !rep.integrity_mismatches.is_empty() {
+                out.push_str("\n**Integrity Mismatches:**\n");
+                for m in &rep.integrity_mismatches {
+                    out.push_str(&format!("- {m}\n"));
+                }
+            }
+            if !rep.missing_evidence_refs.is_empty() {
+                out.push_str("\n**Missing Evidence References:**\n");
+                for m in &rep.missing_evidence_refs {
+                    out.push_str(&format!("- {m}\n"));
+                }
+            }
+            Ok(out)
+        }
+        _ => {
+            let ledger = EvidenceLedger::load(workspace_root);
+            let rep = ledger.verify_closure(workspace_root);
+            let mut out = format!(
+                "### 📒 REA Evidence & Obligation Ledger (`{}`)\n\
+                 - **Verdict:** `{}` | **Records:** {} | **Obligations:** {}/{} ({}%) | **Blocking Unknowns:** {}\n",
+                crate::agent::minipower::evidence::EVIDENCE_LEDGER_REL_PATH,
+                rep.verdict.badge(),
+                ledger.records.len(),
+                rep.verified_obligations,
+                rep.total_obligations,
+                rep.coverage_pct,
+                rep.open_blocking_unknowns
+            );
+            for r in ledger.records.iter().rev().take(6) {
+                out.push_str(&format!(
+                    "- `{}` [{}]: {}\n",
+                    r.evidence_id, r.kind, r.summary
+                ));
+            }
+            Ok(out)
+        }
     }
 }
 
@@ -2732,7 +2983,7 @@ mod tests {
     #[test]
     fn test_minipower_tools_schema_count() {
         let schemas = get_schemas();
-        assert_eq!(schemas.len(), 8);
+        assert_eq!(schemas.len(), 9);
         let names: Vec<String> = schemas.into_iter().map(|s| s.name).collect();
         assert!(!names.contains(&"power_status".to_string()));
         assert!(names.contains(&"power_brainstorm".to_string()));
@@ -2743,6 +2994,7 @@ mod tests {
         assert!(names.contains(&"power_diagnose".to_string()));
         assert!(names.contains(&"power_speckit".to_string()));
         assert!(names.contains(&"project_doctor".to_string()));
+        assert!(names.contains(&"power_evidence".to_string()));
     }
 
     #[tokio::test]
@@ -3349,5 +3601,75 @@ diff --git a/old.ts b/old.ts
             fallback_excerpt.contains("src/index.css"),
             "fallback diff ordering must prioritize source files over .gitignore/README: {fallback_excerpt}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_power_evidence_dispatch_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::write(
+            ws.join("bundle.js"),
+            "export const API = 'https://api.example.com/v1/items';\n",
+        )
+        .unwrap();
+
+        let inspect_out = dispatch(
+            "power_evidence",
+            &json!({"action": "inspect", "path": "bundle.js"}),
+            ws,
+        )
+        .await
+        .unwrap()
+        .expect("inspect");
+        assert!(inspect_out.contains("EV-"));
+        assert!(inspect_out.contains("https://api.example.com/v1/items"));
+
+        let ledger = crate::agent::minipower::evidence::EvidenceLedger::load(ws);
+        let ev_id = ledger.records[0].evidence_id.clone();
+
+        let obl_out = dispatch(
+            "power_evidence",
+            &json!({"action": "obligation", "title": "Preserve /v1/items contract", "source_evidence_id": ev_id}),
+            ws,
+        )
+        .await
+        .unwrap()
+        .expect("obligation");
+        assert!(obl_out.contains("OBL-001"));
+
+        let verify_open = dispatch("power_evidence", &json!({"action": "verify"}), ws)
+            .await
+            .unwrap()
+            .expect("verify open");
+        assert!(verify_open.contains("INCOMPLETE"));
+
+        let proof_out = dispatch(
+            "power_evidence",
+            &json!({"action": "record", "kind": "test_proof", "summary": "Verified /v1/items contract"}),
+            ws,
+        )
+        .await
+        .unwrap()
+        .expect("record proof");
+        assert!(proof_out.contains("EV-"));
+
+        let ledger2 = crate::agent::minipower::evidence::EvidenceLedger::load(ws);
+        let proof_id = ledger2.records[1].evidence_id.clone();
+
+        let close_out = dispatch(
+            "power_evidence",
+            &json!({"action": "obligation", "id": "OBL-001", "source_evidence_id": ev_id, "verification_evidence_id": proof_id}),
+            ws,
+        )
+        .await
+        .unwrap()
+        .expect("close obligation");
+        assert!(close_out.contains("VERIFIED"));
+
+        let verify_done = dispatch("power_evidence", &json!({"action": "verify"}), ws)
+            .await
+            .unwrap()
+            .expect("verify done");
+        assert!(verify_done.contains("VERIFIED"));
     }
 }

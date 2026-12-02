@@ -470,6 +470,9 @@ impl PromptBuilder {
                     active_caveman_level.as_str(),
                 ));
             }
+            if crate::agent::focus::resolve_focus_mode(workspace_dir).is_enabled() {
+                recency.push_str(&crate::agent::focus::build_focus_recency_block());
+            }
             recency.push_str("</workspace_context>");
             return recency;
         }
@@ -946,6 +949,9 @@ impl PromptBuilder {
                 true,
                 active_ponytail_level.as_str(),
             ));
+        }
+        if crate::agent::focus::resolve_focus_mode(workspace_dir).is_enabled() {
+            recency.push_str(&crate::agent::focus::build_focus_recency_block());
         }
         let saved_blocks = crate::agent::caveman::CavemanBlockStore::list_blocks(workspace_dir);
         if !saved_blocks.is_empty() {

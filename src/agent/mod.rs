@@ -6,6 +6,7 @@ pub mod continual_learning;
 pub mod critic;
 pub mod decisions;
 pub mod features;
+pub mod focus;
 pub mod hypothesis;
 pub mod inquiry;
 pub mod intent;

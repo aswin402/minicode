@@ -22,9 +22,10 @@ always_apply: false
 
 # Frontend Taste & Anti-Slop Discipline (`leonxlnx/taste-skill` v2.1)
 
-Pairs directly with `minicode`'s native `<taste_art_direction>` dealer (`src/blocks/taste.rs`) and `MiniBrowse` geometry finish-gates.
+Pairs directly with `minicode`'s native `<taste_art_direction>` dealer & 1–10 Taste Dials (`src/blocks/taste.rs` via `design_system(action="deal", variance=1..10, motion=1..10, density=1..10)`), `design_audit(action="gate"|"checklist")`, and `MiniBrowse` geometry finish-gates.
 
-## 1. Classify Surface & Commit to Art Direction
+## 1. Classify Surface, Dial Aesthetics (1–10) & Commit to Art Direction
+- Tune or accept the auto-calibrated **Taste Dials** (`DESIGN_VARIANCE`, `MOTION_INTENSITY`, `VISUAL_DENSITY` on `1..=10`) via `design_system(action="deal", ...)` before building sections.
 - **Scrolled Pages (Landing / Marketing / Portfolio / Showcase)**: Commit to the dealt `<taste_art_direction>` palette, typography scale, and layout rhythm. Include **one live interactive product fragment (`data-ui="true"`)** with authentic domain data whose numbers genuinely add up.
 - **Worked-In App Screens (Dashboards / Consoles / Workbenches)**: Prioritize calm information density, keyboard speed, quiet `1px` borders, `tabular-nums` + right-aligned numeric columns, working search/filter/sort/inspector state, and max 3 data points per summary card.
 
