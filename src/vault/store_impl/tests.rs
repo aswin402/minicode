@@ -40,10 +40,13 @@ fn test_vault_store_crud_lifecycle() {
     assert_eq!(custom.category(), "api");
     assert_eq!(custom.kind(), SkillKind::Reference);
 
-    // 4. Search
+    // 4. Search (returns both built-in `graphql` and project `custom-graphql`)
     let search_res = store.search_skills("graphql");
-    assert_eq!(search_res.len(), 1);
-    assert_eq!(search_res[0].name, "custom-graphql");
+    assert!(
+        search_res.iter().any(|s| s.name == "custom-graphql"),
+        "Expected project skill `custom-graphql` in search results: {:?}",
+        search_res.iter().map(|s| &s.name).collect::<Vec<_>>()
+    );
 
     let search_cat = store.search_skills_categorized("", Some("api"));
     assert_eq!(search_cat.len(), 1);
@@ -2263,7 +2266,7 @@ async fn test_skillevaluator_tier3_live_skill_lift_and_pass_at_k() {
             let has_skill = options
                 .system_instruction
                 .as_deref()
-                .is_some_and(|s| s.contains("CONCURRENTLY"));
+                .is_some_and(|s| s.contains("pg-safe-index") && s.contains("CONCURRENTLY"));
             if !already_wrote && has_skill {
                 let tc = crate::agent::types::ToolCall {
                     id: "call_write_sql".to_string(),

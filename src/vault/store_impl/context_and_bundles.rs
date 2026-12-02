@@ -520,12 +520,15 @@ impl VaultStore {
             ) {
                 continue;
             }
-            // When the project has a concrete detected dependency set, omit disjoint foreign-stack
-            // API Reference cheatsheets from the static prompt (keeping 100% searchable via `vault_search`).
-            if !stack_tokens.is_empty() && s.kind() == SkillKind::Reference {
+            // Omit disjoint foreign-stack (and undetected fresh-workspace) API Reference cheatsheets
+            // from the static prompt so the catalog can scale cleanly with zero token bloat while
+            // staying 100% auto-activatable via BM25F and searchable via `vault_search`.
+            if s.kind() == SkillKind::Reference {
                 let id_tokens = crate::vault::ranking::extract_skill_identifier_tokens(&s.name);
-                if !id_tokens.is_empty() && id_tokens.iter().all(|tok| !stack_tokens.contains(tok))
-                {
+                let omit_reference = stack_tokens.is_empty()
+                    || (!id_tokens.is_empty()
+                        && id_tokens.iter().all(|tok| !stack_tokens.contains(tok)));
+                if omit_reference {
                     hidden_foreign_refs += 1;
                     continue;
                 }

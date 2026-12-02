@@ -1,6 +1,7 @@
 //! MiniVault: Multi-tier agent skills storage, discovery, progressive disclosure, and lifecycle management.
 
 pub mod builtin;
+pub mod builtin_packs;
 pub mod evaluator;
 pub mod models;
 pub mod optimizer;

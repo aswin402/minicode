@@ -271,20 +271,33 @@ always_apply: false
         name: "gsap",
         content: r#"---
 name: "gsap"
-description: "GSAP animation library, timelines, scroll-driven ScrollTrigger, performance, and clean unmounting."
+description: "Official GSAP Core animation standards (greensock/gsap-skills): gsap.to/from/fromTo/set, transform shortcuts, autoAlpha, staggers, matchMedia responsive/reduced-motion rules, and routing to specialized GSAP sub-skills."
 category: "ui-styling"
 kind: "reference"
 globs: ["*gsap*.*", "**/animations/**/*.ts", "**/animations/**/*.tsx"]
-triggers: ["gsap", "animation", "scrolltrigger", "motion", "tween"]
+triggers: ["gsap", "gsap-core", "animation", "scrolltrigger", "motion", "tween", "autoAlpha", "matchMedia", "stagger"]
 always_apply: false
 ---
 
-# GSAP Animation Best Practices
+# GSAP Core Animation Standards (`greensock/gsap-skills`)
 
-## Invariants
-1. **Transform Performance**: Animate `x`, `y`, `scale`, and `opacity` rather than top, left, width, or height to prevent browser layout thrashing.
-2. **Context Cleanup**: In React, always use `useGSAP` or wrap animations in `gsap.context()` to ensure complete cleanup on component unmount.
-3. **Timeline Sequencing**: Chain related animations in a single `gsap.timeline()` with relative positioning (`"<0.1"`) rather than independent timeouts.
+## Core Invariants
+1. **Explicit Plugin Registration**: Always register plugins once at entry via `gsap.registerPlugin(ScrollTrigger, Flip, ...)` before instantiating tweens or timelines.
+2. **Transform & Visibility Shortcuts**: Animate GPU-composited properties (`x`, `y`, `xPercent`, `yPercent`, `scale`, `rotation`) and prefer `autoAlpha` over plain `opacity` (automatically toggles `visibility: hidden` at `0` so invisible elements never trap clicks).
+3. **Responsive & Reduced Motion (`gsap.matchMedia`)**: Use `const mm = gsap.matchMedia(); mm.add("(prefers-reduced-motion: no-preference)", () => { ... });` instead of manual `window.addEventListener("resize", ...)` listeners.
+4. **Scoped Context Cleanup**: In React use `useGSAP({ scope: containerRef })` from `@gsap/react`; in Vue/Svelte/vanilla wrap all tweens inside `gsap.context(fn, rootEl)` and call `ctx.revert()` on unmount.
+5. **Idiomatic Sequencing & Staggers**: Chain related motion in a single `gsap.timeline({ defaults: { ease: "power3.out" } })` with relative offsets (`"<0.1"`, `"-=0.2"`) and `stagger: { amount: 0.4, from: "start" }` + `overwrite: "auto"` on interactive hover states.
+
+## Reference Routing Table
+| Task / Signal | Load Specialized Built-In Skill (`vault_show`) |
+| --- | --- |
+| Timeline choreography, labels, nested factories | `gsap-timeline` |
+| ScrollTrigger scrub, pin, horizontal scroll, refresh | `gsap-scrolltrigger` |
+| React 19 `useGSAP`, `contextSafe`, StrictMode cleanup | `gsap-react` |
+| Vue 3, Nuxt, Svelte 5, Astro lifecycle cleanup | `gsap-frameworks` |
+| Flip, SplitText, ScrollSmoother, Draggable, SVG plugins | `gsap-plugins` |
+| 60fps optimization, `quickTo`, `quickSetter`, jank fixes | `gsap-performance` |
+| `clamp`, `mapRange`, `interpolate`, `snap`, `pipe`, `toArray` | `gsap-utils` |
 "#,
     },
     BuiltinSkillDef {
@@ -2394,30 +2407,36 @@ always_apply: false
         name: "karpathy-guidelines",
         content: r#"---
 name: "karpathy-guidelines"
-description: "Use when implementing features, bugfixes, or refactors to enforce disciplined engineering: surface assumptions before coding, prefer minimal complexity, keep diffs strictly surgical, and verify against concrete acceptance criteria."
+description: "Always-on Karpathy senior engineering discipline (multica-ai/andrej-karpathy-skills): think before coding, simplicity first, surgical changes only, and goal-driven verification loops."
 category: "quality"
 kind: "workflow"
-triggers: ["karpathy", "surgical", "simplicity", "assumptions", "minimal diff", "overengineering", "clean patch"]
+triggers: ["karpathy", "karpathy-guidelines", "surgical", "simplicity", "assumptions", "minimal diff", "overengineering", "clean patch", "refactor", "bugfix"]
 allowed_tools: ["power_review", "power_verify", "ask_user", "read_file", "patch_file"]
-always_apply: false
+always_apply: true
 ---
 
-# Karpathy Engineering Discipline (`andrej-karpathy-skills`)
+# Karpathy Engineering Discipline (`multica-ai/andrej-karpathy-skills`)
+
+Four non-negotiable rules: (1) **Think Before Coding** — surface assumptions/ambiguities explicitly instead of guessing; (2) **Simplicity First** — write the minimum code that solves the problem, zero speculative abstractions; (3) **Surgical Changes** — touch only lines strictly required, zero drive-by refactors; (4) **Goal-Driven Execution** — define falsifiable checks first and loop until green.
 
 ## 1. Think Before Coding
-- Surface hidden assumptions explicitly before writing code; never silently pick between conflicting interpretations when a single concise clarification (`ask_user`) resolves ambiguity.
-- State trade-offs plainly and push back when a simpler, cleaner approach exists.
+- State hidden assumptions explicitly before editing; when multiple valid interpretations exist, present concise options via `ask_user` rather than picking silently.
+- Push back plainly when a simpler, lower-risk design solves the actual requirement.
 
 ## 2. Simplicity First
-- Write the minimum code that solves the stated requirement. Do not introduce speculative abstractions, single-use wrappers, or hypothetical configurability.
-- Prefer pure algebraic data types, lookup tables, and standard algorithms over ad-hoc branching chains.
+- Do not add features, flags, helper layers, or configurability beyond what was asked.
+- If a 200-line abstraction can be written cleanly in 40 lines using algebraic enums, declarative tables, and standard algorithms, rewrite it simpler.
 
 ## 3. Surgical Changes
-- Touch only lines directly required by the task. Never reformat untouched code, rename unrelated symbols, or bundle drive-by refactors into a targeted fix (`GitReviewer` automatically audits whitespace-reflow churn and plan scope drift).
-- Remove only dead code/imports orphaned by your own edit; leave unrelated pre-existing issues untouched unless requested.
+- Every changed line must trace directly to the user's request. Leave adjacent formatting, comments, and unrelated code untouched (`GitReviewer` enforces whitespace-churn and plan-drift hygiene).
+- Clean up only imports, variables, or helpers orphaned by your own edit — mention unrelated pre-existing dead code rather than silently deleting it.
 
 ## 4. Goal-Driven Execution
-- Convert imperative goals into falsifiable checks (repro test, type check, invariant assertion) and loop until verified green via `power_verify` / `power_review`.
+- Transform imperative tasks into verifiable checks before writing code:
+  - *"Add validation"* → write tests for invalid inputs first, then make them pass.
+  - *"Fix bug"* → write a minimal failing reproduction test, then make it pass.
+  - *"Refactor X"* → verify tests pass before and after with identical observable behavior.
+- Loop until `power_verify` / `power_review` confirms zero failures.
 "#,
     },
     BuiltinSkillDef {
@@ -2471,10 +2490,15 @@ always_apply: false
     },
 ];
 
-/// Returns all built-in skills as parsed `VaultSkill` items.
+/// Returns all built-in skills (core catalog + modular native packs) as parsed `VaultSkill` items.
 pub fn get_all_builtin_skills() -> Vec<VaultSkill> {
     BUILTIN_SKILLS
         .iter()
+        .chain(
+            crate::vault::builtin_packs::ALL_PACK_SKILLS
+                .iter()
+                .flat_map(|pack| pack.iter()),
+        )
         .map(|def| {
             let (fm, instructions) = parse_skill_markdown(def.content, def.name);
             VaultSkill {
@@ -2764,6 +2788,129 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "hitl",
             "visual-qa",
             "extraction",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "gsap-animation-suite",
+        description: "Complete official greensock/gsap-skills 8-module suite: Core API & matchMedia (gsap), Timeline Choreography (gsap-timeline), ScrollTrigger (gsap-scrolltrigger), React useGSAP (gsap-react), Vue/Svelte/Astro Lifecycles (gsap-frameworks), Official Free Plugins (gsap-plugins), 60fps Performance (gsap-performance), and Math/DOM Utilities (gsap-utils).",
+        category: "frontend",
+        skills: &[
+            "gsap",
+            "gsap-timeline",
+            "gsap-scrolltrigger",
+            "gsap-react",
+            "gsap-frameworks",
+            "gsap-plugins",
+            "gsap-performance",
+            "gsap-utils",
+        ],
+        tags: &[
+            "gsap",
+            "greensock",
+            "scrolltrigger",
+            "usegsap",
+            "timeline",
+            "flip",
+            "splittext",
+            "animation",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "fullstack-specialists-suite",
+        description: "Curated polyglot, framework, infrastructure, API, architecture, data/ML, and critical-reasoning specialist suite from Jeffallan/claude-skills (including The Fool 5-mode adversarial reviewer and Common-Ground).",
+        category: "fullstack",
+        skills: &[
+            "typescript",
+            "python",
+            "golang",
+            "sql",
+            "cpp",
+            "java-spring",
+            "kotlin",
+            "swift",
+            "dotnet",
+            "php-laravel",
+            "nestjs",
+            "django",
+            "vue",
+            "nuxt",
+            "angular",
+            "svelte",
+            "react-native",
+            "graphql",
+            "websocket",
+            "api-designer",
+            "architecture-designer",
+            "kubernetes",
+            "terraform",
+            "devops-cicd",
+            "playwright",
+            "data-ml",
+            "the-fool",
+            "common-ground",
+        ],
+        tags: &[
+            "fullstack",
+            "typescript",
+            "python",
+            "golang",
+            "kubernetes",
+            "terraform",
+            "graphql",
+            "playwright",
+            "the-fool",
+            "architecture",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "awesome-dev-workflows-suite",
+        description: "High-signal engineering workflow skills curated from ComposioHQ/awesome-claude-skills: Changelog Generator, Backward Root-Cause Tracing, Condition-Based Waiting, AWS Cloud/CDK, Evidence-Backed Technical Writing, Safe File Organization, plus MCP Builder, Webapp Testing, and TDD.",
+        category: "workflow",
+        skills: &[
+            "changelog-generator",
+            "root-cause-tracing",
+            "condition-based-waiting",
+            "aws-cloud",
+            "content-research-writer",
+            "file-organizer",
+            "mcp-builder",
+            "webapp-testing",
+            "web-artifacts-builder",
+            "tdd-workflow",
+            "systematic-debugging",
+            "finishing-a-development-branch",
+        ],
+        tags: &[
+            "composio",
+            "awesome-claude-skills",
+            "changelog",
+            "root-cause",
+            "flaky-tests",
+            "aws",
+            "writing",
+            "file-organizer",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "karpathy-discipline-suite",
+        description: "Disciplined senior engineering pack combining multica-ai/andrej-karpathy-skills (karpathy-guidelines) with Common-Ground assumptions, The Fool 5-mode pre-mortem/red-team critique, surgical patches, verification gates, and precision code review.",
+        category: "quality",
+        skills: &[
+            "karpathy-guidelines",
+            "common-ground",
+            "the-fool",
+            "surgical-patch",
+            "verification-before-completion",
+            "mini-review",
+        ],
+        tags: &[
+            "karpathy",
+            "surgical",
+            "simplicity",
+            "common-ground",
+            "the-fool",
+            "verification",
+            "discipline",
         ],
     },
 ];
@@ -3132,6 +3279,154 @@ mod tests {
             tools.iter().any(|t| t == "vault_seek") && tools.iter().any(|t| t == "vault_export"),
             "Expected skill-seeker to auto-promote vault_seek & vault_export, got: {:?}",
             tools
+        );
+    }
+
+    #[test]
+    fn test_native_gsap_fullstack_composio_and_karpathy_packs() {
+        // 1. Verify all 4 curated bundles exist and resolve cleanly
+        for bundle_name in [
+            "gsap-animation-suite",
+            "fullstack-specialists-suite",
+            "awesome-dev-workflows-suite",
+            "karpathy-discipline-suite",
+        ] {
+            let bundle = find_builtin_bundle(bundle_name)
+                .unwrap_or_else(|| panic!("Missing built-in bundle: {bundle_name}"));
+            assert!(!bundle.skills.is_empty());
+            for skill_name in &bundle.skills {
+                assert!(
+                    find_builtin_skill(skill_name).is_some(),
+                    "Bundle '{bundle_name}' references missing skill '{skill_name}'"
+                );
+            }
+        }
+
+        // 2. Verify alias lookup (`gsap-core` -> `gsap`) & `karpathy-guidelines` always_apply
+        let gsap_core = find_builtin_skill("gsap-core").expect("gsap-core alias must resolve");
+        assert_eq!(gsap_core.name, "gsap");
+        assert!(gsap_core
+            .instructions
+            .contains("## Reference Routing Table"));
+
+        let karpathy = find_builtin_skill("karpathy-guidelines").expect("karpathy-guidelines");
+        assert!(
+            karpathy.frontmatter.always_apply,
+            "karpathy-guidelines must be always_apply so engineering discipline runs automatically"
+        );
+
+        // 3. Scan EVERY skill in all 3 modular packs + upgraded core skills with SkillSpector
+        let mut pack_skills: Vec<&str> = vec!["gsap", "karpathy-guidelines"];
+        for pack in crate::vault::builtin_packs::ALL_PACK_SKILLS {
+            for def in *pack {
+                pack_skills.push(def.name);
+            }
+        }
+        assert!(
+            pack_skills.len() >= 42,
+            "Expected >= 42 skills across GSAP, Fullstack, Composio, and Karpathy packs, got {}",
+            pack_skills.len()
+        );
+        for name in &pack_skills {
+            let s = find_builtin_skill(name)
+                .unwrap_or_else(|| panic!("Missing pack skill in MiniVault: {name}"));
+            assert!(
+                crate::tools::minikit::builtin_skills::find_builtin_skill(name).is_some(),
+                "Missing pack skill in MiniKit adapter: {name}"
+            );
+            let report = crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+            assert_eq!(
+                report.recommendation,
+                crate::vault::skillspector::InstallRecommendation::Safe,
+                "Built-in pack skill '{name}' failed SkillSpector gate: {:?}",
+                report.findings
+            );
+        }
+
+        // 4. Verify set-theoretic auto-activation on a React + GSAP project (and zero false positives)
+        let gsap_ws = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            gsap_ws.path().join("package.json"),
+            r#"{"name":"motion-app","dependencies":{"react":"^19.0.0","gsap":"^3.13.0","@gsap/react":"^2.1.2"}}"#,
+        )
+        .unwrap();
+        let gsap_store = crate::vault::store::VaultStore::new(gsap_ws.path())
+            .with_custom_global_vault(gsap_ws.path().join("global"));
+        let synced = gsap_store.sync_project_active_skills::<&str>(&[]);
+        assert!(synced.contains(&"gsap".to_string()));
+        assert!(synced.contains(&"gsap-react".to_string()));
+        assert!(synced.contains(&"react".to_string()));
+        assert!(synced.contains(&"karpathy-guidelines".to_string()));
+        assert!(!synced.contains(&"kubernetes".to_string()));
+        assert!(!synced.contains(&"django".to_string()));
+        assert!(!synced.contains(&"cpp".to_string()));
+
+        // Plain React project WITHOUT gsap must NOT auto-activate gsap or gsap-react
+        let plain_ws = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            plain_ws.path().join("package.json"),
+            r#"{"name":"plain-react","dependencies":{"react":"^19.0.0"}}"#,
+        )
+        .unwrap();
+        let plain_store = crate::vault::store::VaultStore::new(plain_ws.path())
+            .with_custom_global_vault(plain_ws.path().join("global"));
+        let plain_synced = plain_store.sync_project_active_skills::<&str>(&[]);
+        assert!(!plain_synced.contains(&"gsap".to_string()));
+        assert!(!plain_synced.contains(&"gsap-react".to_string()));
+
+        // 5. Verify fresh workspace folds disjoint Reference skills instead of bloating static prompt
+        let empty_ws = tempfile::tempdir().expect("tempdir");
+        let empty_store = crate::vault::store::VaultStore::new(empty_ws.path())
+            .with_custom_global_vault(empty_ws.path().join("global"));
+        let fresh_ctx = empty_store.format_prompt_skills_context::<&str>(None, None, &[]);
+        assert!(fresh_ctx.contains("cross-stack-references"));
+        assert!(fresh_ctx.contains("karpathy-guidelines"));
+        assert!(!fresh_ctx.contains("`php-laravel`"));
+        assert!(!fresh_ctx.contains("`gsap-utils`"));
+
+        // 6. Verify BM25F auto-activates specialized skills on demand without any /commands
+        let scroll_active = gsap_store.resolve_turn_active_skills::<&str>(
+            "Fix our ScrollTrigger pinned section scrub vs toggleActions conflict",
+            None,
+            &[],
+        );
+        assert!(
+            scroll_active.iter().any(|s| s == "gsap-scrolltrigger"),
+            "Expected gsap-scrolltrigger auto-activation, got: {:?}",
+            scroll_active
+        );
+
+        let fool_active = empty_store.resolve_turn_active_skills::<&str>(
+            "Run a pre-mortem and devil's advocate critique on this architecture before we build",
+            None,
+            &[],
+        );
+        assert!(
+            fool_active.iter().any(|s| s == "the-fool"),
+            "Expected the-fool auto-activation, got: {:?}",
+            fool_active
+        );
+
+        let changelog_active = empty_store.resolve_turn_active_skills::<&str>(
+            "Generate user-facing changelog and release notes from git log since v0.6.0",
+            None,
+            &[],
+        );
+        assert!(
+            changelog_active.iter().any(|s| s == "changelog-generator"),
+            "Expected changelog-generator auto-activation, got: {:?}",
+            changelog_active
+        );
+
+        let trace_active = empty_store.resolve_turn_active_skills::<&str>(
+            "Use root-cause-tracing to trace backwards through the call chain and add defense in depth",
+            None,
+            &[],
+        );
+        assert!(
+            trace_active.iter().any(|s| s == "root-cause-tracing"),
+            "Expected root-cause-tracing auto-activation, got: {:?}",
+            trace_active
         );
     }
 }
