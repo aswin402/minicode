@@ -529,6 +529,51 @@ impl EvidenceLedger {
     }
 }
 
+/// Result of set-theoretically correlating static inspected endpoints against runtime observations (`morluto/rea`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StaticRuntimeCorrelation {
+    pub confirmed: Vec<String>,
+    pub static_only: Vec<String>,
+    pub runtime_only: Vec<String>,
+}
+
+impl EvidenceLedger {
+    /// Correlates static endpoints discovered by `inspect` against runtime/DOM observations
+    /// recorded via `record(kind="runtime_trace"|"dom_capture"|"network_capture")`.
+    #[must_use]
+    pub fn correlate_static_and_runtime(&self) -> StaticRuntimeCorrelation {
+        let mut static_set: BTreeSet<String> = BTreeSet::new();
+        let mut runtime_set: BTreeSet<String> = BTreeSet::new();
+
+        for rec in &self.records {
+            let is_runtime = rec.kind.contains("runtime")
+                || rec.kind.contains("network")
+                || rec.kind.contains("dom");
+            let target = if is_runtime {
+                &mut runtime_set
+            } else {
+                &mut static_set
+            };
+            for ep in &rec.endpoints {
+                target.insert(ep.clone());
+            }
+            let (_, extracted) = extract_notable_strings_and_endpoints(rec.summary.as_bytes(), 5);
+            for ep in extracted {
+                target.insert(ep);
+            }
+        }
+
+        let confirmed = static_set.intersection(&runtime_set).cloned().collect();
+        let static_only = static_set.difference(&runtime_set).cloned().collect();
+        let runtime_only = runtime_set.difference(&static_set).cloned().collect();
+        StaticRuntimeCorrelation {
+            confirmed,
+            static_only,
+            runtime_only,
+        }
+    }
+}
+
 /// Inspects a workspace file/artifact natively in pure Rust and records an immutable `evidence_id`.
 pub fn inspect_workspace_artifact(
     workspace_root: &Path,

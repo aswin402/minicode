@@ -62,7 +62,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
     vec![
         ToolSchema {
             name: "webfetch".to_string(),
-            description: "Fetch web documentation or public web pages and convert HTML to readable Markdown using smart 3-step pipeline (Accept negotiation, llms.txt probing, and Fit Markdown distillation).".to_string(),
+            description: "Fetch web documentation or public web pages and convert HTML to clean LLM-ready Markdown (`supermemoryai/markdowner` parity): supports Accept negotiation, llms.txt probing, Fit Markdown boilerplate filtering, optional heuristic same-origin subpage crawling (`crawl_subpages=true`), and structured metadata (`detailed=true`).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -73,6 +73,22 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     "query": {
                         "type": "string",
                         "description": "Optional search keywords to focus and filter relevant documentation sections"
+                    },
+                    "crawl_subpages": {
+                        "type": "boolean",
+                        "description": "When true, heuristically discovers and fetches up to `max_subpages` connected same-origin subpages without requiring a sitemap (default: false)."
+                    },
+                    "max_subpages": {
+                        "type": "integer",
+                        "description": "Maximum connected subpages to crawl when `crawl_subpages=true` (1..=10, default: 5)."
+                    },
+                    "filter_boilerplate": {
+                        "type": "boolean",
+                        "description": "Strip cookie-banner/nav/footer boilerplate noise into clean LLM-ready Markdown (default: true)."
+                    },
+                    "detailed": {
+                        "type": "boolean",
+                        "description": "Include structured Markdowner metadata header with word count and discovered internal links (default: false)."
                     }
                 },
                 "required": ["url"]
@@ -1016,7 +1032,13 @@ async fn dispatch_known(
         "webfetch" => {
             let url = require_str(args, "url", "webfetch")?;
             let query_opt = opt_str(args, "query");
-            web::webfetch(url, query_opt).await?
+            let opts = web::WebFetchOptions {
+                crawl_subpages: opt_bool(args, "crawl_subpages", false),
+                max_subpages: opt_usize(args, "max_subpages", 5),
+                filter_boilerplate: opt_bool(args, "filter_boilerplate", true),
+                detailed: opt_bool(args, "detailed", false),
+            };
+            web::webfetch_with_options(url, query_opt, opts).await?
         }
         "search_web" => {
             let query = require_str(args, "query", "search_web")?;

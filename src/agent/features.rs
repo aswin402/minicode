@@ -106,6 +106,7 @@ impl AgentFeature {
                 "power_diagnose",
                 "power_speckit",
                 "power_evidence",
+                "power_perf",
                 "project_doctor",
             ],
             Self::MiniPubs => &[
@@ -154,10 +155,10 @@ impl AgentFeature {
                 "Decomposes multi-step tasks into atomic 2-5 minute verifiable milestones, providing real-time progress visualization in the live TUI dock."
             }
             Self::MiniBlocks => {
-                "Provides 105+ verified color palette tokens, 1,080+ tested UI components, 18 offline WCAG-verified DESIGN.md brand presets, tunable Taste Dials (`design_system`), RK4 spring/safe-area motion physics (`design_motion`), and P0-P3 Impeccable + 8-category Front-End Checklist finish gates (`design_audit`)."
+                "Provides 105+ verified color palette tokens, 1,080+ tested UI components, 18 offline WCAG-verified DESIGN.md brand presets, tunable Taste Dials (`design_system`), RK4 spring/safe-area motion physics (`design_motion`), and P0-P3 Impeccable + 8-category Front-End Checklist + 24-pt Multi-Stack Unslop + Prose Humanizer gates (`design_audit`)."
             }
             Self::MiniPowers => {
-                "Provides core autonomous superpowers: structured planning, Git worktree isolation, two-stage review + Karpathy surgical-scope audit (`power_review`), 4-gate verification (`power_verify`), REA evidence/obligation ledgers (`power_evidence`), session/context-rot hygiene diagnostics (`power_diagnose`), and native Rust MiniDoctor audits (`.minicode/minidoctor/NEEDEDFIX.md`)."
+                "Provides core autonomous superpowers: structured planning + 5-Question Reboot disk memory, Git worktree isolation (`shadcn/improve` Advisor/Executor pattern), two-stage review + Karpathy surgical-scope audit (`power_review`), 4-gate verification (`power_verify`), REA evidence/correlation + Counter-REA hardening (`power_evidence`), Fast-Anything hotspot/benchmark proof (`power_perf`), context-rot diagnostics (`power_diagnose`), and native Rust MiniDoctor audits."
             }
             Self::MiniPubs => {
                 "Spawns and manages 14 specialized subagent roles (scout, architect, planner, designer, frontend, backend, coder, vision, content_writer, debugger, reviewer, security, tester, simplifier) with Boomerang todos and file boundaries."

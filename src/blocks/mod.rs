@@ -7,6 +7,7 @@ pub mod scaffold;
 pub mod seed;
 pub mod store;
 pub mod taste;
+pub mod unslop;
 
 pub use design_audit::{
     format_finish_gate_report, format_steer_playbook, load_design_waivers, record_design_waiver,

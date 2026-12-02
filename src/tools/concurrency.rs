@@ -278,7 +278,10 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "speckit"
         | "power_evidence"
         | "minipower_evidence"
-        | "rea_evidence" => ToolSafetyLevel::Mutating,
+        | "rea_evidence"
+        | "power_perf"
+        | "minipower_perf"
+        | "fast_anything" => ToolSafetyLevel::Mutating,
 
         // MiniBlocks UI Component & Design Token Warehouse (ReadOnly)
         "block_search"
@@ -384,7 +387,19 @@ pub fn classify_tool_with_args(name: &str, args: &serde_json::Value) -> ToolSafe
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("summary");
             match action {
-                "summary" | "verify" => ToolSafetyLevel::ReadOnly,
+                "summary" | "verify" | "correlate" | "harden_audit" | "harden" | "bla" => {
+                    ToolSafetyLevel::ReadOnly
+                }
+                _ => ToolSafetyLevel::Mutating,
+            }
+        }
+        "power_perf" => {
+            let action = args
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("scan");
+            match action {
+                "scan" => ToolSafetyLevel::ReadOnly,
                 _ => ToolSafetyLevel::Mutating,
             }
         }

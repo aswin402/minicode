@@ -382,14 +382,14 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "power_evidence".to_string(),
-            description: "Native REA Evidence-First Investigation, Artifact Inspection & Obligation Ledger (`morluto/rea`). Actions: 'inspect' (pure-Rust magic-byte format detection, Shannon entropy, printable strings & API endpoints on a workspace file/binary, assigning immutable `EV-xxxxxxxx` id), 'record' (record source/runtime/test evidence), 'obligation' (add or verify a reconstruction obligation linked to `evidence_id`), 'unknown' (record or resolve an explicit open/blocking unknown), 'verify' (check reconstruction coverage, zero blocking unknowns & live file hash integrity), or 'summary' (display ledger state).".to_string(),
+            description: "Native REA Evidence-First Investigation, Obligation Ledger & Counter-REA Hardening tool (`morluto/rea` + `qybaihe/bla`). Actions: 'inspect' (magic-byte format detection, Shannon entropy, printable strings & endpoints -> EV-xxxxxxxx), 'record' (record source/runtime/test evidence), 'obligation' (add/verify reconstruction obligation), 'unknown' (track/resolve open/blocking unknown), 'correlate' (set-theoretic static vs runtime endpoint comparison), 'harden_audit' (Counter-REA release exposure scan for SourceMaps, Electron fuses, unstripped Rust profiles, plaintext secrets & WASM endpoints), 'verify' (closure & live file hash integrity gate), or 'summary'.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["inspect", "record", "obligation", "unknown", "verify", "summary"],
-                        "description": "Evidence ledger operation to run (default: 'summary')"
+                        "enum": ["inspect", "record", "obligation", "unknown", "correlate", "harden_audit", "verify", "summary"],
+                        "description": "Evidence or hardening operation to run (default: 'summary')"
                     },
                     "path": {
                         "type": "string",
@@ -434,6 +434,40 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     "notes": {
                         "type": "string",
                         "description": "Optional resolution notes for action='obligation'"
+                    }
+                }
+            }),
+        },
+        ToolSchema {
+            name: "power_perf".to_string(),
+            description: "Native Proof-Driven Performance Optimization & Micro-Porting tool (`EL4CTEO/fast-anything`). Actions: 'scan' (multi-language static hotspot & Rust-portability ranker detecting nested loops, inner-loop regex/JSON/I/O, and pure CPU-bound candidates), 'bench' (interleaved A/B timing trials comparing `baseline_cmd` vs `candidate_cmd` -> NET_WIN/NO_SPEEDUP/REGRESSION), or 'verify_parity' (proves exit-code & exact/float-tolerant stdout equivalence before enabling an optimization).".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["scan", "bench", "verify_parity"],
+                        "description": "Performance operation to run (default: 'scan')"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum hotspot candidates to return for action='scan' (default: 10, max: 30)"
+                    },
+                    "baseline_cmd": {
+                        "type": "string",
+                        "description": "Baseline shell command for action='bench' or action='verify_parity'"
+                    },
+                    "candidate_cmd": {
+                        "type": "string",
+                        "description": "Optimized/ported candidate shell command for action='bench' or action='verify_parity'"
+                    },
+                    "runs": {
+                        "type": "integer",
+                        "description": "Number of interleaved A/B trials per side for action='bench' (1..=10, default: 3)"
+                    },
+                    "float_tol": {
+                        "type": "number",
+                        "description": "Optional floating-point tolerance for action='verify_parity' (default: 1e-6)"
                     }
                 }
             }),
@@ -2638,6 +2672,15 @@ pub async fn dispatch(
                 diag.push_str(&ev_block);
                 diag.push('\n');
             }
+            let reboot_rep =
+                crate::agent::minipower::planning_files::evaluate_five_question_reboot(
+                    workspace_root,
+                );
+            diag.push_str(
+                &crate::agent::minipower::planning_files::format_five_question_reboot_markdown(
+                    &reboot_rep,
+                ),
+            );
             Ok(diag)
         }),
         "project_doctor" | "minidoctor" | "doctor" => Some({
@@ -2813,6 +2856,9 @@ pub async fn dispatch(
         "power_evidence" | "minipower_evidence" | "rea_evidence" => {
             Some(exec_power_evidence(args, workspace_root))
         }
+        "power_perf" | "minipower_perf" | "fast_anything" => {
+            Some(exec_power_perf(args, workspace_root).await)
+        }
         _ => None,
     }
 }
@@ -2922,6 +2968,38 @@ fn exec_power_evidence(args: &serde_json::Value, workspace_root: &Path) -> Resul
                 entry.description
             ))
         }
+        "correlate" => {
+            let ledger = EvidenceLedger::load(workspace_root);
+            let corr = ledger.correlate_static_and_runtime();
+            Ok(format!(
+                "### 🔗 REA Static vs. Runtime Endpoint Correlation\n\
+                 - **Confirmed (`static ∩ runtime`, {}):** {}\n\
+                 - **Static Only (`static \\ runtime`, {}):** {}\n\
+                 - **Runtime Only (`runtime \\ static`, {}):** {}\n",
+                corr.confirmed.len(),
+                if corr.confirmed.is_empty() {
+                    "none".to_string()
+                } else {
+                    corr.confirmed.join(", ")
+                },
+                corr.static_only.len(),
+                if corr.static_only.is_empty() {
+                    "none".to_string()
+                } else {
+                    corr.static_only.join(", ")
+                },
+                corr.runtime_only.len(),
+                if corr.runtime_only.is_empty() {
+                    "none".to_string()
+                } else {
+                    corr.runtime_only.join(", ")
+                }
+            ))
+        }
+        "harden_audit" | "harden" | "bla" => {
+            let report = crate::agent::minipower::harden::audit_release_hardening(workspace_root);
+            Ok(crate::agent::minipower::harden::format_hardening_audit_markdown(&report))
+        }
         "verify" => {
             let ledger = EvidenceLedger::load(workspace_root);
             let rep = ledger.verify_closure(workspace_root);
@@ -2976,6 +3054,83 @@ fn exec_power_evidence(args: &serde_json::Value, workspace_root: &Path) -> Resul
     }
 }
 
+async fn exec_power_perf(args: &serde_json::Value, workspace_root: &Path) -> Result<String> {
+    use crate::agent::minipower::perf::{
+        format_hotspot_scan_markdown, run_interleaved_benchmark, scan_hotspots,
+        verify_command_parity,
+    };
+    let action = opt_str(args, "action")
+        .unwrap_or("scan")
+        .trim()
+        .to_ascii_lowercase();
+    let root = workspace_root.to_path_buf();
+    match action.as_str() {
+        "bench" | "benchmark" => {
+            let baseline = require_str(args, "baseline_cmd", "power_perf")?.to_string();
+            let candidate = require_str(args, "candidate_cmd", "power_perf")?.to_string();
+            let runs = opt_usize(args, "runs", 3);
+            let rep = tokio::task::spawn_blocking(move || {
+                run_interleaved_benchmark(&root, &baseline, &candidate, runs)
+            })
+            .await
+            .map_err(|e| ToolError::ExecutionFailed(format!("power_perf bench join error: {e}")))?;
+            let mut out = format!(
+                "### ⏱️ Interleaved A/B Benchmark (`EL4CTEO/fast-anything`): **{}**\n\
+                 - **Trials per Side:** {} | **Speedup:** `{:.2}x`\n\
+                 - **Baseline Median / Min:** `{:.2}ms` / `{:.2}ms`\n\
+                 - **Candidate Median / Min:** `{:.2}ms` / `{:.2}ms`\n",
+                rep.verdict.badge(),
+                rep.runs_per_side,
+                rep.speedup_factor,
+                rep.baseline_median_ms,
+                rep.baseline_min_ms,
+                rep.candidate_median_ms,
+                rep.candidate_min_ms,
+            );
+            if let Some(ref detail) = rep.failure_detail {
+                out.push_str(&format!("- **Error:** {detail}\n"));
+            }
+            Ok(out)
+        }
+        "verify_parity" | "parity" | "verify" => {
+            let baseline = require_str(args, "baseline_cmd", "power_perf")?.to_string();
+            let candidate = require_str(args, "candidate_cmd", "power_perf")?.to_string();
+            let tol = args
+                .get("float_tol")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1e-6);
+            let rep = tokio::task::spawn_blocking(move || {
+                verify_command_parity(&root, &baseline, &candidate, tol)
+            })
+            .await
+            .map_err(|e| {
+                ToolError::ExecutionFailed(format!("power_perf parity join error: {e}"))
+            })?;
+            Ok(format!(
+                "### ✅ Parity Verification (`EL4CTEO/fast-anything`): **{}**\n\
+                 - **Exit Codes:** baseline=`{}`, candidate=`{}`\n\
+                 - **Exact Stdout:** {} | **Float-Tolerant Match:** {}\n\
+                 - **Summary:** {}\n",
+                if rep.parity_passed { "PASS" } else { "FAIL" },
+                rep.baseline_exit,
+                rep.candidate_exit,
+                rep.exact_stdout_match,
+                rep.numeric_tolerance_match,
+                rep.diff_summary
+            ))
+        }
+        _ => {
+            let limit = opt_usize(args, "limit", 10);
+            let rep = tokio::task::spawn_blocking(move || scan_hotspots(&root, limit))
+                .await
+                .map_err(|e| {
+                    ToolError::ExecutionFailed(format!("power_perf scan join error: {e}"))
+                })?;
+            Ok(format_hotspot_scan_markdown(&rep))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2983,7 +3138,7 @@ mod tests {
     #[test]
     fn test_minipower_tools_schema_count() {
         let schemas = get_schemas();
-        assert_eq!(schemas.len(), 9);
+        assert_eq!(schemas.len(), 10);
         let names: Vec<String> = schemas.into_iter().map(|s| s.name).collect();
         assert!(!names.contains(&"power_status".to_string()));
         assert!(names.contains(&"power_brainstorm".to_string()));
@@ -2995,6 +3150,7 @@ mod tests {
         assert!(names.contains(&"power_speckit".to_string()));
         assert!(names.contains(&"project_doctor".to_string()));
         assert!(names.contains(&"power_evidence".to_string()));
+        assert!(names.contains(&"power_perf".to_string()));
     }
 
     #[tokio::test]
@@ -3671,5 +3827,33 @@ diff --git a/old.ts b/old.ts
             .unwrap()
             .expect("verify done");
         assert!(verify_done.contains("VERIFIED"));
+
+        let harden_out = dispatch("power_evidence", &json!({"action": "harden_audit"}), ws)
+            .await
+            .unwrap()
+            .expect("harden_audit");
+        assert!(harden_out.contains("Counter-REA Hardening Audit"));
+
+        let corr_out = dispatch("power_evidence", &json!({"action": "correlate"}), ws)
+            .await
+            .unwrap()
+            .expect("correlate");
+        assert!(corr_out.contains("Static vs. Runtime Endpoint Correlation"));
+
+        let perf_scan = dispatch("power_perf", &json!({"action": "scan"}), ws)
+            .await
+            .unwrap()
+            .expect("perf scan");
+        assert!(perf_scan.contains("Performance Hotspot & Portability Scan"));
+
+        let perf_parity = dispatch(
+            "power_perf",
+            &json!({"action": "verify_parity", "baseline_cmd": "echo 42", "candidate_cmd": "echo 42"}),
+            ws,
+        )
+        .await
+        .unwrap()
+        .expect("perf parity");
+        assert!(perf_parity.contains("PASS"));
     }
 }

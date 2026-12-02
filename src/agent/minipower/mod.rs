@@ -1,7 +1,10 @@
 pub mod brainstorm_algebra;
 pub mod evidence;
+pub mod harden;
 pub mod karpathy;
+pub mod perf;
 pub mod plan_review;
+pub mod planning_files;
 pub mod speckit;
 
 use crate::agent::types::AgentEvent;

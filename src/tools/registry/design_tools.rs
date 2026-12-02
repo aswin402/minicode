@@ -20,6 +20,9 @@ use crate::blocks::frontend_checklist::{
 };
 use crate::blocks::motion::{compute_loop_math, compute_safe_area, solve_spring, MOTION_CURVES};
 use crate::blocks::taste::{deal_art_direction_with_dials, UiSurfaceKind};
+use crate::blocks::unslop::{
+    audit_prose_humanizer, format_humanizer_report, format_unslop_report, run_unslop_audit,
+};
 use crate::error::{Result, ToolError};
 use crate::tools::param::*;
 use serde_json::json;
@@ -30,14 +33,18 @@ pub fn get_schemas() -> Vec<ToolSchema> {
     vec![
         ToolSchema {
             name: "design_audit".to_string(),
-            description: "Native Impeccable + Taste v2.1 + Front-End Checklist + Motion Finish Gate & Steering tool. Actions: 'gate' (default — deterministic P0-P3 anti-slop, a11y, reduced-motion, and DESIGN.md WCAG/drift audit returning GATE: PASS/FAIL), 'checklist' (thedaviddias/Front-End-Checklist 8-category Head/HTML/CSS/JS/Accessibility/Performance/Security/SEO production audit), 'contrast' (exact WCAG 2.1 contrast ratio + auto-suggested compliant hex), 'steer' (18 Impeccable design playbooks), or 'waive' (record reasoned waiver, max 5).".to_string(),
+            description: "Native Impeccable + Taste v2.1 + Front-End Checklist + Unslop Multi-Stack Doctor + Humanizer + Motion Finish Gate tool. Actions: 'gate' (default — deterministic P0-P3 anti-slop, a11y, reduced-motion, and DESIGN.md WCAG/drift audit returning GATE: PASS/FAIL), 'checklist' (thedaviddias/Front-End-Checklist 8-category production audit), 'unslop' (erkamyaman/unslop-anything Web+Mobile 24-point UI/UX doctor), 'humanize' (blader/humanizer Wikipedia Signs-of-AI-Writing prose auditor on `text` or `path`), 'contrast' (WCAG 2.1 ratio + compliant hex), 'steer' (18 Impeccable playbooks), or 'waive' (max 5).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["gate", "checklist", "contrast", "steer", "waive"],
+                        "enum": ["gate", "checklist", "unslop", "humanize", "contrast", "steer", "waive"],
                         "description": "Audit operation to run (default: 'gate')"
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Inline prose text to audit for action='humanize' (alternative to `path`)"
                     },
                     "category": {
                         "type": "string",
@@ -251,6 +258,38 @@ async fn exec_design_audit(args: &serde_json::Value, workspace_root: &Path) -> R
                     })?;
             Ok(format_frontend_checklist_report(&report))
         }
+        "unslop" | "unslop_anything" => {
+            let root = workspace_root.to_path_buf();
+            let report = tokio::task::spawn_blocking(move || run_unslop_audit(&root))
+                .await
+                .map_err(|e| ToolError::ExecutionFailed(format!("unslop join error: {e}")))?;
+            Ok(format_unslop_report(&report))
+        }
+        "humanize" | "humanizer" => {
+            let (label, content) = if let Some(inline) = opt_str(args, "text") {
+                ("inline-text".to_string(), inline.to_string())
+            } else if let Some(rel) = opt_str(args, "path") {
+                let clean = rel.trim().trim_start_matches("./").replace('\\', "/");
+                if clean.contains("..") || Path::new(&clean).is_absolute() {
+                    return Err(ToolError::InvalidArguments {
+                        name: "design_audit".to_string(),
+                        reason: "path must be workspace-relative".to_string(),
+                    }
+                    .into());
+                }
+                let text = std::fs::read_to_string(workspace_root.join(&clean))
+                    .map_err(|e| ToolError::ExecutionFailed(format!("read `{clean}`: {e}")))?;
+                (clean, text)
+            } else {
+                return Err(ToolError::InvalidArguments {
+                    name: "design_audit".to_string(),
+                    reason: "action='humanize' requires either `text` or `path`.".to_string(),
+                }
+                .into());
+            };
+            let report = audit_prose_humanizer(&content);
+            Ok(format_humanizer_report(&report, &label))
+        }
         "contrast" => {
             let fg = require_str(args, "fg", "design_audit")?;
             let bg = require_str(args, "bg", "design_audit")?;
@@ -317,7 +356,7 @@ async fn exec_design_audit(args: &serde_json::Value, workspace_root: &Path) -> R
         other => Err(ToolError::InvalidArguments {
             name: "design_audit".to_string(),
             reason: format!(
-                "Unknown action '{other}'. Valid actions: gate, checklist, contrast, steer, waive."
+                "Unknown action '{other}'. Valid actions: gate, checklist, unslop, humanize, contrast, steer, waive."
             ),
         }
         .into()),
@@ -794,6 +833,22 @@ mod tests {
             .unwrap()
             .expect("checklist");
         assert!(checklist_out.contains("Front-End Production Checklist"));
+
+        let unslop_out = dispatch("design_audit", &json!({"action": "unslop"}), ws)
+            .await
+            .unwrap()
+            .expect("unslop");
+        assert!(unslop_out.contains("Unslop Multi-Stack UI/UX Doctor"));
+
+        let humanize_out = dispatch(
+            "design_audit",
+            &json!({"action": "humanize", "text": "Great question! Let us delve into this vibrant tapestry. Hope this helps!"}),
+            ws,
+        )
+        .await
+        .unwrap()
+        .expect("humanize");
+        assert!(humanize_out.contains("AI_TELLS_FOUND"));
 
         let contrast_out = dispatch(
             "design_audit",

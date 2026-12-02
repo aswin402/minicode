@@ -1,12 +1,19 @@
 //! Native Core Superpowers skill pack uniting:
 //! - `ayghri/i-have-adhd` (Executive-Clarity Focus Engine — `src/agent/focus.rs`)
-//! - `morluto/rea` (Evidence-Linked Investigation & Obligation Ledger — `power_evidence`)
+//! - `morluto/rea` (Evidence-Linked Investigation, Obligation Ledger & Static/Runtime Correlation — `power_evidence`)
+//! - `qybaihe/bla` (Counter-REA Release Exposure & Hardening Audit — `power_evidence(action="harden_audit")`)
+//! - `OthmanAdi/planning-with-files` (Manus Disk Working Memory & 5-Question Reboot — `power_diagnose`)
+//! - `blader/humanizer` (Wikipedia Signs-of-AI-Writing Prose Humanizer — `design_audit(action="humanize")`)
+//! - `shadcn/improve` (Advisor/Executor Read-Only Audit -> Worktree Execution -> Diff Review)
+//! - `supermemoryai/markdowner` (URL-to-LLM-Markdown Boilerplate Strip & Subpage Crawl — `webfetch`)
+//! - `EL4CTEO/fast-anything` (Hotspot/Portability Scanner, Parity & Interleaved A/B Benchmark Proof — `power_perf`)
+//! - `erkamyaman/unslop-anything` (Multi-Stack Web + Mobile 24-Point UI/UX Unslop Doctor — `design_audit(action="unslop")`)
 //! - `shanraisshan/claude-code-best-practice` (Context-Rot Guard, Subagent Isolation & Lean Rules)
 //! - `thedaviddias/Front-End-Checklist` (8-Category Production Web Readiness — `design_audit(action="checklist")`)
 //!
-//! Pairs alongside core `karpathy-guidelines` (`multica-ai/andrej-karpathy-skills`) and
-//! `design-taste-frontend` (`leonxlnx/taste-skill` v2.1 + tunable 1–10 Taste Dials) so all 6
-//! operate as first-class superpowers alongside `MiniPower`.
+//! Pairs alongside core `karpathy-guidelines` (`multica-ai/andrej-karpathy-skills`),
+//! `design-taste-frontend` (`leonxlnx/taste-skill` v2.1 + tunable 1–10 Taste Dials), and
+//! `impeccable` (`pbakaus/impeccable`) so all operate as first-class superpowers alongside `MiniPower`.
 
 use crate::vault::builtin::BuiltinSkillDef;
 
@@ -51,11 +58,11 @@ Backed natively by `minicode`'s `FocusMode` engine (`src/agent/focus.rs`, persis
         name: "rea-evidence-engineering",
         content: r#"---
 name: "rea-evidence-engineering"
-description: "Core evidence-first investigation, artifact inspection & reconstruction closure superpower (morluto/rea): immutable EV-xxxxxxxx evidence IDs, magic-byte/entropy/string/endpoint inspection, obligation ledgers, explicit open/blocking unknowns, and integrity verification via power_evidence."
+description: "Core evidence-first investigation, artifact inspection, static-vs-runtime endpoint correlation & reconstruction closure superpower (morluto/rea): immutable EV-xxxxxxxx evidence IDs, magic-byte/entropy/string/endpoint inspection, static-runtime correlation, Counter-REA hardening cross-checks, obligation ledgers, explicit unknowns, and integrity verification via power_evidence."
 category: "orchestrator"
 kind: "workflow"
 globs: []
-triggers: ["rea", "reverse engineer", "reverse-engineer", "evidence ledger", "evidence_id", "obligation ledger", "verify reconstruction", "inspect binary", "inspect artifact", "clean-room", "unknowns", "power_evidence"]
+triggers: ["rea", "reverse engineer", "reverse-engineer", "evidence ledger", "evidence_id", "obligation ledger", "verify reconstruction", "inspect binary", "inspect artifact", "clean-room", "unknowns", "power_evidence", "correlate endpoints", "static vs runtime"]
 allowed_tools: ["power_evidence", "code_explore", "locate_symbol", "grep_search", "read_file", "browser_inspect_dom", "power_verify"]
 always_apply: false
 ---
@@ -64,16 +71,19 @@ always_apply: false
 
 Never guess hidden behavior or drop unverified assumptions. Use `minicode`'s native `power_evidence` engine (`.minicode/evidence/ledger.json`) end-to-end:
 
-## 4-Stage Evidence Closure Workflow
+## 5-Stage Evidence Closure Workflow
 1. **Inspect & Mint Immutable `evidence_id`s**:
    - For workspace binaries, WASM, archives, SQLite DBs, JS bundles, or config artifacts, call `power_evidence(action="inspect", path="...")` to extract format magic bytes, Shannon entropy (`bits/byte`), notable strings, and API endpoints under a stable `EV-xxxxxxxx` hash.
    - For source spans, runtime traces, DOM captures, or test runs, record grounded observations via `power_evidence(action="record", kind="source_span"|"runtime_trace"|"dom_capture"|"test_proof", path="...", line_range="...", summary="...")`.
    - Cite compact `EV-xxxxxxxx` IDs across subagent handoffs instead of pasting noisy raw dumps.
-2. **Track Every Requirement as an Obligation**:
+2. **Correlate Static vs Runtime Endpoints (`correlate`)**:
+   - Call `power_evidence(action="correlate")` (optionally passing `runtime_endpoints=[...]`) to partition discovered URLs/routes into `static ∩ runtime` (verified active), `static \ runtime` (unexercised/dead/gated), and `runtime \ static` (dynamically constructed or obfuscated).
+   - Pair with `power_evidence(action="harden_audit")` when auditing release exposure (`bla-hardening`).
+3. **Track Every Requirement as an Obligation**:
    - Register every behavior, endpoint contract, IPC boundary, or UI invariant required for parity via `power_evidence(action="obligation", title="...", source_evidence_id="EV-...")`.
-3. **Expose Residual Unknowns Explicitly**:
+4. **Expose Residual Unknowns Explicitly**:
    - Whenever dynamic behavior, obfuscated logic, or unexecuted branches remain uncertain, log them immediately via `power_evidence(action="unknown", description="...", blocking=true|false)`. Never present speculation as verified fact.
-4. **Verify Closure & Integrity Before Concluding**:
+5. **Verify Closure & Integrity Before Concluding**:
    - Close each obligation and unknown with a proof `verification_evidence_id` (test output, code span, or browser verification) and run `power_evidence(action="verify")` until verdict is `VERIFIED` (`100%` obligation coverage, `0` blocking unknowns, `0` `EVIDENCE_INTEGRITY_MISMATCH` hash drifts).
 "#,
     },
@@ -141,5 +151,54 @@ Backed natively by `minicode`'s zero-regex 8-category scanner: **`design_audit(a
    - **SEO**: `<meta name="description">`, `robots.txt` / `sitemap.xml`, canonical links, and structured metadata where appropriate.
 2. **Live Multi-Viewport Proof**: Verify desktop (`1440px`) and mobile (`390px`) via `MiniBrowse` (`browser_qa_audit` + `browser_screenshot`) and confirm build/tests via `power_verify`.
 "#,
+    },
+    // =========================================================================
+    // 5. qybaihe/bla (Counter-REA Release Exposure & Hardening)
+    // =========================================================================
+    BuiltinSkillDef {
+        name: "bla-hardening",
+        content: include_str!("../../tools/minikit/builtin_skills/bla-hardening/SKILL.md"),
+    },
+    // =========================================================================
+    // 6. OthmanAdi/planning-with-files (Manus Disk Working-Memory Planning)
+    // =========================================================================
+    BuiltinSkillDef {
+        name: "planning-with-files",
+        content: include_str!("../../tools/minikit/builtin_skills/planning-with-files/SKILL.md"),
+    },
+    // =========================================================================
+    // 7. blader/humanizer (Wikipedia Signs-of-AI-Writing Prose Humanizer)
+    // =========================================================================
+    BuiltinSkillDef {
+        name: "humanizer",
+        content: include_str!("../../tools/minikit/builtin_skills/humanizer/SKILL.md"),
+    },
+    // =========================================================================
+    // 8. shadcn/improve (Advisor/Executor Codebase Improvement Protocol)
+    // =========================================================================
+    BuiltinSkillDef {
+        name: "shadcn-improve",
+        content: include_str!("../../tools/minikit/builtin_skills/shadcn-improve/SKILL.md"),
+    },
+    // =========================================================================
+    // 9. supermemoryai/markdowner (URL-to-LLM-Markdown Web Distillation)
+    // =========================================================================
+    BuiltinSkillDef {
+        name: "markdowner",
+        content: include_str!("../../tools/minikit/builtin_skills/markdowner/SKILL.md"),
+    },
+    // =========================================================================
+    // 10. EL4CTEO/fast-anything (Proof-Driven Performance & Benchmark Engine)
+    // =========================================================================
+    BuiltinSkillDef {
+        name: "fast-anything",
+        content: include_str!("../../tools/minikit/builtin_skills/fast-anything/SKILL.md"),
+    },
+    // =========================================================================
+    // 11. erkamyaman/unslop-anything (Multi-Stack Web + Mobile 24-Pt UI Doctor)
+    // =========================================================================
+    BuiltinSkillDef {
+        name: "unslop-anything",
+        content: include_str!("../../tools/minikit/builtin_skills/unslop-anything/SKILL.md"),
     },
 ];

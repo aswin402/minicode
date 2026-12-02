@@ -3163,12 +3163,19 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
     },
     BuiltinBundleDef {
         name: "core-superpowers-suite",
-        description: "Core Engineering, Focus, Evidence & Frontend Superpowers uniting ayghri/i-have-adhd, leonxlnx/taste-skill (1-10 Taste Dials), morluto/rea (power_evidence ledger), shanraisshan/claude-code-best-practice (Context-Rot Guard & hygiene), thedaviddias/Front-End-Checklist (design_audit checklist), and multica-ai/andrej-karpathy-skills (karpathy-guidelines).",
+        description: "Flagship Core Engineering, Focus, Evidence, Hardening, Disk-Planning, Humanizer, Improve, Markdowner, Fast-Anything, Unslop & Frontend Superpowers uniting ayghri/i-have-adhd, leonxlnx/taste-skill (1-10 Taste Dials), morluto/rea (power_evidence ledger + static/runtime correlation), qybaihe/bla (release hardening), OthmanAdi/planning-with-files (5-Question Reboot), blader/humanizer (prose audit), shadcn/improve (Advisor/Executor), supermemoryai/markdowner (webfetch distillation), EL4CTEO/fast-anything (power_perf hotspot/bench proof), erkamyaman/unslop-anything (24-pt UI doctor), shanraisshan/claude-code-best-practice, thedaviddias/Front-End-Checklist, pbakaus/impeccable, and multica-ai/andrej-karpathy-skills.",
         category: "quality",
         skills: &[
             "i-have-adhd",
             "design-taste-frontend",
             "rea-evidence-engineering",
+            "bla-hardening",
+            "planning-with-files",
+            "humanizer",
+            "shadcn-improve",
+            "markdowner",
+            "fast-anything",
+            "unslop-anything",
             "agentic-best-practices",
             "frontend-checklist",
             "karpathy-guidelines",
@@ -3180,6 +3187,14 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "focus",
             "taste-skill",
             "rea",
+            "bla",
+            "hardening",
+            "planning-with-files",
+            "humanizer",
+            "shadcn-improve",
+            "markdowner",
+            "fast-anything",
+            "unslop-anything",
             "evidence",
             "claude-code-best-practice",
             "frontend-checklist",
@@ -4290,6 +4305,129 @@ mod tests {
                 prompt,
                 expected,
                 active
+            );
+        }
+    }
+
+    #[test]
+    fn test_extended_core_superpowers_bla_planning_humanizer_improve_markdowner_fast_unslop() {
+        // 1. Verify all 7 newly embedded Core Superpower SKILL.md files + deepened REA exist in MiniVault & MiniKit and pass SkillSpector `Safe`
+        let new_core_skills = [
+            "bla-hardening",
+            "planning-with-files",
+            "humanizer",
+            "shadcn-improve",
+            "markdowner",
+            "fast-anything",
+            "unslop-anything",
+            "rea-evidence-engineering",
+        ];
+        let bundle = find_builtin_bundle("core-superpowers-suite")
+            .expect("Missing bundle core-superpowers-suite");
+        assert!(
+            bundle.skills.len() >= 14,
+            "core-superpowers-suite should unite all 14 flagship core superpowers, got {}",
+            bundle.skills.len()
+        );
+        for name in new_core_skills {
+            assert!(
+                bundle.skills.iter().any(|s| s == name),
+                "core-superpowers-suite must include '{name}'"
+            );
+            let s = find_builtin_skill(name)
+                .unwrap_or_else(|| panic!("Missing core superpower in MiniVault: {name}"));
+            assert!(
+                crate::tools::minikit::builtin_skills::find_builtin_skill(name).is_some(),
+                "Missing core superpower in MiniKit: {name}"
+            );
+            let report = crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+            assert_eq!(
+                report.recommendation,
+                crate::vault::skillspector::InstallRecommendation::Safe,
+                "Core superpower '{name}' failed SkillSpector gate: {:?}",
+                report.findings
+            );
+        }
+
+        // Verify deepened REA skill includes correlate + harden_audit
+        let rea = find_builtin_skill("rea-evidence-engineering").expect("rea-evidence-engineering");
+        assert!(rea.instructions.contains("correlate"));
+        assert!(rea.instructions.contains("harden_audit"));
+
+        // 2. Verify zero eager-sync bloat on unrelated fresh workspace
+        let empty_ws = tempfile::tempdir().expect("tempdir");
+        let empty_store = crate::vault::store::VaultStore::new(empty_ws.path())
+            .with_custom_global_vault(empty_ws.path().join("global"));
+        let synced = empty_store.sync_project_active_skills::<&str>(&[]);
+        for name in new_core_skills {
+            assert!(
+                !synced.contains(&name.to_string()),
+                "Fresh workspace should not eagerly sync episodic superpower '{name}'"
+            );
+        }
+
+        // 3. Verify zero-command natural-language BM25F auto-activation + tool auto-promotion
+        for (prompt, expected_skill, expected_tool) in [
+            (
+                "Run bla-hardening Counter-REA release exposure audit to strip sourcemaps and check Electron Fuses",
+                "bla-hardening",
+                "power_evidence",
+            ),
+            (
+                "Use planning-with-files task_plan.md findings.md progress.md 2-action rule and 5-question reboot test",
+                "planning-with-files",
+                "power_diagnose",
+            ),
+            (
+                "Humanize this article with humanizer to remove AI writing patterns and Wikipedia signs of AI writing",
+                "humanizer",
+                "design_audit",
+            ),
+            (
+                "Run shadcn-improve advisor executor read-only codebase audit and isolated worktree improvement plan",
+                "shadcn-improve",
+                "power_worktree_task",
+            ),
+            (
+                "Use markdowner website to markdown to crawl subpages and extract clean detailed markdown",
+                "markdowner",
+                "webfetch",
+            ),
+            (
+                "Run fast-anything power_perf hotspot scan verify parity and interleaved benchmark speedup",
+                "fast-anything",
+                "power_perf",
+            ),
+            (
+                "Run unslop-anything 24-point UI doctor to remove UI slop and dead buttons in our mobile app",
+                "unslop-anything",
+                "design_audit",
+            ),
+            (
+                "Correlate static vs runtime endpoints in REA power_evidence obligation ledger",
+                "rea-evidence-engineering",
+                "power_evidence",
+            ),
+        ] {
+            let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            assert!(
+                active.iter().any(|s| s == expected_skill),
+                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                prompt,
+                expected_skill,
+                active
+            );
+            let tools = empty_store.collect_active_skill_allowed_tools(
+                Some(prompt),
+                None,
+                &Vec::<String>::new(),
+            );
+            assert!(
+                tools.iter().any(|t| t == expected_tool),
+                "Prompt {:?} should auto-promote '{}', got: {:?}",
+                prompt,
+                expected_tool,
+                tools
             );
         }
     }
