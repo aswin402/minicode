@@ -3084,6 +3084,53 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "wcag",
         ],
     },
+    BuiltinBundleDef {
+        name: "motion-and-remotion-suite",
+        description: "Official Motion (motiondivision/ai-kit), Remotion React Video 6-skill suite (remotion-dev/skills), and LottieFiles philosophy-first motion & dotLottie skill (LottieFiles/motion-design-skill).",
+        category: "creative",
+        skills: &[
+            "motion",
+            "remotion",
+            "remotion-markup",
+            "remotion-render",
+            "remotion-captions",
+            "remotion-maps",
+            "remotion-saas",
+            "lottie-motion-design",
+            "gsap",
+            "motion-design-fundamentals",
+        ],
+        tags: &[
+            "motion",
+            "framer-motion",
+            "remotion",
+            "lottie",
+            "dotlottie",
+            "video",
+            "animation",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "diagrams-and-icons-suite",
+        description: "Editorial publication SVG diagrams (cathrynlavery/diagram-design), editable .drawio mxGraph XML architecture models (Agents365-ai/drawio-skill), and consistent layered/animated SVG icons (kubai087/kubai-icons).",
+        category: "architecture",
+        skills: &[
+            "diagram-design",
+            "drawio-diagram",
+            "kubai-icons",
+            "html-diagram",
+            "design-artifact",
+        ],
+        tags: &[
+            "diagram-design",
+            "drawio",
+            "mxgraph",
+            "svg",
+            "icons",
+            "kubai-icons",
+            "architecture",
+        ],
+    },
 ];
 
 /// Returns all built-in bundles as `VaultBundle` items.
@@ -3834,6 +3881,127 @@ mod tests {
             ),
         ] {
             let active = store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            assert!(
+                active.iter().any(|s| s == expected_skill),
+                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                prompt,
+                expected_skill,
+                active
+            );
+        }
+    }
+
+    #[test]
+    fn test_motion_remotion_lottie_diagram_drawio_and_kubai_icons_packs() {
+        // 1. Verify both new bundles exist and every referenced skill resolves
+        for bundle_name in ["motion-and-remotion-suite", "diagrams-and-icons-suite"] {
+            let bundle = find_builtin_bundle(bundle_name)
+                .unwrap_or_else(|| panic!("Missing built-in bundle: {bundle_name}"));
+            assert!(!bundle.skills.is_empty());
+            for skill_name in &bundle.skills {
+                assert!(
+                    find_builtin_skill(skill_name).is_some(),
+                    "Bundle '{bundle_name}' references missing skill '{skill_name}'"
+                );
+            }
+        }
+
+        // 2. Verify all 11 new skills exist in MiniVault + MiniKit and pass SkillSpector `Safe`
+        let new_packs: &[&[BuiltinSkillDef]] = &[
+            crate::vault::builtin_packs::motion_video::MOTION_VIDEO_PACK_SKILLS,
+            crate::vault::builtin_packs::diagrams_icons::DIAGRAMS_ICONS_PACK_SKILLS,
+        ];
+        let mut count = 0usize;
+        for pack in new_packs {
+            for def in *pack {
+                count += 1;
+                let s = find_builtin_skill(def.name)
+                    .unwrap_or_else(|| panic!("Missing pack skill in MiniVault: {}", def.name));
+                assert!(
+                    crate::tools::minikit::builtin_skills::find_builtin_skill(def.name).is_some(),
+                    "Missing pack skill in MiniKit: {}",
+                    def.name
+                );
+                let report =
+                    crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+                assert_eq!(
+                    report.recommendation,
+                    crate::vault::skillspector::InstallRecommendation::Safe,
+                    "Built-in skill '{}' failed SkillSpector gate: {:?}",
+                    def.name,
+                    report.findings
+                );
+            }
+        }
+        assert_eq!(
+            count, 11,
+            "Expected 11 skills across Motion/Remotion/Lottie/Diagrams/Icons"
+        );
+
+        // 3. Verify stack-token auto-activation for Motion, Remotion, Lottie, and `.drawio` files
+        let motion_ws = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            motion_ws.path().join("package.json"),
+            r#"{"name":"video-app","dependencies":{"framer-motion":"^12.0.0","remotion":"^4.0.0","@lottiefiles/dotlottie-react":"^0.12.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(motion_ws.path().join("architecture.drawio"), "<mxfile/>").unwrap();
+        let ws_store = crate::vault::store::VaultStore::new(motion_ws.path())
+            .with_custom_global_vault(motion_ws.path().join("global"));
+        let synced = ws_store.sync_project_active_skills(&["architecture.drawio"]);
+        assert!(synced.contains(&"motion".to_string()));
+        assert!(synced.contains(&"remotion".to_string()));
+        assert!(synced.contains(&"lottie-motion-design".to_string()));
+        assert!(synced.contains(&"drawio-diagram".to_string()));
+
+        // Verify zero bloat on an unrelated fresh workspace
+        let empty_ws = tempfile::tempdir().expect("tempdir");
+        let empty_store = crate::vault::store::VaultStore::new(empty_ws.path())
+            .with_custom_global_vault(empty_ws.path().join("global"));
+        let empty_synced = empty_store.sync_project_active_skills::<&str>(&[]);
+        for skill in [
+            "motion",
+            "remotion",
+            "lottie-motion-design",
+            "diagram-design",
+            "drawio-diagram",
+            "kubai-icons",
+        ] {
+            assert!(!empty_synced.contains(&skill.to_string()));
+        }
+
+        // 4. Verify zero-command BM25F automatic activation on natural-language prompts
+        for (prompt, expected_skill) in [
+            (
+                "Migrate our Framer Motion AnimatePresence and layoutId tabs to motion/react with LazyMotion",
+                "motion",
+            ),
+            (
+                "Create a Remotion composition using useCurrentFrame and clamped interpolate without CSS transitions",
+                "remotion",
+            ),
+            (
+                "Add TikTok-style word-level subtitles using remotion-captions createTikTokStyleCaptions",
+                "remotion-captions",
+            ),
+            (
+                "Apply the LottieFiles motion-design-skill 8-step motion checklist and dotlottie-react player",
+                "lottie-motion-design",
+            ),
+            (
+                "Generate an editorial Sankey diagram-design SVG with no Mermaid slop",
+                "diagram-design",
+            ),
+            (
+                "Generate an editable architecture.drawio mxGraphModel XML diagram with orthogonalEdgeStyle",
+                "drawio-diagram",
+            ),
+            (
+                "Draw a consistent 24x24 layered duotone animated SVG icon set following kubai-icons",
+                "kubai-icons",
+            ),
+        ] {
+            let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
             assert!(
                 active.iter().any(|s| s == expected_skill),
                 "Prompt {:?} should auto-activate '{}', got: {:?}",

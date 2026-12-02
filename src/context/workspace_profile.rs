@@ -767,6 +767,9 @@ impl WorkspaceProfile {
             ("build.gradle.kts", "kotlin"),
             ("artisan", "php-laravel"),
             ("Motion.md", "openmotion"),
+            ("remotion.config.ts", "remotion"),
+            ("remotion.config.mjs", "remotion"),
+            ("remotion.config.js", "remotion"),
         ] {
             if workspace_root.join(file_marker).exists() {
                 tokens.insert(token.to_string());
@@ -1321,6 +1324,25 @@ fn expand_canonical_ecosystem_aliases(tokens: &mut HashSet<String>) {
         (&["@sveltejs/kit"], "svelte"),
         (&["pinia", "vue-router"], "vue"),
         (&["djangorestframework"], "django"),
+        (&["framer-motion", "motion"], "motion"),
+        (
+            &[
+                "@remotion/cli",
+                "@remotion/player",
+                "@remotion/media-utils",
+                "remotion",
+            ],
+            "remotion",
+        ),
+        (
+            &[
+                "@lottiefiles/dotlottie-react",
+                "@lottiefiles/dotlottie-web",
+                "lottie-web",
+                "lottie-react",
+            ],
+            "lottie-motion-design",
+        ),
     ];
     for (variants, canonical) in CANONICAL_PACKAGE_ALIASES {
         if variants.iter().any(|v| tokens.contains(*v)) {

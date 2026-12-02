@@ -4,12 +4,14 @@
 //! multi-repository skill packs through a single declarative slice table.
 
 pub mod composio;
+pub mod diagrams_icons;
 pub mod effective_html;
 pub mod fullstack;
 pub mod gsap;
 pub mod impeccable;
 pub mod mattpocock;
 pub mod motion_skills;
+pub mod motion_video;
 pub mod openmotion;
 pub mod taste;
 
@@ -27,4 +29,6 @@ pub const ALL_PACK_SKILLS: &[&[BuiltinSkillDef]] = &[
     mattpocock::MATTPOCOCK_PACK_SKILLS,
     impeccable::IMPECCABLE_PACK_SKILLS,
     motion_skills::MOTION_SKILLS_PACK,
+    motion_video::MOTION_VIDEO_PACK_SKILLS,
+    diagrams_icons::DIAGRAMS_ICONS_PACK_SKILLS,
 ];
