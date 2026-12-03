@@ -3201,6 +3201,88 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "karpathy",
         ],
     },
+    BuiltinBundleDef {
+        name: "beautiful-rust-suite",
+        description: "Idiomatic Rust engineering, prioritized crate reviews, tests-first porting (morganlinton/BeautifulRust), and parity-first incremental Rust migration & hot-loop batching (erkamyaman/rust-anything) paired with rust-tokio and fast-anything.",
+        category: "backend",
+        skills: &[
+            "rust-best-practices",
+            "rust-review",
+            "rust-port",
+            "rust-anything",
+            "rust-tokio",
+            "fast-anything",
+        ],
+        tags: &[
+            "rust",
+            "beautiful-rust",
+            "rust-anything",
+            "rust-review",
+            "rust-port",
+            "clippy",
+            "migration",
+            "performance",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "jakub-interfaces-suite",
+        description: "Complete 16-skill design-engineering interface suite from jakubkrehel/skills (interfaces.dev): Better Interface orchestrator, 7 exact-value domain craft guides (UI, Motion, Typography, Colors, Accessibility, Layout, Writing), plus Interface Review, Explain Interface, Build Design, State Machine, Variant, Break, AFK, and Upskill.",
+        category: "frontend",
+        skills: &[
+            "better-interface",
+            "better-ui",
+            "better-motion",
+            "better-typography",
+            "better-colors",
+            "better-accessibility",
+            "better-layout",
+            "better-writing",
+            "interface-review",
+            "explain-interface",
+            "build-design",
+            "state-machine",
+            "variant",
+            "break",
+            "afk",
+            "upskill",
+        ],
+        tags: &[
+            "jakubkrehel",
+            "interfaces",
+            "better-interface",
+            "wcag",
+            "typography",
+            "oklch",
+            "motion",
+            "microcopy",
+            "figma",
+            "variants",
+            "afk",
+            "upskill",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "web-craft-and-cloning-suite",
+        description: "Anti-AI-slop web design (Nutlope/hallmark v2.0 Floor), continuous 3D scroll-scrubbed fly-through pages (oso95/scroll-world), and high-fidelity live website cloning & visual QA (JCodesMore/ai-website-cloner-template) paired with better-interface, taste-skill, and impeccable.",
+        category: "frontend",
+        skills: &[
+            "hallmark",
+            "scroll-world",
+            "clone-website",
+            "better-interface",
+            "design-taste-frontend",
+            "impeccable",
+        ],
+        tags: &[
+            "hallmark",
+            "scroll-world",
+            "clone-website",
+            "anti-slop",
+            "3d-scroll",
+            "website-cloner",
+            "frontend",
+        ],
+    },
 ];
 
 /// Returns all built-in bundles as `VaultBundle` items.
@@ -4428,6 +4510,200 @@ mod tests {
                 prompt,
                 expected_tool,
                 tools
+            );
+        }
+    }
+
+    #[test]
+    fn test_beautiful_rust_rust_anything_hallmark_scroll_world_jakub_and_cloner_packs() {
+        // 1. Verify all 3 new bundles exist and every referenced skill resolves
+        for bundle_name in [
+            "beautiful-rust-suite",
+            "jakub-interfaces-suite",
+            "web-craft-and-cloning-suite",
+        ] {
+            let bundle = find_builtin_bundle(bundle_name)
+                .unwrap_or_else(|| panic!("Missing built-in bundle: {bundle_name}"));
+            assert!(!bundle.skills.is_empty());
+            for skill_name in &bundle.skills {
+                assert!(
+                    find_builtin_skill(skill_name).is_some(),
+                    "Bundle '{bundle_name}' references missing skill '{skill_name}'"
+                );
+            }
+        }
+
+        // 2. Verify all 23 new embedded SKILL.md skills exist in MiniVault + MiniKit and pass SkillSpector `Safe`
+        let new_packs: &[&[BuiltinSkillDef]] = &[
+            crate::vault::builtin_packs::rust_craft::RUST_CRAFT_PACK_SKILLS,
+            crate::vault::builtin_packs::web_craft::WEB_CRAFT_PACK_SKILLS,
+            crate::vault::builtin_packs::jakub_interfaces::JAKUB_INTERFACES_PACK_SKILLS,
+        ];
+        let mut count = 0usize;
+        let mut all_names: Vec<&str> = Vec::new();
+        for pack in new_packs {
+            for def in *pack {
+                count += 1;
+                all_names.push(def.name);
+                let s = find_builtin_skill(def.name)
+                    .unwrap_or_else(|| panic!("Missing skill in MiniVault: {}", def.name));
+                assert!(
+                    crate::tools::minikit::builtin_skills::find_builtin_skill(def.name).is_some(),
+                    "Missing skill in MiniKit: {}",
+                    def.name
+                );
+                let report =
+                    crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+                assert_eq!(
+                    report.recommendation,
+                    crate::vault::skillspector::InstallRecommendation::Safe,
+                    "Built-in skill '{}' failed SkillSpector gate: {:?}",
+                    def.name,
+                    report.findings
+                );
+            }
+        }
+        assert_eq!(
+            count, 23,
+            "Expected 23 new skills across Rust Craft (4), Web Craft (3), and Jakub Interfaces (16)"
+        );
+
+        // 3. Verify Rust workspace auto-syncs `rust-best-practices` without bloating episodic workflows,
+        //    and fresh empty workspace syncs NONE of the 23 new skills.
+        let rust_ws = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            rust_ws.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(rust_ws.path().join("src")).unwrap();
+        std::fs::write(rust_ws.path().join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+        let rust_store = crate::vault::store::VaultStore::new(rust_ws.path())
+            .with_custom_global_vault(rust_ws.path().join("global"));
+        let rust_synced = rust_store.sync_project_active_skills(&["Cargo.toml", "src/lib.rs"]);
+        assert!(
+            rust_synced.contains(&"rust-best-practices".to_string()),
+            "Rust workspace should auto-sync `rust-best-practices`, got: {:?}",
+            rust_synced
+        );
+        assert!(!rust_synced.contains(&"hallmark".to_string()));
+        assert!(!rust_synced.contains(&"scroll-world".to_string()));
+        assert!(!rust_synced.contains(&"clone-website".to_string()));
+        assert!(!rust_synced.contains(&"better-interface".to_string()));
+
+        let empty_ws = tempfile::tempdir().expect("tempdir");
+        let empty_store = crate::vault::store::VaultStore::new(empty_ws.path())
+            .with_custom_global_vault(empty_ws.path().join("global"));
+        let empty_synced = empty_store.sync_project_active_skills::<&str>(&[]);
+        for name in &all_names {
+            assert!(
+                !empty_synced.contains(&(*name).to_string()),
+                "Fresh workspace must not eagerly sync '{name}'"
+            );
+        }
+
+        // 4. Verify natural-language zero-command BM25F auto-activation across all 6 repositories
+        for (prompt, expected) in [
+            (
+                "Apply rust-best-practices Beautiful Rust guidelines to eliminate borrow-checker clones and bool flags",
+                "rust-best-practices",
+            ),
+            (
+                "Run rust-review to audit this Rust crate for soundness, API guidelines, and clippy lints",
+                "rust-review",
+            ),
+            (
+                "Use rust-port to translate this C and Python module into idiomatic Rust tests-first with PORTING.md",
+                "rust-port",
+            ),
+            (
+                "Use rust-anything parity-first incremental Rust migration to bridge and batch this hot loop",
+                "rust-anything",
+            ),
+            (
+                "Build a landing page using Nutlope hallmark v2.0 Floor rules and hero-first job anatomy",
+                "hallmark",
+            ),
+            (
+                "Create a scroll-world 3D diorama fly-through landing page with frame-identical seam rule video scrubbing",
+                "scroll-world",
+            ),
+            (
+                "Use clone-website to reverse-engineer and recreate this live landing page with visual QA comparison",
+                "clone-website",
+            ),
+            (
+                "Run better-interface cross-discipline review across accessibility, layout, typography, colors, and motion",
+                "better-interface",
+            ),
+            (
+                "Polish concentric border radius, optical alignment, and oklch image outlines using better-ui",
+                "better-ui",
+            ),
+            (
+                "Tune zero-bounce duration springs, 0.96 press scale, and ResizeObserver height animation via better-motion",
+                "better-motion",
+            ),
+            (
+                "Fix unitless line-height by role, 60-75ch measure, tabular-nums, and iOS 16px inputs using better-typography",
+                "better-typography",
+            ),
+            (
+                "Build OKLCH color ramps with semantic tokens, 15 deg hue separation, and measured contrast via better-colors",
+                "better-colors",
+            ),
+            (
+                "Audit WCAG 2.2 keyboard roving tabindex, focus-visible contrast, and 320px reflow with better-accessibility",
+                "better-accessibility",
+            ),
+            (
+                "Fix logical CSS properties for RTL mirroring, container queries, and minmax(0, 1fr) via better-layout",
+                "better-layout",
+            ),
+            (
+                "Rewrite verb-first buttons, ON-state toggle labels, and actionable inline error microcopy using better-writing",
+                "better-writing",
+            ),
+            (
+                "Run interface-review on our branch diff to catch Introduced and Regression UI defects via git blame",
+                "interface-review",
+            ),
+            (
+                "Use explain-interface to reverse-engineer how this live site's CSS gradient and paint-order layers work",
+                "explain-interface",
+            ),
+            (
+                "Implement this Figma mockup faithfully using build-design mapped strictly to existing tokens",
+                "build-design",
+            ),
+            (
+                "Build a state-machine throwaway workbench page with a grouped ?__state= switcher for our billing card",
+                "state-machine",
+            ),
+            (
+                "Build 3 purposeful UI variants along one axis behind a ?__variant= picker using variant",
+                "variant",
+            ),
+            (
+                "Stress test this component under 60-char unbreakable strings and worst-case scenarios with break",
+                "break",
+            ),
+            (
+                "Run an afk unattended overnight improvement branch with reversible commits and morning report",
+                "afk",
+            ),
+            (
+                "Run upskill to audit past agent sessions and git history and propose skills and hooks by recovery cost",
+                "upskill",
+            ),
+        ] {
+            let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            assert!(
+                active.iter().any(|s| s == expected),
+                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                prompt,
+                expected,
+                active
             );
         }
     }

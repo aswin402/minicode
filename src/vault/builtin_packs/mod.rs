@@ -10,11 +10,14 @@ pub mod effective_html;
 pub mod fullstack;
 pub mod gsap;
 pub mod impeccable;
+pub mod jakub_interfaces;
 pub mod mattpocock;
 pub mod motion_skills;
 pub mod motion_video;
 pub mod openmotion;
+pub mod rust_craft;
 pub mod taste;
+pub mod web_craft;
 
 use crate::vault::builtin::BuiltinSkillDef;
 
@@ -33,4 +36,7 @@ pub const ALL_PACK_SKILLS: &[&[BuiltinSkillDef]] = &[
     motion_video::MOTION_VIDEO_PACK_SKILLS,
     diagrams_icons::DIAGRAMS_ICONS_PACK_SKILLS,
     core_superpowers::CORE_SUPERPOWERS_PACK_SKILLS,
+    rust_craft::RUST_CRAFT_PACK_SKILLS,
+    web_craft::WEB_CRAFT_PACK_SKILLS,
+    jakub_interfaces::JAKUB_INTERFACES_PACK_SKILLS,
 ];
