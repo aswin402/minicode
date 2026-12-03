@@ -134,16 +134,17 @@ pub fn tool_lead_icon(raw_name: &str, icon_style: ToolIconStyle, success: bool) 
         ToolIconStyle::None => "",
         ToolIconStyle::Symbols => match cat {
             ToolCategory::Shell => "❯",
-            ToolCategory::Browser => "◎",
+            ToolCategory::Browser => "⊕",
             ToolCategory::Write => "✎",
-            ToolCategory::Edit => "⚙",
-            ToolCategory::Read => "§",
-            ToolCategory::Search => "⌖",
-            ToolCategory::Plan | ToolCategory::Git => "⎇",
-            ToolCategory::Subagent => "❖",
+            ToolCategory::Edit => "±",
+            ToolCategory::Read => "≡",
+            ToolCategory::Search => "◎",
+            ToolCategory::Plan => "☑",
+            ToolCategory::Git => "⎇",
+            ToolCategory::Subagent => "⬡",
             ToolCategory::Skill => "✦",
-            ToolCategory::Doctor => "⚕",
-            ToolCategory::Generic => "◈",
+            ToolCategory::Doctor => "✚",
+            ToolCategory::Generic => "⚙",
         },
         ToolIconStyle::Ascii => match cat {
             ToolCategory::Shell => "$",
@@ -182,22 +183,28 @@ pub fn tool_lead_icon(raw_name: &str, icon_style: ToolIconStyle, success: bool) 
             ToolCategory::Doctor => "(◉_◉)🩺",
             ToolCategory::Generic => "( •_•)",
         },
-        ToolIconStyle::NerdFont => {
-            use crate::ui::icons::{nf, NerdIcon};
-            match cat {
-                ToolCategory::Shell => nf(NerdIcon::Terminal),
-                ToolCategory::Browser => nf(NerdIcon::Globe),
-                ToolCategory::Write => nf(NerdIcon::Write),
-                ToolCategory::Edit => nf(NerdIcon::Edit),
-                ToolCategory::Read => nf(NerdIcon::Read),
-                ToolCategory::Search => nf(NerdIcon::Search),
-                ToolCategory::Plan => nf(NerdIcon::Checklist),
-                ToolCategory::Git => nf(NerdIcon::GitBranch),
-                ToolCategory::Subagent => nf(NerdIcon::Bot),
-                ToolCategory::Skill => nf(NerdIcon::Think),
-                ToolCategory::Doctor => nf(NerdIcon::Sparkle),
-                ToolCategory::Generic => nf(NerdIcon::Gear),
-            }
+        ToolIconStyle::NerdFont | ToolIconStyle::OpenMono | ToolIconStyle::NerdMaterial => {
+            use crate::ui::icons::{nf_pack, NerdIcon, NerdIconPack};
+            let pack = match icon_style {
+                ToolIconStyle::OpenMono => NerdIconPack::OpenMono,
+                ToolIconStyle::NerdMaterial => NerdIconPack::Material,
+                _ => NerdIconPack::Codicons,
+            };
+            let icon = match cat {
+                ToolCategory::Shell => NerdIcon::Terminal,
+                ToolCategory::Browser => NerdIcon::Globe,
+                ToolCategory::Write => NerdIcon::Write,
+                ToolCategory::Edit => NerdIcon::Edit,
+                ToolCategory::Read => NerdIcon::Read,
+                ToolCategory::Search => NerdIcon::Search,
+                ToolCategory::Plan => NerdIcon::Checklist,
+                ToolCategory::Git => NerdIcon::GitBranch,
+                ToolCategory::Subagent => NerdIcon::Bot,
+                ToolCategory::Skill => NerdIcon::Sparkle,
+                ToolCategory::Doctor => NerdIcon::Doctor,
+                ToolCategory::Generic => NerdIcon::Gear,
+            };
+            nf_pack(icon, pack)
         }
     }
 }
@@ -205,6 +212,7 @@ pub fn tool_lead_icon(raw_name: &str, icon_style: ToolIconStyle, success: bool) 
 /// Resolves the completion/failure status indicator glyph for the active `ToolIconStyle`.
 #[must_use]
 pub fn tool_outcome_glyph(icon_style: ToolIconStyle, success: bool) -> &'static str {
+    use crate::ui::icons::{nf_pack, NerdIcon, NerdIconPack};
     match (icon_style, success) {
         (ToolIconStyle::Ascii, true) => "[OK]",
         (ToolIconStyle::Ascii, false) => "[ERR]",
@@ -212,8 +220,12 @@ pub fn tool_outcome_glyph(icon_style: ToolIconStyle, success: bool) -> &'static 
         (ToolIconStyle::Emoji, false) => "❌",
         (ToolIconStyle::Kaomoji, true) => "(•‿•)",
         (ToolIconStyle::Kaomoji, false) => "(×_×)",
-        (ToolIconStyle::NerdFont, true) => crate::ui::icons::nf(crate::ui::icons::NerdIcon::Check),
-        (ToolIconStyle::NerdFont, false) => crate::ui::icons::nf(crate::ui::icons::NerdIcon::Error),
+        (ToolIconStyle::NerdFont, true) => nf_pack(NerdIcon::Check, NerdIconPack::Codicons),
+        (ToolIconStyle::NerdFont, false) => nf_pack(NerdIcon::Error, NerdIconPack::Codicons),
+        (ToolIconStyle::OpenMono, true) => nf_pack(NerdIcon::Check, NerdIconPack::OpenMono),
+        (ToolIconStyle::OpenMono, false) => nf_pack(NerdIcon::Error, NerdIconPack::OpenMono),
+        (ToolIconStyle::NerdMaterial, true) => nf_pack(NerdIcon::Check, NerdIconPack::Material),
+        (ToolIconStyle::NerdMaterial, false) => nf_pack(NerdIcon::Error, NerdIconPack::Material),
         (_, true) => "✓",
         (_, false) => "✗",
     }
@@ -222,17 +234,17 @@ pub fn tool_outcome_glyph(icon_style: ToolIconStyle, success: bool) -> &'static 
 /// Resolves the Thought header prefix for the active `ToolIconStyle`.
 #[must_use]
 pub fn thought_header_prefix(icon_style: ToolIconStyle) -> String {
+    use crate::ui::icons::{nf_pack, NerdIcon, NerdIconPack};
     match icon_style {
         ToolIconStyle::Minimal => "• ".to_string(),
-        ToolIconStyle::Symbols => "✦ ".to_string(),
+        ToolIconStyle::Symbols => "∴ ".to_string(),
         ToolIconStyle::Ascii => "* ".to_string(),
         ToolIconStyle::Emoji => "💭 ".to_string(),
         ToolIconStyle::Kaomoji => "( ._.) ".to_string(),
-        ToolIconStyle::NerdFont => {
-            format!(
-                "{} ",
-                crate::ui::icons::nf(crate::ui::icons::NerdIcon::Think)
-            )
+        ToolIconStyle::NerdFont => format!("{} ", nf_pack(NerdIcon::Think, NerdIconPack::Codicons)),
+        ToolIconStyle::OpenMono => format!("{} ", nf_pack(NerdIcon::Think, NerdIconPack::OpenMono)),
+        ToolIconStyle::NerdMaterial => {
+            format!("{} ", nf_pack(NerdIcon::Think, NerdIconPack::Material))
         }
         ToolIconStyle::None => String::new(),
     }

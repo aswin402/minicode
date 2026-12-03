@@ -2194,6 +2194,7 @@ mod tests {
         };
 
         // 1. Default auto-fallback (no Nerd Font detected): zero PUA boxes!
+        let _nf_guard = crate::ui::icons::lock_nerd_font_test();
         crate::ui::icons::set_nerd_font_pua_override(None);
         let mixed_opts = StatusDisplayOptions {
             status_bar_style: StatusBarStyle::Classic,
@@ -2222,7 +2223,7 @@ mod tests {
         assert!(
             fallback_txt.contains("⌘ minimax/MiniMax-M3.1-Flash")
                 && fallback_txt.contains("\u{e0b6}⎇ main\u{e0b4}")
-                && fallback_txt.contains("⊕ mcp:2"),
+                && fallback_txt.contains("⬡ mcp:2"),
             "Auto-fallback must emit zero-box Unicode icons on non-NF terminals: {fallback_txt}"
         );
 

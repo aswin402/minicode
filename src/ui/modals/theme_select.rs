@@ -712,8 +712,8 @@ pub static TOOL_ICON_STYLE_OPTIONS: &[ToolIconStyleOption] = &[
     },
     ToolIconStyleOption {
         id: "symbols",
-        name: "2. Unicode Technical Symbols (`❯` `◎` `✎` `⎇` · Default)",
-        description: "Universal 1-cell Unicode icons per tool (❯ Bash, ◎ Browser, ✎ Write, ⎇ Plan) — zero boxes (Default)",
+        name: "2. Semantic Unicode (`❯` `⊕` `✎` `±` `≡` `◎` `☑` `✚` · Default)",
+        description: "Matched 1-cell Unicode icons (❯ Shell, ⊕ Web, ✎ Write, ± Patch, ≡ Read, ◎ Search, ☑ Plan, ⎇ Git, ⬡ Swarm, ✚ Doctor) — zero boxes",
         preview: &[],
     },
     ToolIconStyleOption {
@@ -736,13 +736,25 @@ pub static TOOL_ICON_STYLE_OPTIONS: &[ToolIconStyleOption] = &[
     },
     ToolIconStyleOption {
         id: "nerdfont",
-        name: "6. Nerd Font Codicons (Nerd Font)",
-        description: "Collision-free Nerd Font Codicons per tool & thought header (requires Nerd Font)",
+        name: "6. Nerd Font: Codicons (VS Code · Auto Zero-Box)",
+        description: "Collision-free VS Code Codicons per tool & thought header (auto zero-box fallback)",
+        preview: &[],
+    },
+    ToolIconStyleOption {
+        id: "openmono",
+        name: "7. OpenMono Nerd: 1-Cell Octicons (openmono.com)",
+        description: "Strict 1-cell GitHub Octicons tuned for OpenMono Nerd (diff, terminal, globe, pulse, sparkles)",
+        preview: &[],
+    },
+    ToolIconStyleOption {
+        id: "nerd_material",
+        name: "8. Nerd Font: Material Design (MDI v3 · Auto Zero-Box)",
+        description: "Expressive Material Design icons (stethoscope, robot, console, web, wrench, magnify)",
         preview: &[],
     },
     ToolIconStyleOption {
         id: "none",
-        name: "7. No Icons (Pure Typography)",
+        name: "9. No Icons (Pure Typography)",
         description: "Zero leading bullets or symbols — clean pure text headers",
         preview: &[],
     },

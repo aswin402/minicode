@@ -1723,7 +1723,7 @@ impl ToolCardStyle {
 pub enum ToolIconStyle {
     /// Clean minimal dot (`•` / `✓` / `✗`)
     Minimal,
-    /// Universal Unicode Technical Symbols (`❯`, `◎`, `✎`, `⚙`, `⌖`, `⎇`, `❖`, `✦`, `◈`) (Default)
+    /// Semantic 1-cell Unicode glyphs (`❯` Shell, `⊕` Web, `✎` Write, `±` Edit, `≡` Read, `◎` Search, `☑` Plan, `⎇` Git, `⬡` Swarm, `✚` Doctor, `⚙` Tool) (Default)
     #[default]
     Symbols,
     /// Strict 7-bit ASCII operators (`$`, `@`, `+`, `~`, `?`, `#`, `&`, `*`, `[OK]`, `[ERR]`)
@@ -1734,6 +1734,10 @@ pub enum ToolIconStyle {
     Kaomoji,
     /// Collision-free Nerd Font Codicons (`\u{ea85}`, `\u{eb01}`, `\u{ea73}`, `\u{ea6d}`, `\u{ea68}`)
     NerdFont,
+    /// OpenMono Nerd (`openmono.com`) strict 1-cell GitHub Octicons (`\u{f489}`, `\u{f484}`, `\u{f448}`, `\u{f440}`, `\u{f422}`, `\u{f469}`)
+    OpenMono,
+    /// Nerd Font Material Design Icons v3 (`\u{f018d}`, `\u{f059f}`, `\u{f11e7}`, `\u{f05b7}`, `\u{f0349}`, `\u{f04be}`)
+    NerdMaterial,
     /// Pure typography with zero leading bullet or icon
     None,
 }
@@ -1749,13 +1753,15 @@ impl ToolIconStyle {
             Self::Emoji => "emoji",
             Self::Kaomoji => "kaomoji",
             Self::NerdFont => "nerdfont",
+            Self::OpenMono => "openmono",
+            Self::NerdMaterial => "nerd_material",
             Self::None => "none",
         }
     }
 
     #[must_use]
     pub fn from_str_loose(s: &str) -> Self {
-        match s.trim().to_lowercase().as_str() {
+        match s.trim().to_lowercase().replace('-', "_").as_str() {
             "minimal" | "dot" | "clean" => Self::Minimal,
             "symbols" | "symbol" | "unicode" | "technical" | "alt" | "icons" | "default" => {
                 Self::Symbols
@@ -1764,6 +1770,10 @@ impl ToolIconStyle {
             "emoji" | "emojis" => Self::Emoji,
             "kaomoji" | "kamoji" | "faces" => Self::Kaomoji,
             "nerdfont" | "nerd" | "nf" | "codicons" => Self::NerdFont,
+            "openmono" | "openmono_nerd" | "open_mono" | "octicons" | "nerd_octicons" => {
+                Self::OpenMono
+            }
+            "nerd_material" | "material" | "mdi" | "nf_material" => Self::NerdMaterial,
             "none" | "off" | "text" | "hidden" => Self::None,
             _ => Self::Symbols,
         }

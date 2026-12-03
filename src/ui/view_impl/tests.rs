@@ -1065,7 +1065,7 @@ fn test_thought_blocks_freeze_on_tool_and_stream_transitions_never_all_ticking()
         screen
     };
 
-    // 1. Step 1 starts streaming ThinkingDelta: active ThoughtBlock #1 shows `✦ Thinking (` (default Symbols icon)
+    // 1. Step 1 starts streaming ThinkingDelta: active ThoughtBlock #1 shows `∴ Thinking (` (default Symbols icon)
     view.add_user_message("build the app".to_string());
     view.append_thought_delta("Inspecting workspace files first.");
     if let Some(TimelineEntry::ThoughtBlock { started_at, .. }) = view.entries.last_mut() {
@@ -1073,9 +1073,9 @@ fn test_thought_blocks_freeze_on_tool_and_stream_transitions_never_all_ticking()
     }
     let screen_step1_thinking = render_screen(&mut terminal, &view, true);
     assert_eq!(
-        screen_step1_thinking.matches("✦ Thinking (").count(),
+        screen_step1_thinking.matches("∴ Thinking (").count(),
         1,
-        "Active ThoughtBlock #1 must show `✦ Thinking (`:\n{screen_step1_thinking}"
+        "Active ThoughtBlock #1 must show `∴ Thinking (`:\n{screen_step1_thinking}"
     );
 
     // 2. Step 1 emits ToolCall (without StreamDelta): ThoughtBlock #1 MUST freeze immediately!
@@ -1085,19 +1085,19 @@ fn test_thought_blocks_freeze_on_tool_and_stream_transitions_never_all_ticking()
     );
     let screen_during_tool = render_screen(&mut terminal, &view, true);
     assert_eq!(
-        screen_during_tool.matches("✦ Thinking (").count(),
+        screen_during_tool.matches("∴ Thinking (").count(),
         0,
         "ThoughtBlock #1 must stop ticking as soon as ToolCall starts:\n{screen_during_tool}"
     );
     assert!(
-        screen_during_tool.contains("✦ Thought for 1."),
+        screen_during_tool.contains("∴ Thought for 1."),
         "ThoughtBlock #1 must freeze at its measured duration:\n{screen_during_tool}"
     );
 
     view.finish_tool_call("read_file", true, "{}".to_string(), 25);
 
     // 3. Step 2 emits a fast `<think>...</think>` (<0.1s) followed by another ToolCall,
-    //    then Step 3 starts actively thinking: ONLY Step 3 may show `✦ Thinking (`!
+    //    then Step 3 starts actively thinking: ONLY Step 3 may show `∴ Thinking (`!
     view.append_assistant_delta("<think>Quick sub-100ms check.</think>");
     view.add_tool_call(
         "write_file".to_string(),
@@ -1111,29 +1111,29 @@ fn test_thought_blocks_freeze_on_tool_and_stream_transitions_never_all_ticking()
     }
     let screen_step3_thinking = render_screen(&mut terminal, &view, true);
     assert_eq!(
-        screen_step3_thinking.matches("✦ Thinking (").count(),
+        screen_step3_thinking.matches("∴ Thinking (").count(),
         1,
-        "Only the active trailing ThoughtBlock #3 may show `✦ Thinking (`, never earlier blocks:\n{screen_step3_thinking}"
+        "Only the active trailing ThoughtBlock #3 may show `∴ Thinking (`, never earlier blocks:\n{screen_step3_thinking}"
     );
     assert!(
-        screen_step3_thinking.contains("✦ Thought for 1."),
+        screen_step3_thinking.contains("∴ Thought for 1."),
         "ThoughtBlock #1 must remain frozen at 1.xs:\n{screen_step3_thinking}"
     );
     assert!(
-        screen_step3_thinking.lines().any(|l| l.trim() == "✦ Thought"),
-        "Fast <0.1s ThoughtBlock #2 must stay frozen as `✦ Thought` and never wake up as `✦ Thinking (`:\n{screen_step3_thinking}"
+        screen_step3_thinking.lines().any(|l| l.trim() == "∴ Thought"),
+        "Fast <0.1s ThoughtBlock #2 must stay frozen as `∴ Thought` and never wake up as `∴ Thinking (`:\n{screen_step3_thinking}"
     );
 
     // 4. Streaming final assistant response or ending the turn freezes ThoughtBlock #3 too
     view.append_assistant_delta("All done!");
     let screen_done = render_screen(&mut terminal, &view, false);
     assert_eq!(
-        screen_done.matches("✦ Thinking (").count(),
+        screen_done.matches("∴ Thinking (").count(),
         0,
-        "Zero `✦ Thinking (` headers may remain once assistant prose streams or turn ends:\n{screen_done}"
+        "Zero `∴ Thinking (` headers may remain once assistant prose streams or turn ends:\n{screen_done}"
     );
     assert!(
-        screen_done.contains("✦ Thought for 0.6s") || screen_done.contains("✦ Thought for 0.7s"),
+        screen_done.contains("∴ Thought for 0.6s") || screen_done.contains("∴ Thought for 0.7s"),
         "ThoughtBlock #3 must freeze at its own ~0.6s duration:\n{screen_done}"
     );
 }
@@ -1190,9 +1190,9 @@ fn test_thought_block_inline_token_usage_toggle_and_cache_invalidation() {
         out
     };
 
-    // 1. Toggle OFF: renders clean `✦ Thought for 0.9s` with no token count
+    // 1. Toggle OFF: renders clean `∴ Thought for 0.9s` with no token count
     let screen_off = render(&mut terminal, false);
-    assert!(screen_off.contains("✦ Thought for 0.9s"));
+    assert!(screen_off.contains("∴ Thought for 0.9s"));
     assert!(
         !screen_off.contains("tokens"),
         "Thought tokens must stay hidden when disabled:\n{screen_off}"
@@ -1201,7 +1201,7 @@ fn test_thought_block_inline_token_usage_toggle_and_cache_invalidation() {
     // 2. Flipping ON immediately invalidates TimelineRenderCache and displays inline token usage
     let screen_on = render(&mut terminal, true);
     assert!(
-        screen_on.contains("✦ Thought for 0.9s · ") && screen_on.contains(" tokens"),
+        screen_on.contains("∴ Thought for 0.9s · ") && screen_on.contains(" tokens"),
         "Enabling show_thought_tokens must display inline token usage immediately:\n{screen_on}"
     );
 }
@@ -1281,7 +1281,7 @@ fn test_tool_card_styles_and_icon_packs_render_and_invalidate_cache() {
     ] {
         let screen = render_combo(&mut terminal, card, ToolIconStyle::Symbols);
         assert!(
-            screen.contains("❯") && screen.contains("◎") && screen.contains("48ms"),
+            screen.contains("❯") && screen.contains("⊕") && screen.contains("48ms"),
             "ToolCardStyle {:?} with Symbols icon pack missing expected glyphs:\n{screen}",
             card
         );
@@ -1311,19 +1311,23 @@ fn test_tool_card_styles_and_icon_packs_render_and_invalidate_cache() {
         kaomoji_blk.contains("(ง°_°)ง") && kaomoji_blk.contains("(•‿•)"),
         "Classic + Kaomoji unexpected:\n{kaomoji_blk}"
     );
-    // Default auto-fallback NerdFont renders zero-box Unicode icons (`❯`, `◎`, `✓`)
+    // Default auto-fallback NerdFont / OpenMono / NerdMaterial render zero-box semantic Unicode icons (`❯`, `⊕`, `✓`)
+    let _nf_guard = crate::ui::icons::lock_nerd_font_test();
     crate::ui::icons::set_nerd_font_pua_override(None);
-    let nf_fallback = render_combo(
-        &mut terminal,
-        ToolCardStyle::PoshBubbles,
+    for pack_style in [
         ToolIconStyle::NerdFont,
-    );
-    assert!(
-        nf_fallback.contains("❯") && nf_fallback.contains("◎") && nf_fallback.contains("✓"),
-        "PoshBubbles + NerdFont auto-fallback unexpected:\n{nf_fallback}"
-    );
+        ToolIconStyle::OpenMono,
+        ToolIconStyle::NerdMaterial,
+    ] {
+        let nf_fallback = render_combo(&mut terminal, ToolCardStyle::PoshBubbles, pack_style);
+        assert!(
+            nf_fallback.contains("❯") && nf_fallback.contains("⊕") && nf_fallback.contains("✓"),
+            "PoshBubbles + {:?} auto-fallback unexpected:\n{nf_fallback}",
+            pack_style
+        );
+    }
 
-    // Forced raw Nerd Font PUA renders native Codicons
+    // Forced raw Nerd Font PUA renders native Codicons, OpenMono Octicons, and Material Design Icons
     crate::ui::icons::set_nerd_font_pua_override(Some(true));
     let nf_blk = render_combo(
         &mut terminal,
@@ -1333,6 +1337,28 @@ fn test_tool_card_styles_and_icon_packs_render_and_invalidate_cache() {
     assert!(
         nf_blk.contains("\u{ea85}") && nf_blk.contains("\u{eb01}") && nf_blk.contains("\u{eab2}"),
         "PoshBubbles + NerdFont Codicons unexpected:\n{nf_blk}"
+    );
+    let openmono_blk = render_combo(
+        &mut terminal,
+        ToolCardStyle::PoshBubbles,
+        ToolIconStyle::OpenMono,
+    );
+    assert!(
+        openmono_blk.contains("\u{f489}")
+            && openmono_blk.contains("\u{f484}")
+            && openmono_blk.contains("\u{f42e}"),
+        "PoshBubbles + OpenMono Octicons unexpected:\n{openmono_blk}"
+    );
+    let mdi_blk = render_combo(
+        &mut terminal,
+        ToolCardStyle::PoshBubbles,
+        ToolIconStyle::NerdMaterial,
+    );
+    assert!(
+        mdi_blk.contains("\u{f018d}")
+            && mdi_blk.contains("\u{f059f}")
+            && mdi_blk.contains("\u{f012c}"),
+        "PoshBubbles + NerdMaterial MDI unexpected:\n{mdi_blk}"
     );
     crate::ui::icons::set_nerd_font_pua_override(None);
 }
@@ -1440,6 +1466,7 @@ fn test_output_frame_styles_and_output_styles_render_and_invalidate_cache() {
     }
 
     // 3. Verify OpenRoundedNerd respects zero-box auto-fallback AND forced Nerd Font PUA
+    let _nf_guard = crate::ui::icons::lock_nerd_font_test();
     crate::ui::icons::set_nerd_font_pua_override(None);
     let nf_auto = render_combo(
         &mut terminal,
@@ -1447,8 +1474,8 @@ fn test_output_frame_styles_and_output_styles_render_and_invalidate_cache() {
         OutputStyle::NerdFont,
     );
     assert!(
-        nf_auto.contains("❖ minicode") && !nf_auto.contains('\u{eb08}'),
-        "OpenRoundedNerd auto-fallback should emit zero-box `❖`:\n{nf_auto}"
+        nf_auto.contains("⬡ minicode") && !nf_auto.contains('\u{eb08}'),
+        "OpenRoundedNerd auto-fallback should emit zero-box `⬡`:\n{nf_auto}"
     );
     crate::ui::icons::set_nerd_font_pua_override(Some(true));
     let nf_forced = render_combo(
@@ -1711,6 +1738,7 @@ fn test_output_badge_styles_animated_kaomoji_and_turn_summary_footer() {
     }
 
     // 4. Verify NerdFont badge & TurnSummary respect auto-fallback vs forced PUA
+    let _nf_guard = crate::ui::icons::lock_nerd_font_test();
     crate::ui::icons::set_nerd_font_pua_override(None);
     let nf_auto = render_with(
         &mut terminal,
@@ -1723,7 +1751,7 @@ fn test_output_badge_styles_animated_kaomoji_and_turn_summary_footer() {
         },
     );
     assert!(
-        nf_auto.contains("❖ minicode")
+        nf_auto.contains("⬡ minicode")
             && nf_auto.contains("⌘ 12.5k tok")
             && nf_auto.contains("◷ 18.4s"),
         "NerdFont auto-fallback unexpected:\n{nf_auto}"
