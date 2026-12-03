@@ -73,13 +73,13 @@ pub struct VisibilityToggleOption {
 pub static INPUT_BOX_STYLE_OPTIONS: &[InputBoxStyleOption] = &[
     InputBoxStyleOption {
         id: "rounded",
-        name: "Rounded Card (Default)",
+        name: "Rounded Card",
         description: "Clean rounded border frame ╭──╮ / │ › … │ / ╰──╯",
         preview: &[],
     },
     InputBoxStyleOption {
         id: "left_bar",
-        name: "Left Accent Rail",
+        name: "Left Accent Rail (Default)",
         description: "Sleek thick left accent spine ┃ on elevated surface, open top/right/bottom",
         preview: &[],
     },
@@ -124,7 +124,7 @@ pub static INPUT_BOX_STYLE_OPTIONS: &[InputBoxStyleOption] = &[
 pub static STATUS_BAR_STYLE_OPTIONS: &[StatusBarStyleOption] = &[
     StatusBarStyleOption {
         id: "classic",
-        name: "Classic Dot & Pipe (Default)",
+        name: "Classic Dot & Pipe",
         description: "provider/model · effort | path · git:branch · badges",
         preview: &[],
     },
@@ -136,7 +136,7 @@ pub static STATUS_BAR_STYLE_OPTIONS: &[StatusBarStyleOption] = &[
     },
     StatusBarStyleOption {
         id: "posh_slash",
-        name: "Oh My Posh: Clean Slash",
+        name: "Oh My Posh: Clean Slash (Default)",
         description: "Minimalist hairline slash flow: model / effort / path / ⎇ branch (Unicode)",
         preview: &[],
     },
@@ -431,7 +431,7 @@ pub static CONTEXT_METER_STYLE_OPTIONS: &[ContextMeterStyleOption] = &[
 pub static MODE_BAR_STYLE_OPTIONS: &[ModeBarStyleOption] = &[
     ModeBarStyleOption {
         id: "classic",
-        name: "Classic Piped Strip (Default)",
+        name: "Classic Piped Strip",
         description: "· ponytail:full | caveman:full | streaming",
         preview: &[],
     },
@@ -473,7 +473,7 @@ pub static MODE_BAR_STYLE_OPTIONS: &[ModeBarStyleOption] = &[
     },
     ModeBarStyleOption {
         id: "posh_slant",
-        name: "Oh My Posh: Right Slant",
+        name: "Oh My Posh: Right Slant (Default)",
         description: "Right-aligned diagonal slant ribbon with  transitions (Nerd Font)",
         preview: &[],
     },
@@ -707,13 +707,13 @@ pub static TOOL_ICON_STYLE_OPTIONS: &[ToolIconStyleOption] = &[
     ToolIconStyleOption {
         id: "minimal",
         name: "1. Minimal Clean (`•` / `✓` / `✗`)",
-        description: "Current ultra-clean minimal bullet and checkmark indicators (Default)",
+        description: "Ultra-clean minimal bullet and checkmark indicators",
         preview: &[],
     },
     ToolIconStyleOption {
         id: "symbols",
-        name: "2. Unicode Technical Symbols (`❯` `◎` `✎` `⎇`)",
-        description: "Universal 1-cell Unicode icons per tool (❯ Bash, ◎ Browser, ✎ Write, ⎇ Plan) — zero boxes",
+        name: "2. Unicode Technical Symbols (`❯` `◎` `✎` `⎇` · Default)",
+        description: "Universal 1-cell Unicode icons per tool (❯ Bash, ◎ Browser, ✎ Write, ⎇ Plan) — zero boxes (Default)",
         preview: &[],
     },
     ToolIconStyleOption {
@@ -751,7 +751,7 @@ pub static TOOL_ICON_STYLE_OPTIONS: &[ToolIconStyleOption] = &[
 pub static OUTPUT_FRAME_STYLE_OPTIONS: &[OutputFrameStyleOption] = &[
     OutputFrameStyleOption {
         id: "none",
-        name: "None (Clean Stream / Default)",
+        name: "None (Clean Stream)",
         description: "No top divider or frame — seamless borderless prose stream",
         preview: &[],
     },
@@ -841,7 +841,7 @@ pub static OUTPUT_FRAME_STYLE_OPTIONS: &[OutputFrameStyleOption] = &[
     },
     OutputFrameStyleOption {
         id: "posh_pill",
-        name: "Oh My Posh: Capsule Pill (✦ minicode ──)",
+        name: "Oh My Posh: Capsule Pill (✦ minicode ── · Default)",
         description: "Rounded Oh My Posh capsule header badge with trailing hairline rule",
         preview: &[],
     },
@@ -1055,7 +1055,7 @@ pub static OUTPUT_BADGE_STYLE_OPTIONS: &[OutputBadgeStyleOption] = &[
 pub static TURN_SUMMARY_STYLE_OPTIONS: &[TurnSummaryStyleOption] = &[
     TurnSummaryStyleOption {
         id: "minimal",
-        name: "Minimal Quiet (`12.4k tokens · 18.4s` Default)",
+        name: "Minimal Quiet (`12.4k tokens · 18.4s`)",
         description: "Subtle muted token count and total turn time with clean breathing room",
         preview: &[],
     },
@@ -1067,7 +1067,7 @@ pub static TURN_SUMMARY_STYLE_OPTIONS: &[TurnSummaryStyleOption] = &[
     },
     TurnSummaryStyleOption {
         id: "detailed",
-        name: "Detailed Accent (`tokens 12.4k · time 18.4s`)",
+        name: "Detailed Accent (`tokens 12.4k · time 18.4s` Default)",
         description: "Explicit labeled metrics with bold semantic theme accents",
         preview: &[],
     },
@@ -1645,7 +1645,7 @@ pub static SWARM_STYLE_OPTIONS: &[SwarmStyleOption] = &[
 pub const TOAST_STYLE_OPTIONS: &[ToastStyleOption] = &[
     ToastStyleOption {
         id: "opencode",
-        name: "OpenCode Split-Bar (Default)",
+        name: "OpenCode Split-Bar",
         description: "Thick left & right vertical accent bars (┃…┃) with breathing room and zero horizontal borders",
         preview: &[
             "┃                                          ┃",
@@ -1691,7 +1691,7 @@ pub const TOAST_STYLE_OPTIONS: &[ToastStyleOption] = &[
     },
     ToastStyleOption {
         id: "left_bar",
-        name: "Minimal Left Accent Bar",
+        name: "Minimal Left Accent Bar (Default)",
         description: "Ultra-clean single left spine (┃) on an elevated card with open top, right, and bottom",
         preview: &[
             "┃                                           ",
@@ -1777,7 +1777,7 @@ pub const TOAST_STYLE_OPTIONS: &[ToastStyleOption] = &[
 pub static ACTIVITY_STYLE_OPTIONS: &[ActivityStyleOption] = &[
     ActivityStyleOption {
         id: "action_detail",
-        name: "Style 1: Action | Tool · Target (Default)",
+        name: "Style 1: Action | Tool · Target",
         description: "Clean Thinking..., then Action... | tool_name · target during work",
         preview: &[
             "▰▱ Thinking... (4.2s · esc to cancel)",
@@ -1810,7 +1810,7 @@ pub static ACTIVITY_STYLE_OPTIONS: &[ActivityStyleOption] = &[
     },
     ActivityStyleOption {
         id: "classic",
-        name: "Classic (Original UI)",
+        name: "Classic (Original UI · Default)",
         description: "Single shimmering phase label without tool pipe (Generating...)",
         preview: &[
             "▰▱ Thinking... (4.2s • esc to interrupt)",
@@ -1961,8 +1961,7 @@ pub static TOAST_SYMBOL_OPTIONS: &[ToastSymbolOption] = &[
     ToastSymbolOption {
         id: "ascii",
         name: "1. Clean ASCII (`@` `#` `*` `✓`)",
-        description:
-            "Strict 1-cell ASCII / minimal operator glyphs for zero cell-width drift (Default)",
+        description: "Strict 1-cell ASCII / minimal operator glyphs for zero cell-width drift",
         preview: &[
             "* Skill Loaded       · `frontend-design`                  Loaded",
             "@ MiniPub Spawned    · worker_1: Audit auth flow          Branch",
@@ -2005,8 +2004,8 @@ pub static TOAST_SYMBOL_OPTIONS: &[ToastSymbolOption] = &[
     },
     ToastSymbolOption {
         id: "cyber",
-        name: "5. Cyber / Nerd (`✧` `❖` `⚙` `⚡`)",
-        description: "High-contrast technical & directional operator symbols",
+        name: "5. Cyber / Nerd (`✧` `❖` `⚙` `⚡` · Default)",
+        description: "High-contrast technical & directional operator symbols (Default)",
         preview: &[
             "✧ Skill Loaded       · `frontend-design`                  Loaded",
             "❖ MiniPub Spawned    · worker_1: Audit auth flow          Branch",

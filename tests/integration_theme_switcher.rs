@@ -43,6 +43,13 @@ fn test_all_theme_palettes_and_detection() {
 
     let aura = Theme::detect("aura");
     assert_eq!(aura.brand_accent, Color::Rgb(162, 119, 255));
+
+    let aura_plus = Theme::detect("aura-dark-plus");
+    assert_eq!(aura_plus.bg_primary, Color::Rgb(14, 13, 19));
+    assert_eq!(aura_plus.brand_accent, Color::Rgb(176, 132, 255));
+    assert_eq!(Theme::default(), aura_plus);
+    assert_eq!(Theme::detect("default"), aura_plus);
+    assert_eq!(Theme::detect("auto"), aura_plus);
 }
 
 #[test]

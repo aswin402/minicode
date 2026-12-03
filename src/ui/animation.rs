@@ -88,11 +88,11 @@ pub const ASCII_SPINNER_FRAMES: &[&str] = &["|", "/", "-", "\\"];
 /// Supported loading animation styles selectable by the user in /theme
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SpinnerStyle {
-    #[default]
     DualPillars,
     Quadrants,
     PulseMatrix,
     Concentric,
+    #[default]
     BrailleWave,
     CornerAngles,
     ScannerBar,
@@ -113,6 +113,7 @@ pub enum SpinnerStyle {
 impl SpinnerStyle {
     pub fn from_id(id: &str) -> Self {
         match id {
+            "dual_pillars" => SpinnerStyle::DualPillars,
             "quadrants" => SpinnerStyle::Quadrants,
             "pulse_matrix" => SpinnerStyle::PulseMatrix,
             "concentric" => SpinnerStyle::Concentric,
@@ -135,7 +136,7 @@ impl SpinnerStyle {
             "nf_activity" | "nerdfont" | "nerd_activity" => SpinnerStyle::NerdActivity,
             "nf_orbit" | "nerd_orbit" => SpinnerStyle::NerdOrbit,
             "nf_pulse" | "nerd_pulse" => SpinnerStyle::NerdPulse,
-            _ => SpinnerStyle::DualPillars,
+            _ => SpinnerStyle::BrailleWave,
         }
     }
 
@@ -231,7 +232,7 @@ pub const ANIMATION_OPTIONS: &[AnimationOption] = &[
     },
     AnimationOption {
         id: "braille_wave",
-        name: "Orbital Dots Wave",
+        name: "Orbital Dots Wave (Default)",
         description: "Classic high-speed smooth Braille orbital spinner",
         style: SpinnerStyle::BrailleWave,
     },

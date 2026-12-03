@@ -1967,8 +1967,8 @@ pub const INTELLISENSE_MAX_TASK_INDEX: usize = 64;
 pub const INTELLISENSE_HISTORY_FRECENCY_BONUS: i32 = 36;
 /// Score bonus awarded when a code symbol, file basename, or prompt phrase starts with the exact typed token.
 pub const INTELLISENSE_EXACT_TOKEN_PREFIX_BONUS: i32 = 42;
-/// Default TUI chatbox intellisense & command menu visual style (`minimal`).
-pub const DEFAULT_MENU_STYLE: &str = "minimal";
+/// Default TUI chatbox intellisense & command menu visual style (`nerdfont`, with zero-box fallback).
+pub const DEFAULT_MENU_STYLE: &str = "nerdfont";
 /// Total number of user-selectable TUI intellisense & command menu styles.
 pub const MENU_STYLE_COUNT: usize = 9;
 /// Total number of semantic completion candidate categories indexed in `MenuStyleSpec`.

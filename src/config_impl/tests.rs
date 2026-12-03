@@ -70,11 +70,12 @@ fn test_toml_parsing() {
 #[test]
 fn test_raw_config_merge_animation_and_ui_preferences() {
     let mut config = Config::default();
-    assert_eq!(config.ui.animation, "dual_pillars");
+    assert_eq!(config.ui.animation, "braille_wave");
+    assert_eq!(config.ui.theme, "aura-dark-plus");
 
     let override_toml = r#"
         [ui]
-        animation = "braille_wave"
+        animation = "dual_pillars"
         theme = "monokai"
         show_cost = true
         todo_style = "rail"
@@ -86,7 +87,7 @@ fn test_raw_config_merge_animation_and_ui_preferences() {
     "#;
     let raw: RawConfig = toml::from_str(override_toml).unwrap();
     config.merge_raw(raw);
-    assert_eq!(config.ui.animation, "braille_wave");
+    assert_eq!(config.ui.animation, "dual_pillars");
     assert_eq!(config.ui.theme, "monokai");
     assert_eq!(config.ui.todo_style, "rail");
     assert_eq!(config.ui.todo_style_enum(), TodoWidgetStyle::Rail);
@@ -94,6 +95,93 @@ fn test_raw_config_merge_animation_and_ui_preferences() {
     assert_eq!(config.agent.tool_mode, ToolFilterMode::Full);
     assert!(!config.agent.syntax_barrier);
     assert!(!config.agent.auto_lint);
+}
+
+#[test]
+fn test_default_ui_theme_and_style_profile_matches_shipped_preset() {
+    let from_default = Config::default().ui;
+    let from_empty_toml: Config = toml::from_str("").expect("empty TOML parses cleanly");
+    assert_eq!(
+        from_default, from_empty_toml.ui,
+        "UiConfig::default() and serde empty-TOML defaults must match identically"
+    );
+
+    let ui = &from_default;
+    assert_eq!(ui.theme, "aura-dark-plus");
+    assert_eq!(ui.animation, "braille_wave");
+    assert_eq!(ui.activity_style, "classic");
+    assert_eq!(ui.activity_hint_style, "classic");
+    assert_eq!(ui.context_meter_style, "compact");
+    assert_eq!(ui.doctor_style, "aura");
+    assert_eq!(ui.doctor_anim_style, "pulse");
+    assert!(ui.doctor_animate_reveal);
+    assert_eq!(ui.input_box_style, "left_bar");
+    assert_eq!(ui.max_width, 100);
+    assert_eq!(ui.menu_style, "nerdfont");
+    assert_eq!(ui.mode_bar_style, "posh_slant");
+    assert!(!ui.nerd_font_pua);
+    assert_eq!(ui.output_badge_style, "sparkle");
+    assert_eq!(ui.output_frame_style, "posh_pill");
+    assert_eq!(ui.output_style, "default");
+    assert!(!ui.plain);
+    assert!(ui.show_caveman_badge);
+    assert!(ui.show_context_meter);
+    assert!(!ui.show_cost);
+    assert!(ui.show_doctor_detail_drawer);
+    assert!(ui.show_doctor_inline_card);
+    assert!(ui.show_doctor_inline_findings);
+    assert!(ui.show_doctor_sparkline);
+    assert!(ui.show_doctor_subscores);
+    assert!(ui.show_interrupt_hint);
+    assert!(ui.show_kv_cache);
+    assert!(ui.show_ponytail_badge);
+    assert!(ui.show_status_badges);
+    assert!(ui.show_status_effort);
+    assert!(ui.show_status_git);
+    assert!(ui.show_status_model);
+    assert!(ui.show_status_path);
+    assert!(ui.show_streaming_badge);
+    assert!(ui.show_thought_tokens);
+    assert!(!ui.show_turn_cost);
+    assert!(ui.show_turn_duration);
+    assert!(!ui.show_turn_kv_cache);
+    assert!(!ui.show_turn_model);
+    assert!(ui.show_turn_summary);
+    assert!(ui.show_turn_tokens);
+    assert!(!ui.show_turn_tools);
+    assert_eq!(ui.status_badges_style, "inherit");
+    assert_eq!(ui.status_bar_style, "posh_slash");
+    assert_eq!(ui.status_effort_style, "inherit");
+    assert_eq!(ui.status_git_style, "inherit");
+    assert_eq!(ui.status_model_style, "inherit");
+    assert_eq!(ui.status_path_style, "inherit");
+    assert_eq!(ui.swarm_style, "stylish");
+    assert_eq!(ui.toast_style, "left_bar");
+    assert_eq!(ui.toast_symbols, "cyber");
+    assert_eq!(ui.todo_style, "tree");
+    assert_eq!(ui.tool_card_style, "classic");
+    assert_eq!(ui.tool_icon_style, "symbols");
+    assert_eq!(ui.turn_summary_position, "bottom_right");
+    assert_eq!(ui.turn_summary_style, "detailed");
+
+    // Verify resolved enums & Theme::default() align with string defaults
+    assert_eq!(ui.input_box_style_enum(), InputBoxStyle::LeftBar);
+    assert_eq!(ui.status_bar_style_enum(), StatusBarStyle::PoshSlash);
+    assert_eq!(ui.mode_bar_style_enum(), ModeBarStyle::PoshSlant);
+    assert_eq!(ui.toast_style_enum(), ToastStyle::LeftBar);
+    assert_eq!(ui.toast_symbols_enum(), ToastSymbolTheme::Cyber);
+    assert_eq!(ui.activity_style_enum(), ActivityBarStyle::Classic);
+    assert_eq!(ui.tool_icon_style_enum(), ToolIconStyle::Symbols);
+    assert_eq!(ui.output_frame_style_enum(), OutputFrameStyle::PoshPill);
+    assert_eq!(ui.turn_summary_style_enum(), TurnSummaryStyle::Detailed);
+    assert_eq!(
+        ui.menu_style_enum(),
+        crate::ui::intellisense::MenuStyle::NerdFont
+    );
+    assert_eq!(
+        crate::ui::Theme::default(),
+        crate::ui::Theme::aura_dark_plus()
+    );
 }
 
 #[test]

@@ -3004,7 +3004,8 @@ mod tests {
         let mut app = App::new(temp_dir.path(), config);
         let (control_tx, _control_rx) = mpsc::unbounded_channel::<AgentCommand>();
 
-        // 1. Open Input Box Styles tab -> choose LeftBar -> stays open & updates InputDock live
+        // 1. Open Input Box Styles tab -> starts on LeftBar (index 1), Down chooses SplitBar -> stays open & updates InputDock live
+        assert_eq!(app.config.ui.input_box_style, "left_bar");
         app.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::InputBoxStyles));
         app.handle_modal_key(
             KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
@@ -3017,10 +3018,10 @@ mod tests {
         )
         .await;
         assert!(matches!(app.modal, ModalState::ThemeSelect { .. }));
-        assert_eq!(app.config.ui.input_box_style, "left_bar");
+        assert_eq!(app.config.ui.input_box_style, "split_bar");
         assert_eq!(
             app.input_dock.box_style,
-            crate::config::InputBoxStyle::LeftBar
+            crate::config::InputBoxStyle::SplitBar
         );
 
         // 2. Context & KV tab -> select Circle style
@@ -3037,17 +3038,17 @@ mod tests {
         .await;
         assert_eq!(app.config.ui.context_meter_style, "circle");
 
-        // 3. Visibility tab -> toggle Thought Token Usage (index 0: false -> true)
+        // 3. Visibility tab -> toggle Thought Token Usage (index 0: true -> false)
         //    and KV Cache Hit Rate (index 1: true -> false)
         app.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::Visibility));
-        assert!(!app.config.ui.show_thought_tokens);
+        assert!(app.config.ui.show_thought_tokens);
         assert!(app.config.ui.show_kv_cache);
         app.handle_modal_key(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             &control_tx,
         )
         .await;
-        assert!(app.config.ui.show_thought_tokens);
+        assert!(!app.config.ui.show_thought_tokens);
         app.handle_modal_key(
             KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
             &control_tx,
@@ -3063,9 +3064,9 @@ mod tests {
 
         // 4. Reload Config from workspace disk and verify every setting round-tripped cleanly!
         let reloaded = Config::load(Some(temp_dir.path()), None).expect("reload config");
-        assert_eq!(reloaded.ui.input_box_style, "left_bar");
+        assert_eq!(reloaded.ui.input_box_style, "split_bar");
         assert_eq!(reloaded.ui.context_meter_style, "circle");
-        assert!(reloaded.ui.show_thought_tokens);
+        assert!(!reloaded.ui.show_thought_tokens);
         assert!(!reloaded.ui.show_kv_cache);
 
         // 5. Status Bar per-component override via 'c' key inside 10. Status Bar
@@ -3112,6 +3113,7 @@ mod tests {
         .await;
         assert_eq!(app.config.ui.tool_card_style, "rounded_card");
 
+        assert_eq!(app.config.ui.tool_icon_style, "symbols");
         app.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::ToolIconStyles));
         app.handle_modal_key(
             KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
@@ -3123,13 +3125,14 @@ mod tests {
             &control_tx,
         )
         .await;
-        assert_eq!(app.config.ui.tool_icon_style, "symbols");
+        assert_eq!(app.config.ui.tool_icon_style, "ascii");
 
         let reloaded3 = Config::load(Some(temp_dir.path()), None).expect("reload config 3");
         assert_eq!(reloaded3.ui.tool_card_style, "rounded_card");
-        assert_eq!(reloaded3.ui.tool_icon_style, "symbols");
+        assert_eq!(reloaded3.ui.tool_icon_style, "ascii");
 
         // 7. Output Frame (16) & Output Style (17) selection + disk persistence
+        assert_eq!(app.config.ui.output_frame_style, "posh_pill");
         app.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::OutputFrameStyles));
         app.handle_modal_key(
             KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
@@ -3141,7 +3144,7 @@ mod tests {
             &control_tx,
         )
         .await;
-        assert_eq!(app.config.ui.output_frame_style, "open_rounded");
+        assert_eq!(app.config.ui.output_frame_style, "posh_powerline");
 
         app.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::OutputStyles));
         app.handle_modal_key(
@@ -3157,7 +3160,7 @@ mod tests {
         assert_eq!(app.config.ui.output_style, "minimal");
 
         let reloaded4 = Config::load(Some(temp_dir.path()), None).expect("reload config 4");
-        assert_eq!(reloaded4.ui.output_frame_style, "open_rounded");
+        assert_eq!(reloaded4.ui.output_frame_style, "posh_powerline");
         assert_eq!(reloaded4.ui.output_style, "minimal");
 
         // 8. Output Badge (18) & Turn Summary (19, including 'p' placement cycling) + disk persistence
@@ -3174,6 +3177,7 @@ mod tests {
         .await;
         assert_eq!(app.config.ui.output_badge_style, "diamond");
 
+        assert_eq!(app.config.ui.turn_summary_style, "detailed");
         app.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::TurnSummaryStyles));
         // Press 'p' to cycle placement from bottom_right -> bottom_left
         app.handle_modal_key(
@@ -3192,12 +3196,12 @@ mod tests {
             &control_tx,
         )
         .await;
-        assert_eq!(app.config.ui.turn_summary_style, "compact");
+        assert_eq!(app.config.ui.turn_summary_style, "symbols");
 
         let reloaded5 = Config::load(Some(temp_dir.path()), None).expect("reload config 5");
         assert_eq!(reloaded5.ui.output_badge_style, "diamond");
         assert_eq!(reloaded5.ui.turn_summary_position, "bottom_left");
-        assert_eq!(reloaded5.ui.turn_summary_style, "compact");
+        assert_eq!(reloaded5.ui.turn_summary_style, "symbols");
 
         // 9. Doctor Styles (20) + 'a' animation cycling + /doctor-style + /doctor-anim + Visibility toggles (21)
         app.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::DoctorStyles));

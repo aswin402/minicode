@@ -957,8 +957,7 @@ impl SwarmDashboardStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ToastStyle {
-    /// OpenCode Split-Bar: vertical `┃` left/right accent bars with breathing room, zero horizontal borders (Default)
-    #[default]
+    /// OpenCode Split-Bar: vertical `┃` left/right accent bars with breathing room, zero horizontal borders
     OpenCode,
     /// Clean Rounded Card: `╭───╮` / `│ … │` / `╰───╯`
     Rounded,
@@ -966,7 +965,8 @@ pub enum ToastStyle {
     RoundedPadded,
     /// Square Corner-Bracket Frame: `┌─ … ─┐` / `│ … │` / `└─ … ─┘`
     Bracket,
-    /// Minimal Left Accent Bar: single thick `┃` left spine with open top, right, and bottom
+    /// Minimal Left Accent Bar: single thick `┃` left spine with open top, right, and bottom (Default)
+    #[default]
     LeftBar,
     /// Asymmetric Half-Top + Left + Full-Bottom Cradle (Rounded corners `╭` / `╰`)
     CradleRound,
@@ -1013,10 +1013,11 @@ impl ToastStyle {
     #[must_use]
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_lowercase().replace('-', "_").as_str() {
+            "opencode" | "split_bar" | "split" => Self::OpenCode,
             "rounded" | "card" | "nordic" => Self::Rounded,
             "rounded_padded" | "spacious_rounded" => Self::RoundedPadded,
             "bracket" | "square" | "corner_bracket" => Self::Bracket,
-            "left_bar" | "left" | "minimal" => Self::LeftBar,
+            "left_bar" | "left" | "minimal" | "default" => Self::LeftBar,
             "cradle_round" | "cradle" => Self::CradleRound,
             "cradle_square" => Self::CradleSquare,
             "l_round" | "l_frame" | "lframe" => Self::LRound,
@@ -1026,7 +1027,7 @@ impl ToastStyle {
             "emoji" | "emojis" => Self::Emoji,
             "ascii" | "plain" | "retro" => Self::Ascii,
             "posh_pill" | "posh" | "pill" | "oh_my_posh" => Self::PoshPill,
-            _ => Self::OpenCode,
+            _ => Self::LeftBar,
         }
     }
 }
@@ -1036,7 +1037,6 @@ impl ToastStyle {
 #[serde(rename_all = "snake_case")]
 pub enum ToastSymbolTheme {
     /// Clean 1-cell ASCII / minimal operator glyphs (`✓`, `i`, `!`, `x`, `@`, `#`, `*`)
-    #[default]
     Ascii,
     /// Crisp geometric Unicode glyphs (`✓`, `◈`, `△`, `✗`, `◉`, `◆`, `✦`)
     Geometric,
@@ -1044,7 +1044,8 @@ pub enum ToastSymbolTheme {
     Emoji,
     /// Expressive mini kaomoji badges (`(•‿•)`, `(・_・)`, `(°△°)`, `(×_×)`, `(◉_◉)`, `(ง•_•)ง`, `(✧_✧)`)
     Kaomoji,
-    /// Technical & directional operator glyphs (`✔`, `▸`, `⚡`, `✖`, `❖`, `⚙`, `✧`)
+    /// Technical & directional operator glyphs (`✔`, `▸`, `⚡`, `✖`, `❖`, `⚙`, `✧`) (Default)
+    #[default]
     Cyber,
     /// Compact bracketed status tags (`[OK]`, `[i]`, `[!]`, `[ERR]`, `[BOT]`, `[TSK]`, `[SKL]`)
     Bracket,
@@ -1058,7 +1059,7 @@ const TOAST_SYMBOL_THEME_TABLE: &[(ToastSymbolTheme, &str, &[&str])] = &[
     (
         ToastSymbolTheme::Ascii,
         "ascii",
-        &["ascii", "minimal", "default", "plain"],
+        &["ascii", "minimal", "plain"],
     ),
     (
         ToastSymbolTheme::Geometric,
@@ -1078,7 +1079,7 @@ const TOAST_SYMBOL_THEME_TABLE: &[(ToastSymbolTheme, &str, &[&str])] = &[
     (
         ToastSymbolTheme::Cyber,
         "cyber",
-        &["cyber", "tech", "operator"],
+        &["cyber", "tech", "operator", "default"],
     ),
     (
         ToastSymbolTheme::Bracket,
@@ -1104,7 +1105,7 @@ impl ToastSymbolTheme {
         TOAST_SYMBOL_THEME_TABLE
             .iter()
             .find_map(|(theme, id, _)| (*theme == self).then_some(*id))
-            .unwrap_or("ascii")
+            .unwrap_or("cyber")
     }
 
     #[must_use]
@@ -1126,14 +1127,14 @@ impl ToastSymbolTheme {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityBarStyle {
-    /// Style 1 (Default): Clean `Thinking...` (no pipe), then `Action... | tool_name · target` during actions
-    #[default]
+    /// Style 1: Clean `Thinking...` (no pipe), then `Action... | tool_name · target` during actions
     ActionDetail,
     /// Style 2 (Ultra-Minimal): Clean `Thinking...`, then `Action... | tool_name` during actions
     ActionTool,
     /// Style 3 (Hermes Trail): `Thinking...`, then `Working... | <action + target>` and `Thinking... | after <tool> · step N`
     HermesTrail,
-    /// Classic: Original minimal label only (`Generating... (12.4s • esc to interrupt)`)
+    /// Classic (Default): Original minimal label only (`Generating... (12.4s • esc to interrupt)`)
+    #[default]
     Classic,
     /// Emoji + Style 1: `Action... | <emoji> tool_name · target` (emoji after `|` only)
     EmojiDetail,
@@ -1200,10 +1201,10 @@ impl ActivityBarStyle {
     #[must_use]
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
-            "action_detail" | "detail" | "style1" | "default" => Self::ActionDetail,
+            "action_detail" | "detail" | "style1" => Self::ActionDetail,
             "action_tool" | "tool" | "style2" | "minimal" => Self::ActionTool,
             "hermes_trail" | "hermes" | "trail" | "style3" => Self::HermesTrail,
-            "classic" | "legacy" | "original" => Self::Classic,
+            "classic" | "legacy" | "original" | "default" => Self::Classic,
             "emoji_detail" | "emoji" | "emoji1" => Self::EmojiDetail,
             "emoji_tool" | "emoji2" => Self::EmojiTool,
             "emoji_trail" | "emoji_hermes" | "emoji3" => Self::EmojiTrail,
@@ -1220,7 +1221,7 @@ impl ActivityBarStyle {
             "sym_trail" | "symbol_trail" => Self::SymTrail,
             "ascii_detail" | "ascii" => Self::AsciiDetail,
             "ascii_tool" => Self::AsciiTool,
-            _ => Self::ActionDetail,
+            _ => Self::Classic,
         }
     }
 }
@@ -1229,10 +1230,10 @@ impl ActivityBarStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum InputBoxStyle {
-    /// Clean rounded card frame `╭──╮ / │ › … │ / ╰──╯` (Default)
-    #[default]
+    /// Clean rounded card frame `╭──╮ / │ › … │ / ╰──╯`
     Rounded,
-    /// Sleek thick left accent rail `┃` on an elevated surface, open top/right/bottom
+    /// Sleek thick left accent rail `┃` on an elevated surface, open top/right/bottom (Default)
+    #[default]
     LeftBar,
     /// OpenCode-style dual vertical accent bars `┃ … ┃` with zero horizontal borders
     SplitBar,
@@ -1267,14 +1268,15 @@ impl InputBoxStyle {
     #[must_use]
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
-            "left_bar" | "left" | "rail" | "bar" => Self::LeftBar,
+            "rounded" | "card" => Self::Rounded,
+            "left_bar" | "left" | "rail" | "bar" | "default" => Self::LeftBar,
             "split_bar" | "split" | "opencode" => Self::SplitBar,
             "top_bottom" | "rules" | "horizontal" | "lines" => Self::TopBottom,
             "square" | "box" | "sharp" => Self::Square,
             "double" | "heavy" => Self::Double,
             "minimal" | "clean" | "borderless" | "flat" => Self::Minimal,
             "underline" | "bottom" => Self::Underline,
-            _ => Self::Rounded,
+            _ => Self::LeftBar,
         }
     }
 }
@@ -1283,12 +1285,12 @@ impl InputBoxStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusBarStyle {
-    /// Classic dot/pipe layout `provider/model · effort | path · git:branch` (Default)
-    #[default]
+    /// Classic dot/pipe layout `provider/model · effort | path · git:branch`
     Classic,
     /// Oh My Posh Pure minimal typography (`model  effort  path on ⎇ branch`)
     PoshPure,
-    /// Oh My Posh clean slash rhythm (`model / effort / path / ⎇ branch`)
+    /// Oh My Posh clean slash rhythm (`model / effort / path / ⎇ branch`) (Default)
+    #[default]
     PoshSlash,
     /// Oh My Posh flat velvet tinted chips with thin left accent rail (`▎ model `)
     PoshVelvet,
@@ -1360,8 +1362,9 @@ impl StatusBarStyle {
     #[must_use]
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
+            "classic" | "legacy" => Self::Classic,
             "posh_pure" | "pure" | "starship" => Self::PoshPure,
-            "posh_slash" | "slash" | "clean_detailed" => Self::PoshSlash,
+            "posh_slash" | "slash" | "clean_detailed" | "default" => Self::PoshSlash,
             "posh_velvet" | "velvet" | "rail" | "chips" => Self::PoshVelvet,
             "pills" | "pill" | "soft_pills" => Self::Pills,
             "posh_bubbles" | "bubbles" | "capsule" | "capsules" | "catppuccin" => Self::PoshBubbles,
@@ -1380,7 +1383,7 @@ impl StatusBarStyle {
             "nerd_icons" | "nerdfont" | "nerd" | "nf" => Self::NerdIcons,
             "nerd_bubbles" | "nf_bubbles" => Self::NerdBubbles,
             "nerd_powerline" | "nf_powerline" => Self::NerdPowerline,
-            _ => Self::Classic,
+            _ => Self::PoshSlash,
         }
     }
 }
@@ -1475,8 +1478,7 @@ impl ContextMeterStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ModeBarStyle {
-    /// Classic piped mode strip `· ponytail:full | caveman:full | streaming` (Default)
-    #[default]
+    /// Classic piped mode strip `· ponytail:full | caveman:full | streaming`
     Classic,
     /// Oh My Posh Pure minimal quiet badges (`• ponytail·full  • caveman·full  • stream`)
     PoshPure,
@@ -1490,7 +1492,8 @@ pub enum ModeBarStyle {
     PoshBubbles,
     /// Oh My Posh right-aligned Powerline ribbon pointing left (` ponytail·full  …`)
     PoshPowerline,
-    /// Oh My Posh right-aligned diagonal slant ribbon (` ponytail·full  …`)
+    /// Oh My Posh right-aligned diagonal slant ribbon (` ponytail·full  …`) (Default)
+    #[default]
     PoshSlant,
     /// Status dot indicators (`● ponytail:full  ● caveman:full  ● streaming`)
     Dots,
@@ -1552,13 +1555,14 @@ impl ModeBarStyle {
     #[must_use]
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
+            "classic" | "legacy" => Self::Classic,
             "posh_pure" | "pure" | "starship" => Self::PoshPure,
             "posh_slash" | "slash" => Self::PoshSlash,
             "posh_velvet" | "velvet" | "rail" | "chips" => Self::PoshVelvet,
             "pills" | "pill" | "soft_pills" => Self::Pills,
             "posh_bubbles" | "bubbles" | "capsule" | "capsules" | "catppuccin" => Self::PoshBubbles,
             "posh_powerline" | "powerline" | "omp" => Self::PoshPowerline,
-            "posh_slant" | "slant" | "diagonal" => Self::PoshSlant,
+            "posh_slant" | "slant" | "diagonal" | "default" => Self::PoshSlant,
             "dots" | "dot" | "led" => Self::Dots,
             "compact" | "short" | "mini" => Self::Compact,
             "minimal" | "clean" | "plain" => Self::Minimal,
@@ -1572,7 +1576,7 @@ impl ModeBarStyle {
             "nerd_icons" | "nerd" | "nerdfont" | "nf" => Self::NerdIcons,
             "nerd_bubbles" | "nf_bubbles" => Self::NerdBubbles,
             "hidden" | "hide" | "off" | "none" => Self::Hidden,
-            _ => Self::Classic,
+            _ => Self::PoshSlant,
         }
     }
 }
@@ -1717,10 +1721,10 @@ impl ToolCardStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolIconStyle {
-    /// Clean minimal dot (`•` / `✓` / `✗`) (Default)
-    #[default]
+    /// Clean minimal dot (`•` / `✓` / `✗`)
     Minimal,
-    /// Universal Unicode Technical Symbols (`❯`, `◎`, `✎`, `⚙`, `⌖`, `⎇`, `❖`, `✦`, `◈`)
+    /// Universal Unicode Technical Symbols (`❯`, `◎`, `✎`, `⚙`, `⌖`, `⎇`, `❖`, `✦`, `◈`) (Default)
+    #[default]
     Symbols,
     /// Strict 7-bit ASCII operators (`$`, `@`, `+`, `~`, `?`, `#`, `&`, `*`, `[OK]`, `[ERR]`)
     Ascii,
@@ -1752,13 +1756,16 @@ impl ToolIconStyle {
     #[must_use]
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
-            "symbols" | "symbol" | "unicode" | "technical" | "alt" | "icons" => Self::Symbols,
+            "minimal" | "dot" | "clean" => Self::Minimal,
+            "symbols" | "symbol" | "unicode" | "technical" | "alt" | "icons" | "default" => {
+                Self::Symbols
+            }
             "ascii" | "plain" | "retro" => Self::Ascii,
             "emoji" | "emojis" => Self::Emoji,
             "kaomoji" | "kamoji" | "faces" => Self::Kaomoji,
             "nerdfont" | "nerd" | "nf" | "codicons" => Self::NerdFont,
             "none" | "off" | "text" | "hidden" => Self::None,
-            _ => Self::Minimal,
+            _ => Self::Symbols,
         }
     }
 }
@@ -1767,8 +1774,7 @@ impl ToolIconStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputFrameStyle {
-    /// Clean borderless stream without a top divider or frame (Default)
-    #[default]
+    /// Clean borderless stream without a top divider or frame
     None,
     /// Open-sided rounded bracket frame (`╭─ ✦ minicode ───╮` / `  body` / `╰───╯`) — zero side walls for clean copy-paste
     OpenRounded,
@@ -1798,7 +1804,8 @@ pub enum OutputFrameStyle {
     LabeledRule,
     /// Smooth theme-colored gradient fade top rule (`━━━━━━━━───────┈┈┈┈┈┈`)
     GradientRule,
-    /// Oh My Posh rounded capsule pill + trailing hairline (`✦ minicode ────`)
+    /// Oh My Posh rounded capsule pill + trailing hairline (`✦ minicode ────`) (Default)
+    #[default]
     PoshPill,
     /// Oh My Posh angled powerline ribbon + trailing hairline (` ✦ minicode  ───`)
     PoshPowerline,
@@ -1841,6 +1848,7 @@ impl OutputFrameStyle {
     #[must_use]
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_lowercase().replace('-', "_").as_str() {
+            "none" | "off" | "borderless" | "clean" => Self::None,
             "open_rounded" | "open_bracket" | "bracket" | "rounded" | "frame" | "catppuccin" => {
                 Self::OpenRounded
             }
@@ -1859,12 +1867,12 @@ impl OutputFrameStyle {
             "short_rule" | "short" | "minimal" | "compact" => Self::ShortRule,
             "labeled_rule" | "labeled" | "label" => Self::LabeledRule,
             "gradient_rule" | "gradient" | "fade" => Self::GradientRule,
-            "posh_pill" | "pill" | "posh" => Self::PoshPill,
+            "posh_pill" | "pill" | "posh" | "default" => Self::PoshPill,
             "posh_powerline" | "powerline" | "ribbon" => Self::PoshPowerline,
             "dashed_rule" | "dashed" => Self::DashedRule,
             "dotted_rule" | "dotted" => Self::DottedRule,
             "ascii_frame" | "ascii" | "plain" => Self::AsciiFrame,
-            _ => Self::None,
+            _ => Self::PoshPill,
         }
     }
 }
@@ -2119,12 +2127,12 @@ impl TurnSummaryPosition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnSummaryStyle {
-    /// Clean quiet muted readout (`12.4k tokens · 18.4s`) (Default)
-    #[default]
+    /// Clean quiet muted readout (`12.4k tokens · 18.4s`)
     Minimal,
     /// Ultra-dense compact readout (`12.4k · 18.4s`)
     Compact,
-    /// Explicit labeled breakdown (`tokens 12.4k · time 18.4s`)
+    /// Explicit labeled breakdown (`tokens 12.4k · time 18.4s`) (Default)
+    #[default]
     Detailed,
     /// Universal 1-cell Unicode symbols (`◈ 12.4k tok · ◷ 18.4s`)
     Symbols,
@@ -2169,8 +2177,9 @@ impl TurnSummaryStyle {
     #[must_use]
     pub fn from_str_loose(s: &str) -> Self {
         match s.trim().to_lowercase().replace('-', "_").as_str() {
+            "minimal" | "quiet" => Self::Minimal,
             "compact" | "dense" | "short" => Self::Compact,
-            "detailed" | "full" | "verbose" => Self::Detailed,
+            "detailed" | "full" | "verbose" | "default" => Self::Detailed,
             "symbols" | "unicode" | "technical" => Self::Symbols,
             "nerdfont" | "nerd" | "nf" => Self::NerdFont,
             "posh_pill" | "pill" | "pills" | "posh" => Self::PoshPill,
@@ -2180,7 +2189,7 @@ impl TurnSummaryStyle {
             "kaomoji" | "kamoji" => Self::Kaomoji,
             "dotted" | "dots" => Self::Dotted,
             "ascii" | "plain" => Self::Ascii,
-            _ => Self::Minimal,
+            _ => Self::Detailed,
         }
     }
 }
@@ -2202,7 +2211,7 @@ pub struct TurnSummaryConfig {
 impl Default for TurnSummaryConfig {
     fn default() -> Self {
         Self {
-            style: TurnSummaryStyle::Minimal,
+            style: TurnSummaryStyle::Detailed,
             position: TurnSummaryPosition::BottomRight,
             enabled: true,
             show_tokens: true,
@@ -2570,7 +2579,7 @@ pub struct UiConfig {
     #[serde(default = "default_true")]
     pub show_interrupt_hint: bool,
 
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub show_thought_tokens: bool,
 
     #[serde(default = "default_true")]
@@ -2833,7 +2842,7 @@ impl Default for UiConfig {
             show_status_git: true,
             show_status_badges: true,
             show_interrupt_hint: true,
-            show_thought_tokens: false,
+            show_thought_tokens: true,
             show_turn_summary: true,
             show_turn_tokens: true,
             show_turn_duration: true,
@@ -2847,11 +2856,11 @@ impl Default for UiConfig {
 }
 
 fn default_theme() -> String {
-    "auto".to_string()
+    "aura-dark-plus".to_string()
 }
 
 fn default_animation() -> String {
-    "dual_pillars".to_string()
+    "braille_wave".to_string()
 }
 
 fn default_swarm_style() -> String {
@@ -2871,15 +2880,15 @@ fn default_todo_style() -> String {
 }
 
 fn default_toast_style() -> String {
-    "opencode".to_string()
+    "left_bar".to_string()
 }
 
 fn default_toast_symbols() -> String {
-    "ascii".to_string()
+    "cyber".to_string()
 }
 
 fn default_activity_style() -> String {
-    "action_detail".to_string()
+    "classic".to_string()
 }
 
 fn default_menu_style() -> String {
@@ -2887,11 +2896,11 @@ fn default_menu_style() -> String {
 }
 
 fn default_input_box_style() -> String {
-    "rounded".to_string()
+    "left_bar".to_string()
 }
 
 fn default_status_bar_style() -> String {
-    "classic".to_string()
+    "posh_slash".to_string()
 }
 
 fn default_inherit_style() -> String {
@@ -2903,7 +2912,7 @@ fn default_context_meter_style() -> String {
 }
 
 fn default_mode_bar_style() -> String {
-    "classic".to_string()
+    "posh_slant".to_string()
 }
 
 fn default_activity_hint_style() -> String {
@@ -2915,11 +2924,11 @@ fn default_tool_card_style() -> String {
 }
 
 fn default_tool_icon_style() -> String {
-    "minimal".to_string()
+    "symbols".to_string()
 }
 
 fn default_output_frame_style() -> String {
-    "none".to_string()
+    "posh_pill".to_string()
 }
 
 fn default_output_style() -> String {
@@ -2931,7 +2940,7 @@ fn default_output_badge_style() -> String {
 }
 
 fn default_turn_summary_style() -> String {
-    "minimal".to_string()
+    "detailed".to_string()
 }
 
 fn default_turn_summary_position() -> String {

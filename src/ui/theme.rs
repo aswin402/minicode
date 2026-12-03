@@ -10,7 +10,7 @@ pub struct ThemeInfo {
 }
 
 /// Comprehensive Theme Color Palette
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theme {
     pub bg_primary: Color,
     pub bg_elevated: Color,
@@ -29,12 +29,12 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::aura_dark()
+        Self::aura_dark_plus()
     }
 }
 
 impl Theme {
-    /// Official Aura Dark Theme (Default)
+    /// Official Aura Dark Theme (Classic)
     pub fn aura_dark() -> Self {
         Self {
             bg_primary: Color::Rgb(21, 20, 27),      // #15141b
@@ -560,8 +560,20 @@ impl Theme {
     pub fn list_themes() -> Vec<ThemeInfo> {
         vec![
             ThemeInfo {
+                id: "aura-dark-plus".to_string(),
+                name: "Aura Dark Plus (OLED · Default)".to_string(),
+                description: "Deep OLED #0e0d13 canvas with high-contrast Aura neon accents"
+                    .to_string(),
+                swatches: vec![
+                    Color::Rgb(14, 13, 19),
+                    Color::Rgb(176, 132, 255),
+                    Color::Rgb(84, 255, 196),
+                    Color::Rgb(250, 156, 255),
+                ],
+            },
+            ThemeInfo {
                 id: "aura".to_string(),
-                name: "Aura Dark (Default)".to_string(),
+                name: "Aura Dark (Classic)".to_string(),
                 description: "Official Aura Purple & Mint palette by Dalton Menezes".to_string(),
                 swatches: vec![
                     Color::Rgb(21, 20, 27),
@@ -579,18 +591,6 @@ impl Theme {
                     Color::Rgb(162, 119, 255),
                     Color::Rgb(97, 255, 202),
                     Color::Rgb(130, 226, 255),
-                ],
-            },
-            ThemeInfo {
-                id: "aura-dark-plus".to_string(),
-                name: "Aura Dark Plus (OLED)".to_string(),
-                description: "Deep OLED #0e0d13 canvas with high-contrast Aura neon accents"
-                    .to_string(),
-                swatches: vec![
-                    Color::Rgb(14, 13, 19),
-                    Color::Rgb(176, 132, 255),
-                    Color::Rgb(84, 255, 196),
-                    Color::Rgb(250, 156, 255),
                 ],
             },
             ThemeInfo {
@@ -901,7 +901,9 @@ impl Theme {
         let caps = detect_terminal_caps();
         let key = preference.to_lowercase().replace('_', "-");
         match key.as_str() {
-            "aura-dark-plus" | "aura-plus" | "aura-oled" if caps.supports_truecolor => {
+            "aura-dark-plus" | "aura-plus" | "aura-oled" | "default" | "auto"
+                if caps.supports_truecolor =>
+            {
                 Self::aura_dark_plus()
             }
             "aura-soft-text" | "soft-text" if caps.supports_truecolor => Self::aura_soft_text(),
@@ -949,10 +951,10 @@ impl Theme {
             "synthwave" | "synthwave-84" if caps.supports_truecolor => Self::synthwave_84(),
             "soft" | "soft-dark" | "aura-soft" if caps.supports_truecolor => Self::aura_soft_dark(),
             "256" | "ansi" => Self::ansi_256(),
-            "dark" | "aura" | "default" if caps.supports_truecolor => Self::aura_dark(),
+            "dark" | "aura" if caps.supports_truecolor => Self::aura_dark(),
             _ => {
                 if caps.supports_truecolor {
-                    Self::aura_dark()
+                    Self::aura_dark_plus()
                 } else {
                     Self::ansi_256()
                 }

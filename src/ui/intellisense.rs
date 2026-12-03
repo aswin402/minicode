@@ -646,7 +646,6 @@ pub enum MenuBorderMode {
 #[repr(usize)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum MenuStyle {
-    #[default]
     Minimal = 0,
     Ascii = 1,
     Icons = 2,
@@ -654,6 +653,7 @@ pub enum MenuStyle {
     Kaomoji = 4,
     Compact = 5,
     Symbols = 6,
+    #[default]
     NerdFont = 7,
     PoshCard = 8,
 }
@@ -687,9 +687,9 @@ pub static MENU_STYLE_SPECS: [MenuStyleSpec; MENU_STYLE_COUNT] = [
     MenuStyleSpec {
         style: MenuStyle::Minimal,
         id: "minimal",
-        name: "1. Minimal Clean (Default)",
+        name: "1. Minimal Clean",
         description: "Zero icons, emojis, or tags — pure typography with full-row accent bar",
-        aliases: &["clean", "default", "none"],
+        aliases: &["clean", "none"],
         border_mode: MenuBorderMode::Rounded,
         trigger_badges: [
             " @ Mentions ",
@@ -896,9 +896,9 @@ pub static MENU_STYLE_SPECS: [MenuStyleSpec; MENU_STYLE_COUNT] = [
     MenuStyleSpec {
         style: MenuStyle::NerdFont,
         id: "nerdfont",
-        name: "8. Nerd Font Codicons (Nerd Font)",
+        name: "8. Nerd Font Codicons (Default)",
         description: "Nerd Font Codicons with automatic zero-box Unicode fallback on standard fonts",
-        aliases: &["nerd", "nf", "codicons", "nerd_font"],
+        aliases: &["nerd", "nf", "codicons", "nerd_font", "default"],
         border_mode: MenuBorderMode::Rounded,
         trigger_badges: [
             " ⎇ Mentions ",

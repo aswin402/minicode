@@ -829,7 +829,12 @@ impl ModalState {
         let themes = crate::ui::theme::Theme::list_themes();
         let theme_selected_index = themes
             .iter()
-            .position(|t| t.id == active_theme_id || active_theme_id.starts_with(&t.id))
+            .position(|t| t.id == active_theme_id)
+            .or_else(|| {
+                themes
+                    .iter()
+                    .position(|t| active_theme_id.starts_with(&t.id))
+            })
             .unwrap_or(0);
         let animations = crate::ui::animation::ANIMATION_OPTIONS.to_vec();
         let animation_selected_index = animations

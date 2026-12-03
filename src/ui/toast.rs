@@ -1581,9 +1581,13 @@ mod tests {
     fn test_skill_toast_notifications_and_symbol_themes() {
         use crate::config::ToastSymbolTheme;
 
-        assert_eq!(ToastKind::Subagent.glyph(), "@");
-        assert_eq!(ToastKind::Task.glyph(), "#");
-        assert_eq!(ToastKind::Skill.glyph(), "*");
+        assert_eq!(ToastKind::Subagent.glyph(), "❖");
+        assert_eq!(ToastKind::Task.glyph(), "⚙");
+        assert_eq!(ToastKind::Skill.glyph(), "✧");
+
+        assert_eq!(ToastKind::Subagent.glyph_for(ToastSymbolTheme::Ascii), "@");
+        assert_eq!(ToastKind::Task.glyph_for(ToastSymbolTheme::Ascii), "#");
+        assert_eq!(ToastKind::Skill.glyph_for(ToastSymbolTheme::Ascii), "*");
 
         assert_eq!(
             ToastKind::Subagent.glyph_for(ToastSymbolTheme::Geometric),
