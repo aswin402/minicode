@@ -197,6 +197,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         shortcut: None,
     },
     PaletteCommand {
+        slash_name: "/sticky-prompt",
+        title: "Sticky Prompt Style",
+        description: "Switch pinned scroll prompt header style (accent_rail, clean_rule, rounded_card, compact_pill, cyber_hud, posh_ribbon, minimal_ghost, double_frame, bracket_tag, hidden)",
+        category: CommandCategory::System,
+        shortcut: None,
+    },
+    PaletteCommand {
         slash_name: "/context",
         title: "Context Inspector",
         description: "Interactive context breakdown, zone allocations & KV-cache",

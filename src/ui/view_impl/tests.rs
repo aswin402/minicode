@@ -166,6 +166,7 @@ fn test_paragraph_rendering_alignment() {
         output_badge_style: crate::config::OutputBadgeStyle::default(),
         turn_summary: crate::config::TurnSummaryConfig::default(),
         doctor_inline: crate::config::DoctorInlineConfig::default(),
+        sticky_prompt_style: crate::config::StickyPromptStyle::default(),
     };
 
     // Render with auto_scroll=true (which will scroll down)
@@ -577,6 +578,7 @@ fn test_wide_table_and_scroll_alignment_in_timeline_render() {
                     output_badge_style: crate::config::OutputBadgeStyle::default(),
                     turn_summary: crate::config::TurnSummaryConfig::default(),
                     doctor_inline: crate::config::DoctorInlineConfig::default(),
+                    sticky_prompt_style: crate::config::StickyPromptStyle::default(),
                 };
                 view.render(frame, area, &ctx);
             })
@@ -636,6 +638,7 @@ fn test_clicking_bottom_line_does_not_show_back_to_bottom_pill() {
                 output_badge_style: crate::config::OutputBadgeStyle::default(),
                 turn_summary: crate::config::TurnSummaryConfig::default(),
                 doctor_inline: crate::config::DoctorInlineConfig::default(),
+                sticky_prompt_style: crate::config::StickyPromptStyle::default(),
             };
             v.render(frame, area, &ctx);
         })
@@ -706,6 +709,7 @@ fn test_long_pasted_user_prompt_shows_full_lines_and_sticky_header_wraps_full_wo
                 output_badge_style: crate::config::OutputBadgeStyle::default(),
                 turn_summary: crate::config::TurnSummaryConfig::default(),
                 doctor_inline: crate::config::DoctorInlineConfig::default(),
+                sticky_prompt_style: crate::config::StickyPromptStyle::default(),
             };
             view.render(frame, area, &ctx);
         })
@@ -746,6 +750,7 @@ fn test_long_pasted_user_prompt_shows_full_lines_and_sticky_header_wraps_full_wo
                 output_badge_style: crate::config::OutputBadgeStyle::default(),
                 turn_summary: crate::config::TurnSummaryConfig::default(),
                 doctor_inline: crate::config::DoctorInlineConfig::default(),
+                sticky_prompt_style: crate::config::StickyPromptStyle::default(),
             };
             view.render(frame, area, &ctx);
         })
@@ -951,6 +956,7 @@ fn test_minitest65_git_commit_timeline_entry_and_toast_short_hash_rendering() {
                 output_badge_style: crate::config::OutputBadgeStyle::default(),
                 turn_summary: crate::config::TurnSummaryConfig::default(),
                 doctor_inline: crate::config::DoctorInlineConfig::default(),
+                sticky_prompt_style: crate::config::StickyPromptStyle::default(),
             };
             view.render(frame, frame.area(), &ctx);
         })
@@ -1050,6 +1056,7 @@ fn test_thought_blocks_freeze_on_tool_and_stream_transitions_never_all_ticking()
                     output_badge_style: crate::config::OutputBadgeStyle::default(),
                     turn_summary: crate::config::TurnSummaryConfig::default(),
                     doctor_inline: crate::config::DoctorInlineConfig::default(),
+                    sticky_prompt_style: crate::config::StickyPromptStyle::default(),
                 };
                 view.render(frame, frame.area(), &ctx);
             })
@@ -1175,6 +1182,7 @@ fn test_thought_block_inline_token_usage_toggle_and_cache_invalidation() {
                 output_badge_style: crate::config::OutputBadgeStyle::default(),
                 turn_summary: crate::config::TurnSummaryConfig::default(),
                 doctor_inline: crate::config::DoctorInlineConfig::default(),
+                sticky_prompt_style: crate::config::StickyPromptStyle::default(),
             };
             view.render(frame, frame.area(), &ctx);
         })
@@ -1251,6 +1259,7 @@ fn test_tool_card_styles_and_icon_packs_render_and_invalidate_cache() {
                     output_badge_style: crate::config::OutputBadgeStyle::default(),
                     turn_summary: crate::config::TurnSummaryConfig::default(),
                     doctor_inline: crate::config::DoctorInlineConfig::default(),
+                    sticky_prompt_style: crate::config::StickyPromptStyle::default(),
                 };
                 view.render(frame, frame.area(), &ctx);
             })
@@ -1400,6 +1409,7 @@ fn test_output_frame_styles_and_output_styles_render_and_invalidate_cache() {
                 output_badge_style: crate::config::OutputBadgeStyle::default(),
                 turn_summary: crate::config::TurnSummaryConfig::default(),
                 doctor_inline: crate::config::DoctorInlineConfig::default(),
+                sticky_prompt_style: crate::config::StickyPromptStyle::default(),
             };
             view.render(frame, frame.area(), &ctx);
         })
@@ -1559,6 +1569,7 @@ fn test_output_badge_styles_animated_kaomoji_and_turn_summary_footer() {
                 output_badge_style: badge,
                 turn_summary: summary,
                 doctor_inline: crate::config::DoctorInlineConfig::default(),
+                sticky_prompt_style: crate::config::StickyPromptStyle::default(),
             };
             view.render(frame, frame.area(), &ctx);
         })
@@ -1651,6 +1662,7 @@ fn test_output_badge_styles_animated_kaomoji_and_turn_summary_footer() {
                     output_badge_style: OutputBadgeStyle::KaomojiAnimated,
                     turn_summary: TurnSummaryConfig::default(),
                     doctor_inline: crate::config::DoctorInlineConfig::default(),
+                    sticky_prompt_style: crate::config::StickyPromptStyle::default(),
                 };
                 streaming_view.render(frame, frame.area(), &ctx);
             })
@@ -1814,6 +1826,7 @@ fn test_inline_doctor_timeline_card_animates_and_renders_score() {
                     output_badge_style: crate::config::OutputBadgeStyle::default(),
                     turn_summary: crate::config::TurnSummaryConfig::default(),
                     doctor_inline: cfg,
+                    sticky_prompt_style: crate::config::StickyPromptStyle::default(),
                 };
                 running_view.render(frame, frame.area(), &ctx);
             })
@@ -1883,6 +1896,7 @@ Top Prioritized Findings:
                 output_badge_style: crate::config::OutputBadgeStyle::default(),
                 turn_summary: crate::config::TurnSummaryConfig::default(),
                 doctor_inline: cfg,
+                sticky_prompt_style: crate::config::StickyPromptStyle::default(),
             };
             done_view.render(frame, frame.area(), &ctx);
         })
@@ -1902,4 +1916,120 @@ Top Prioritized Findings:
             && done_screen.contains("react/dangerously-set-inner-html"),
         "Completed inline MiniDoctor card missing expected fields:\n{done_screen}"
     );
+}
+
+#[test]
+fn test_sticky_prompt_styles_inline_markdown_full_width_and_badge() {
+    let theme = Theme::aura_dark();
+    let long_prompt = format!(
+        "Create a premium, modern landing page for **minicode**, an autonomous AI coding agent built with `React 19` and `Tailwind 4` for fast, reliable software development.\n{}",
+        (1..=97)
+            .map(|i| format!("Spec line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
+    // 1. Default AccentRail strips raw ** / ` markdown, spans full 120-col width, and shows +N lines badge
+    let accent_lines = render_sticky_prompt_lines(
+        &long_prompt,
+        crate::config::StickyPromptStyle::AccentRail,
+        120,
+        &theme,
+    );
+    let accent_text: String = accent_lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        accent_text.contains("minicode") && !accent_text.contains("**minicode**"),
+        "Sticky prompt must render inline bold without literal '**' markers:\n{accent_text}"
+    );
+    assert!(
+        accent_text.contains("React 19") && !accent_text.contains("`React 19`"),
+        "Sticky prompt must render inline code without literal backticks:\n{accent_text}"
+    );
+    assert!(
+        accent_text.contains("+9") && accent_text.contains("lines"),
+        "Sticky prompt must guarantee the '+N lines' overflow badge:\n{accent_text}"
+    );
+    let divider_line = accent_lines.last().unwrap();
+    let divider_chars: usize = divider_line
+        .spans
+        .iter()
+        .map(|s| s.content.chars().filter(|&c| c == '─').count())
+        .sum();
+    assert!(
+        divider_chars >= 110,
+        "Full-width hairline divider must span terminal width (not cut off at 60 cols), got {divider_chars} chars"
+    );
+
+    // 2. Hidden returns empty lines (zero viewport cost)
+    assert!(
+        render_sticky_prompt_lines(
+            &long_prompt,
+            crate::config::StickyPromptStyle::Hidden,
+            100,
+            &theme
+        )
+        .is_empty(),
+        "Hidden sticky prompt style must render zero lines"
+    );
+
+    // 3. Every visible style + /theme preview renders non-empty, clean lines without raw '**'
+    let all_visible = [
+        crate::config::StickyPromptStyle::AccentRail,
+        crate::config::StickyPromptStyle::CleanRule,
+        crate::config::StickyPromptStyle::RoundedCard,
+        crate::config::StickyPromptStyle::CompactPill,
+        crate::config::StickyPromptStyle::CyberHud,
+        crate::config::StickyPromptStyle::PoshRibbon,
+        crate::config::StickyPromptStyle::MinimalGhost,
+        crate::config::StickyPromptStyle::DoubleFrame,
+        crate::config::StickyPromptStyle::BracketTag,
+    ];
+    for style in all_visible {
+        let lines = render_sticky_prompt_lines(&long_prompt, style, 96, &theme);
+        assert!(
+            !lines.is_empty(),
+            "Sticky style {:?} must render at least 1 line",
+            style
+        );
+        let text: String = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("minicode") && !text.contains("**"),
+            "Sticky style {:?} leaked raw '**' or missed prompt text:\n{text}",
+            style
+        );
+        assert!(
+            text.contains("lines") || text.contains("+9"),
+            "Sticky style {:?} missed overflow '+N lines' badge:\n{text}",
+            style
+        );
+        let preview = render_sticky_prompt_theme_preview(style, 68, &theme);
+        assert!(!preview.is_empty());
+    }
+
+    // 4. CompactPill stays strictly 1 line tall
+    let compact_lines = render_sticky_prompt_lines(
+        &long_prompt,
+        crate::config::StickyPromptStyle::CompactPill,
+        96,
+        &theme,
+    );
+    assert_eq!(compact_lines.len(), 1);
 }

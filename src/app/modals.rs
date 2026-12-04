@@ -648,6 +648,7 @@ impl<'a> App<'a> {
                 ref mut output_badge_style_selected_index,
                 ref mut turn_summary_style_selected_index,
                 ref mut doctor_style_selected_index,
+                ref mut sticky_prompt_style_selected_index,
                 ref mut visibility_selected_index,
                 ref mut active_theme_id,
                 ref mut active_animation_id,
@@ -867,6 +868,10 @@ impl<'a> App<'a> {
                         *doctor_style_selected_index =
                             doctor_style_selected_index.saturating_sub(1);
                     }
+                    crate::ui::modals::ThemeModalTab::StickyPromptStyles => {
+                        *sticky_prompt_style_selected_index =
+                            sticky_prompt_style_selected_index.saturating_sub(1);
+                    }
                     crate::ui::modals::ThemeModalTab::Visibility => {
                         *visibility_selected_index = visibility_selected_index.saturating_sub(1);
                     }
@@ -996,6 +1001,13 @@ impl<'a> App<'a> {
                         let total = crate::ui::modals::theme_select::DOCTOR_STYLE_OPTIONS.len();
                         if *doctor_style_selected_index + 1 < total {
                             *doctor_style_selected_index += 1;
+                        }
+                    }
+                    crate::ui::modals::ThemeModalTab::StickyPromptStyles => {
+                        let total =
+                            crate::ui::modals::theme_select::STICKY_PROMPT_STYLE_OPTIONS.len();
+                        if *sticky_prompt_style_selected_index + 1 < total {
+                            *sticky_prompt_style_selected_index += 1;
                         }
                     }
                     crate::ui::modals::ThemeModalTab::Visibility => {
@@ -1500,6 +1512,31 @@ impl<'a> App<'a> {
                                     format!("Switched /doctor UI to \"{chosen_name}\"."),
                                     Some(chosen_id),
                                     Some("doctor_style_preview".to_string()),
+                                );
+                            }
+                        }
+                        crate::ui::modals::ThemeModalTab::StickyPromptStyles => {
+                            let options =
+                                crate::ui::modals::theme_select::STICKY_PROMPT_STYLE_OPTIONS;
+                            if !options.is_empty()
+                                && *sticky_prompt_style_selected_index < options.len()
+                            {
+                                let chosen = &options[*sticky_prompt_style_selected_index];
+                                let chosen_id = chosen.id.to_string();
+                                let chosen_name = chosen.name.to_string();
+
+                                self.config.ui.sticky_prompt_style = chosen_id.clone();
+                                self.config.ui.show_sticky_prompt = chosen_id != "hidden";
+                                *ui_prefs = self.config.ui.clone();
+
+                                let _ = self.config.save(Some(&self.workspace_root));
+
+                                self.toasts.push(
+                                    crate::ui::ToastKind::Success,
+                                    "Sticky Prompt Style Updated",
+                                    format!("Switched sticky prompt to \"{chosen_name}\"."),
+                                    Some(chosen_id),
+                                    Some("sticky_prompt_style_preview".to_string()),
                                 );
                             }
                         }

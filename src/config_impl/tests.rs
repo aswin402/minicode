@@ -291,6 +291,59 @@ fn test_todo_widget_style_enum_mapping() {
     assert_eq!(DoctorStyle::from_str_loose("hud"), DoctorStyle::Cyber);
     assert_eq!(DoctorStyle::from_str_loose("compact"), DoctorStyle::Compact);
     assert_eq!(DoctorStyle::Compact.next(), DoctorStyle::Aura);
+
+    // StickyPromptStyle all 10 styles + loose aliases + show_sticky_prompt effective override
+    assert_eq!(ui.sticky_prompt_style, "accent_rail");
+    assert!(ui.show_sticky_prompt);
+    assert_eq!(ui.sticky_prompt_style_enum(), StickyPromptStyle::AccentRail);
+    assert_eq!(
+        ui.effective_sticky_prompt_style(),
+        StickyPromptStyle::AccentRail
+    );
+    assert_eq!(
+        StickyPromptStyle::from_str_loose("clean"),
+        StickyPromptStyle::CleanRule
+    );
+    assert_eq!(
+        StickyPromptStyle::from_str_loose("rounded-card"),
+        StickyPromptStyle::RoundedCard
+    );
+    assert_eq!(
+        StickyPromptStyle::from_str_loose("compact"),
+        StickyPromptStyle::CompactPill
+    );
+    assert_eq!(
+        StickyPromptStyle::from_str_loose("cyber"),
+        StickyPromptStyle::CyberHud
+    );
+    assert_eq!(
+        StickyPromptStyle::from_str_loose("posh"),
+        StickyPromptStyle::PoshRibbon
+    );
+    assert_eq!(
+        StickyPromptStyle::from_str_loose("ghost"),
+        StickyPromptStyle::MinimalGhost
+    );
+    assert_eq!(
+        StickyPromptStyle::from_str_loose("double"),
+        StickyPromptStyle::DoubleFrame
+    );
+    assert_eq!(
+        StickyPromptStyle::from_str_loose("bracket"),
+        StickyPromptStyle::BracketTag
+    );
+    assert_eq!(
+        StickyPromptStyle::from_str_loose("off"),
+        StickyPromptStyle::Hidden
+    );
+
+    let mut hidden_ui = UiConfig::default();
+    hidden_ui.sticky_prompt_style = "cyber_hud".to_string();
+    hidden_ui.show_sticky_prompt = false;
+    assert_eq!(
+        hidden_ui.effective_sticky_prompt_style(),
+        StickyPromptStyle::Hidden
+    );
 }
 
 #[test]

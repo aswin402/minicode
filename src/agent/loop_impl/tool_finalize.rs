@@ -259,22 +259,27 @@ impl AgentLoop {
                 };
                 let target = imported_slug.unwrap_or(raw_target);
                 let vstore = crate::vault::store::VaultStore::new(&self.workspace_root);
-                let resolved_skill_names: Vec<String> = if tool_call.name == "vault_bundle_load" {
-                    vstore
-                        .get_bundle(target)
-                        .map(|b| b.skills)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| vec![target.to_string()])
+                let (resolved_skill_names, detail) = if tool_call.name == "vault_gotcha_add" {
+                    format_gotcha_skill_activity(&tool_call.arguments)
                 } else {
-                    vec![target.to_string()]
+                    let names: Vec<String> = if tool_call.name == "vault_bundle_load" {
+                        vstore
+                            .get_bundle(target)
+                            .map(|b| b.skills)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| vec![target.to_string()])
+                    } else {
+                        vec![target.to_string()]
+                    };
+                    let file_detail = tool_call
+                        .arguments
+                        .get("file_path")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|fp| format!("Read Level-3 resource `{fp}`"));
+                    (names, file_detail)
                 };
-                let detail = tool_call
-                    .arguments
-                    .get("file_path")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|fp| format!("Read Level-3 resource `{fp}`"));
                 let skill_event = AgentEvent::SkillActivity {
                     turn_id,
                     action: (*action).to_string(),
@@ -927,6 +932,9 @@ impl AgentLoop {
                 tool_result.success,
                 &tool_result.output,
             );
+            if total_reconciled == 0 {
+                wm.clear_auto_promoted_milestone_on_tool_work(&tool_call.name);
+            }
         }
 
         if tool_result.success
@@ -1395,5 +1403,55 @@ impl AgentLoop {
         }
 
         String::new()
+    }
+}
+
+/// Formats a compact `SkillActivity` `(skills, detail)` pair for `vault_gotcha_add` so full
+/// multi-sentence error prose never explodes the TUI skill badge row.
+pub(super) fn format_gotcha_skill_activity(
+    arguments: &serde_json::Value,
+) -> (Vec<String>, Option<String>) {
+    let scope = arguments
+        .get("context_scope")
+        .and_then(|v| v.as_str())
+        .map(crate::vault::models::sanitize_skill_name)
+        .filter(|s| !s.is_empty());
+    let badge = match scope {
+        Some(s) => format!("gotcha:{s}"),
+        None => "gotcha".to_string(),
+    };
+    let trigger_summary = arguments
+        .get("trigger")
+        .and_then(|v| v.as_str())
+        .map(|raw| {
+            let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+            if single_line.chars().count() > 72 {
+                let mut truncated: String = single_line.chars().take(71).collect();
+                truncated.push('…');
+                truncated
+            } else {
+                single_line
+            }
+        })
+        .filter(|s| !s.is_empty());
+    (vec![badge], trigger_summary)
+}
+
+#[cfg(test)]
+mod gotcha_activity_tests {
+    use super::*;
+
+    #[test]
+    fn test_minitest8_vault_gotcha_add_emits_compact_scope_badge_and_truncated_detail() {
+        let args = serde_json::json!({
+            "context_scope": "vite,react,react-router",
+            "trigger": "Blank page in a Vite React app with console error \"Cannot destructure property 'basename' from null or undefined value\" or \"An error occurred in the <Link> component\""
+        });
+        let (skills, detail) = format_gotcha_skill_activity(&args);
+        assert_eq!(skills, vec!["gotcha:vite-react-react-router".to_string()]);
+        let det = detail.expect("expected truncated detail");
+        assert!(det.chars().count() <= 72, "detail too long: {det}");
+        assert!(det.ends_with('…'));
+        assert!(det.starts_with("Blank page in a Vite React app"));
     }
 }

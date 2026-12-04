@@ -5084,3 +5084,136 @@ fn test_minitest7_sdd_blocking_review_guard_detects_unresolved_latest_entry() {
 
     fs::remove_dir_all(temp_dir).ok();
 }
+
+#[test]
+fn test_minitest8_macro_completion_guard_milestone_work_clearing_and_sdd_cleanup() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "minicode_test_minitest8_todo_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let wm = WorkingMemory::new(&temp_dir);
+    let steps = vec![
+        "Scaffold react-vite stack + git".to_string(),
+        "Build Hero.tsx".to_string(),
+        "Build Footer.tsx".to_string(),
+        "Build App.tsx".to_string(),
+        "QA: design audit, browser checks, power_verify, commit".to_string(),
+    ];
+    let substeps = vec![
+        vec![
+            "Scaffold react-vite into workspace root".to_string(),
+            "Audit .gitignore against node_modules/dist; init git".to_string(),
+        ],
+        vec!["Write src/Hero.tsx".to_string()],
+        vec!["Write src/Footer.tsx".to_string()],
+        vec!["Wire src/App.tsx".to_string()],
+        vec![
+            "Run design_audit gate + fix P0/P1".to_string(),
+            "Verify desktop & responsive browser QA via browser_batch".to_string(),
+            "Run power_verify static build + typecheck".to_string(),
+            "Final commit and archive".to_string(),
+        ],
+    ];
+    wm.init_two_tier_plan_with_substeps("minicode landing page", &steps, &substeps, None, None)
+        .unwrap();
+
+    // M2: kit_stack_add creates package.json, auto-closes Substep 1.1, and sets auto_promoted_step = Substep 1.2
+    fs::write(
+        temp_dir.join("package.json"),
+        r#"{"name":"minitest8","dependencies":{"react":"19.0.0"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        wm.reconcile_verification_substep_on_tool_transition(
+            "kit_stack_add",
+            &serde_json::json!({"stack_name": "react-vite"}),
+            true,
+        ),
+        1
+    );
+    // Immediate double-step call before any Substep 1.2 work is still guarded
+    let (double_mod, _) = wm.update_progress_detailed("active", "completed").unwrap();
+    assert!(
+        !double_mod,
+        "Immediate duplicate active completion right after auto-promotion must remain guarded"
+    );
+    // Re-seed auto_promoted_step as if agent had NOT hit the guard yet, then perform real work (`git_init`)
+    let mut ev = wm.load_verification_evidence();
+    ev.auto_promoted_step =
+        Some("Audit .gitignore against node_modules/dist; init git".to_string());
+    wm.save_verification_evidence(&ev);
+
+    // Non-substantive plan tool must NOT clear the guard
+    wm.clear_auto_promoted_milestone_on_tool_work("read_plan");
+    assert!(wm.load_verification_evidence().auto_promoted_step.is_some());
+
+    // Substantive workspace tool (`git_init`) clears the milestone guard so Substep 1.2 closes on the first try!
+    wm.clear_auto_promoted_milestone_on_tool_work("git_init");
+    assert!(wm.load_verification_evidence().auto_promoted_step.is_none());
+    let (step12_mod, _) = wm.update_progress_detailed("active", "completed").unwrap();
+    assert!(
+        step12_mod,
+        "Substep 1.2 must close immediately on first update_progress after git_init"
+    );
+    assert_eq!(wm.read_active_plan_summary().unwrap().completed_tasks, 1);
+
+    // Advance Steps 2..=4 so Step 5 (4 substeps, macro index 5 > 4 substeps) becomes active
+    wm.update_progress("active", "completed").unwrap();
+    wm.update_progress("active", "completed").unwrap();
+    wm.update_progress("active", "completed").unwrap();
+    assert_eq!(wm.read_active_plan_summary().unwrap().completed_tasks, 4);
+
+    // M1: While on Step 5 Substep 1 (out of 4), calling update_progress(step="5", status="completed")
+    //     MUST NOT bulk-close unexecuted browser QA / power_verify / commit substeps!
+    let err = wm
+        .update_progress_detailed("5", "completed")
+        .expect_err("Bulk closing Step 5 before browser QA & power_verify must be rejected");
+    assert!(
+        err.to_string().contains("uncompleted sub-task"),
+        "Unexpected error message: {err}"
+    );
+    assert_eq!(
+        wm.read_active_plan_summary().unwrap().completed_tasks,
+        4,
+        "Macro Step 5 must remain uncompleted after rejected bulk close"
+    );
+
+    // Even after Substep 5.1 completes, bare numeric step="5" must STILL block before browser QA & power_verify!
+    wm.update_progress("active", "completed").unwrap();
+    assert!(
+        wm.update_progress_detailed("5", "completed").is_err(),
+        "Bare numeric step='5' must remain blocked while browser QA & power_verify are unverified"
+    );
+
+    // Satisfy verification evidence and finish remaining substeps cleanly
+    wm.record_verification_tool_activity("browser_qa_audit", &serde_json::json!({}), true);
+    wm.record_verification_tool_activity(
+        "browser_emulate",
+        &serde_json::json!({"width": 390, "height": 844}),
+        true,
+    );
+    wm.record_verification_tool_activity("browser_qa_audit", &serde_json::json!({}), true);
+    wm.record_verification_tool_activity("power_verify", &serde_json::json!({}), true);
+    wm.update_progress("active", "completed").unwrap();
+    wm.update_progress("active", "completed").unwrap();
+    // Now only the final substep (5.4) remains — closing macro Step 5 succeeds!
+    let (final_mod, _) = wm.update_progress_detailed("5", "completed").unwrap();
+    assert!(final_mod);
+    assert!(wm.is_all_project_tasks_completed());
+
+    // M6: Orphaned `.minicode/sdd/.gitignore` must be removed along with `.minicode/sdd/` on archive_plan
+    let sdd_root = temp_dir.join(".minicode/sdd");
+    fs::create_dir_all(sdd_root.join("landing")).unwrap();
+    fs::write(sdd_root.join(".gitignore"), "*\n").unwrap();
+    fs::write(sdd_root.join("landing/ledger.md"), "# SDD Ledger\n").unwrap();
+    let archived = wm.archive_plan().unwrap();
+    assert!(archived.is_some());
+    assert!(
+        !sdd_root.exists(),
+        ".minicode/sdd/ (including .gitignore) must be completely cleaned up on archive_plan"
+    );
+
+    fs::remove_dir_all(temp_dir).ok();
+}

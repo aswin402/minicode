@@ -744,13 +744,25 @@ impl<'a> SkillCorpusIndex<'a> {
             return OrchestratorSkillPartition::default();
         }
 
+        let is_fresh_workspace = matches!(
+            repo_state,
+            Some(RepoState::FreshWorkspace | RepoState::DocsOnly)
+        );
         let is_inlinable = |c: &RankedSkillCandidate| -> bool {
+            let size_ok =
+                c.skill.instructions.trim().len() <= max_inline_skill_chars.saturating_mul(3);
+            // On a fresh/docs-only workspace before stack scaffolding, no skill has stack/glob
+            // priors yet; allow a decisive prompt BM25F match (e.g. `frontend-design` on a landing
+            // page prompt) to claim the Single-Pin inline slot on Turn 1.
+            let strong_fresh_prompt_match = is_fresh_workspace
+                && !c.skill.frontmatter.always_apply
+                && c.prompt_bm25 >= 4.0
+                && c.total_score >= 6.5
+                && size_ok;
             c.skill.frontmatter.context_mode() != SkillContextMode::Fork
                 && (c.skill.is_active_in_project
-                    || (c.confidence >= 0.68
-                        && c.lexical_score >= 3.2
-                        && c.skill.instructions.trim().len()
-                            <= max_inline_skill_chars.saturating_mul(3)))
+                    || strong_fresh_prompt_match
+                    || (c.confidence >= 0.68 && c.lexical_score >= 3.2 && size_ok))
         };
 
         let mut inline_skills = Vec::new();

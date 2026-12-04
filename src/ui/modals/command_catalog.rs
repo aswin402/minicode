@@ -106,6 +106,14 @@ pub const COMMAND_CATALOG_ITEMS: &[CommandCatalogItem] = &[
         example: "/doctor-anim | /doctor-anim radar | /doctor-anim kaomoji",
     },
     CommandCatalogItem {
+        name: "/sticky-prompt",
+        category: "Display & Aesthetics",
+        shortcut: "",
+        description:
+            "Customize the pinned sticky prompt header style on scroll (accent_rail, clean_rule, rounded_card, compact_pill, cyber_hud, posh_ribbon, minimal_ghost, double_frame, bracket_tag, hidden)",
+        example: "/sticky-prompt | /sticky-prompt rounded_card | /sticky-prompt cyber_hud",
+    },
+    CommandCatalogItem {
         name: "/copy",
         category: "Display & Aesthetics",
         shortcut: "Ctrl+Y",

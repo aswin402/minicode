@@ -1214,7 +1214,7 @@ fn render_completed_dashboard(
     }
     frame.render_widget(Paragraph::new(list_lines), list_inner);
 
-    // ── 3. Live Detail Drawer & Remediation Recipe (toggleable via 21. Show / Hide) ─
+    // ── 3. Live Detail Drawer & Remediation Recipe (toggleable via 22. Show / Hide) ─
     if state.show_detail_drawer && chunks[3].height >= 3 {
         let mut detail_block = Block::default()
             .title(" Diagnostic Detail & Auto-Fix Recipe ")

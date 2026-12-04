@@ -69,6 +69,20 @@ struct BufferedSessionWriter {
     pending_delta: Option<PendingDelta>,
 }
 
+/// Serializes an `AgentEvent` as a single JSONL record, injecting an RFC-3339 UTC `"timestamp"`
+/// field whenever the variant does not already include one. Deserializing back into `AgentEvent`
+/// ignores unknown fields, so both old and new session files remain 100% compatible.
+fn write_timestamped_event<W: Write>(writer: &mut W, event: &AgentEvent) -> Result<()> {
+    let mut val = serde_json::to_value(event)?;
+    if let serde_json::Value::Object(ref mut map) = val {
+        map.entry("timestamp")
+            .or_insert_with(|| serde_json::Value::String(chrono::Utc::now().to_rfc3339()));
+    }
+    serde_json::to_writer(&mut *writer, &val)?;
+    writer.write_all(b"\n")?;
+    Ok(())
+}
+
 impl BufferedSessionWriter {
     fn flush_pending_delta(&mut self) -> Result<()> {
         if let Some(pending) = self.pending_delta.take() {
@@ -83,8 +97,7 @@ impl BufferedSessionWriter {
                     delta: pending.buf,
                 }
             };
-            serde_json::to_writer(&mut self.writer, &coalesced)?;
-            self.writer.write_all(b"\n")?;
+            write_timestamped_event(&mut self.writer, &coalesced)?;
         }
         Ok(())
     }
@@ -359,8 +372,7 @@ impl SessionStore {
                 } else {
                     state.flush_pending_delta()?;
                     if delta.len() >= SESSION_DELTA_COALESCE_BYTES {
-                        serde_json::to_writer(&mut state.writer, event)?;
-                        state.writer.write_all(b"\n")?;
+                        write_timestamped_event(&mut state.writer, event)?;
                         state.writer.flush()?;
                     } else {
                         let mut buf = String::with_capacity(delta.len().max(256));
@@ -375,8 +387,7 @@ impl SessionStore {
             }
             _ => {
                 state.flush_pending_delta()?;
-                serde_json::to_writer(&mut state.writer, event)?;
-                state.writer.write_all(b"\n")?;
+                write_timestamped_event(&mut state.writer, event)?;
                 state.writer.flush()?;
                 state.writer.get_ref().sync_data()?;
             }
@@ -679,8 +690,7 @@ impl SessionStore {
         let file = OpenOptions::new().append(true).open(&session_path)?;
         let mut writer = std::io::BufWriter::new(file);
         for event in &events {
-            let line = serde_json::to_string(event)?;
-            writeln!(writer, "{}", line)?;
+            write_timestamped_event(&mut writer, event)?;
         }
         writer.flush()?;
         writer.get_ref().sync_all()?;
@@ -1582,6 +1592,22 @@ mod tests {
                 assert_eq!(delta, &expected);
             }
             other => panic!("expected coalesced StreamDelta, got {:?}", other),
+        }
+
+        // M7: Verify every persisted event line in JSONL carries a valid RFC-3339 `timestamp`
+        let raw_jsonl = std::fs::read_to_string(store.session_file_path(&session_id)).unwrap();
+        let event_lines: Vec<serde_json::Value> = raw_jsonl
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with("{\"session_meta\":"))
+            .map(|l| serde_json::from_str(l).expect("valid jsonl line"))
+            .collect();
+        assert_eq!(event_lines.len(), 2);
+        for ev in &event_lines {
+            let ts = ev
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .expect("every session JSONL event must include a timestamp");
+            chrono::DateTime::parse_from_rfc3339(ts).expect("valid RFC-3339 timestamp");
         }
 
         let _ = std::fs::remove_dir_all(&temp_dir);

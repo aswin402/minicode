@@ -61,6 +61,7 @@ pub type OutputStyleOption = StylePreviewOption;
 pub type OutputBadgeStyleOption = StylePreviewOption;
 pub type TurnSummaryStyleOption = StylePreviewOption;
 pub type DoctorStyleOption = StylePreviewOption;
+pub type StickyPromptStyleOption = StylePreviewOption;
 
 #[derive(Debug, Clone, Copy)]
 pub struct VisibilityToggleOption {
@@ -1205,6 +1206,70 @@ pub static DOCTOR_STYLE_OPTIONS: &[DoctorStyleOption] = &[
     },
 ];
 
+pub static STICKY_PROMPT_STYLE_OPTIONS: &[StickyPromptStyleOption] = &[
+    StickyPromptStyleOption {
+        id: "accent_rail",
+        name: "Accent Rail (Default)",
+        description:
+            "Elevated surface with thick left accent rail `┃`, formatted markdown & full-width hairline",
+        preview: &[],
+    },
+    StickyPromptStyleOption {
+        id: "clean_rule",
+        name: "Clean Rule",
+        description: "Open canvas with `›` chevron, bold inline markdown & full-width bottom rule",
+        preview: &[],
+    },
+    StickyPromptStyleOption {
+        id: "rounded_card",
+        name: "Rounded Card (`╭─ Prompt ─╮`)",
+        description: "Sleek rounded box header with embedded `+N lines` counter badge in top rail",
+        preview: &[],
+    },
+    StickyPromptStyleOption {
+        id: "compact_pill",
+        name: "Compact 1-Line",
+        description: "Ultra-lean single-row sticky bar maximizing vertical timeline viewport",
+        preview: &[],
+    },
+    StickyPromptStyleOption {
+        id: "cyber_hud",
+        name: "Cyber HUD (`◢ PROMPT ▸`)",
+        description: "Sci-fi telemetry strip on elevated surface with angled corners & badge",
+        preview: &[],
+    },
+    StickyPromptStyleOption {
+        id: "posh_ribbon",
+        name: "Oh My Posh Ribbon",
+        description: "Inverted accent `PROMPT` pill with chevron & dedicated `+N lines` chip",
+        preview: &[],
+    },
+    StickyPromptStyleOption {
+        id: "minimal_ghost",
+        name: "Minimal Ghost",
+        description: "Ultra-quiet borderless top strip with gentle muted text and zero dividers",
+        preview: &[],
+    },
+    StickyPromptStyleOption {
+        id: "double_frame",
+        name: "Double Frame (`║` / `═══`)",
+        description: "Architectural double-line vertical rails and full-width double bottom rule",
+        preview: &[],
+    },
+    StickyPromptStyleOption {
+        id: "bracket_tag",
+        name: "Bracket Tag (`[prompt]`)",
+        description: "Monospace CLI `[prompt]` tag with dotted full-width hairline separator",
+        preview: &[],
+    },
+    StickyPromptStyleOption {
+        id: "hidden",
+        name: "Hidden (Off)",
+        description: "Disable the sticky prompt banner completely when scrolling up",
+        preview: &[],
+    },
+];
+
 pub static VISIBILITY_TOGGLE_OPTIONS: &[VisibilityToggleOption] = &[
     VisibilityToggleOption {
         id: "thought_tokens",
@@ -1371,10 +1436,19 @@ pub static VISIBILITY_TOGGLE_OPTIONS: &[VisibilityToggleOption] = &[
         description:
             "Animate smooth ease-out Health Score count-up & gauge fill when /doctor completes",
     },
+    VisibilityToggleOption {
+        id: "sticky_prompt",
+        group: "Header",
+        name: "Sticky Prompt Header",
+        description: "Pin the active user prompt at the top of the timeline while scrolling",
+    },
 ];
 
 pub fn visibility_toggle_is_enabled(id: &str, ui: &crate::config::UiConfig) -> bool {
     match id {
+        "sticky_prompt" => {
+            ui.effective_sticky_prompt_style() != crate::config::StickyPromptStyle::Hidden
+        }
         "thought_tokens" => ui.show_thought_tokens,
         "kv_cache" => ui.show_kv_cache,
         "context_meter" => ui.show_context_meter,
@@ -1410,6 +1484,19 @@ pub fn toggle_visibility_option(
     id: &str,
     ui: &mut crate::config::UiConfig,
 ) -> Option<(&'static str, bool)> {
+    if id == "sticky_prompt" {
+        let was_shown =
+            ui.effective_sticky_prompt_style() != crate::config::StickyPromptStyle::Hidden;
+        if was_shown {
+            ui.show_sticky_prompt = false;
+            return Some(("Sticky Prompt Header", false));
+        }
+        ui.show_sticky_prompt = true;
+        if ui.sticky_prompt_style_enum() == crate::config::StickyPromptStyle::Hidden {
+            ui.sticky_prompt_style = "accent_rail".to_string();
+        }
+        return Some(("Sticky Prompt Header", true));
+    }
     let field = match id {
         "thought_tokens" => (&mut ui.show_thought_tokens, "Thought Token Usage"),
         "kv_cache" => (&mut ui.show_kv_cache, "KV Cache Indicator"),
@@ -2129,6 +2216,7 @@ pub struct ThemeSelectContext<'a> {
     pub output_badge_styles: &'a [OutputBadgeStyleOption],
     pub turn_summary_styles: &'a [TurnSummaryStyleOption],
     pub doctor_styles: &'a [DoctorStyleOption],
+    pub sticky_prompt_styles: &'a [StickyPromptStyleOption],
     pub active_tab: crate::ui::modals::ThemeModalTab,
     pub theme_selected_index: usize,
     pub animation_selected_index: usize,
@@ -2151,6 +2239,7 @@ pub struct ThemeSelectContext<'a> {
     pub output_badge_style_selected_index: usize,
     pub turn_summary_style_selected_index: usize,
     pub doctor_style_selected_index: usize,
+    pub sticky_prompt_style_selected_index: usize,
     pub visibility_selected_index: usize,
     pub active_theme_id: &'a str,
     pub active_animation_id: &'a str,
@@ -2194,6 +2283,7 @@ pub fn render_theme_select(
         output_badge_styles,
         turn_summary_styles,
         doctor_styles,
+        sticky_prompt_styles,
         active_tab,
         theme_selected_index,
         animation_selected_index,
@@ -2216,6 +2306,7 @@ pub fn render_theme_select(
         output_badge_style_selected_index,
         turn_summary_style_selected_index,
         doctor_style_selected_index,
+        sticky_prompt_style_selected_index,
         visibility_selected_index,
         active_theme_id,
         active_animation_id,
@@ -2353,6 +2444,7 @@ pub fn render_theme_select(
             ("  badge ", ui_prefs.output_badge_style.as_str()),
             ("  turn  ", ui_prefs.turn_summary_style.as_str()),
             ("  doc   ", ui_prefs.doctor_style.as_str()),
+            ("  stick ", ui_prefs.sticky_prompt_style.as_str()),
             ("  hint  ", ui_prefs.activity_hint_style.as_str()),
             ("  todo  ", active_todo_style),
             ("  toast ", active_toast_style),
@@ -2446,6 +2538,10 @@ pub fn render_theme_select(
         crate::ui::modals::ThemeModalTab::DoctorStyles => {
             (doctor_styles.len(), doctor_style_selected_index)
         }
+        crate::ui::modals::ThemeModalTab::StickyPromptStyles => (
+            sticky_prompt_styles.len(),
+            sticky_prompt_style_selected_index,
+        ),
         crate::ui::modals::ThemeModalTab::Visibility => {
             (VISIBILITY_TOGGLE_OPTIONS.len(), visibility_selected_index)
         }
@@ -3087,7 +3183,7 @@ pub fn render_theme_select(
                 let mut out = Vec::new();
                 if line1.is_empty() && line2.is_empty() {
                     out.push(Line::from(Span::styled(
-                        "(all status bar segments hidden — enable in 21. Show / Hide)",
+                        "(all status bar segments hidden — enable in 22. Show / Hide)",
                         Style::default().fg(theme.muted),
                     )));
                 } else {
@@ -3152,7 +3248,7 @@ pub fn render_theme_select(
                     );
                     if meter.is_empty() {
                         spans.push(Span::styled(
-                            "(hidden — enable in 21. Show / Hide)",
+                            "(hidden — enable in 22. Show / Hide)",
                             Style::default().fg(theme.muted),
                         ));
                     } else {
@@ -3529,6 +3625,26 @@ pub fn render_theme_select(
                 Some(&live_doctor_preview),
             );
         }
+        crate::ui::modals::ThemeModalTab::StickyPromptStyles => {
+            let preview_w = right_w.saturating_sub(6).max(32);
+            let live_sticky_preview = |style_id: &str| -> Vec<Line<'static>> {
+                let st = crate::config::StickyPromptStyle::from_str_loose(style_id);
+                crate::ui::view::render_sticky_prompt_theme_preview(st, preview_w, theme)
+            };
+            render_style_preview_list(
+                &mut content_lines,
+                &mut preview_title,
+                &mut preview_lines,
+                sticky_prompt_styles,
+                sticky_prompt_style_selected_index,
+                ui_prefs.effective_sticky_prompt_style().as_str(),
+                30,
+                list_max_visible.saturating_sub(1).max(4),
+                right_w,
+                theme,
+                Some(&live_sticky_preview),
+            );
+        }
         crate::ui::modals::ThemeModalTab::Visibility => {
             let scroll_offset = compute_scroll_offset(visibility_selected_index, list_max_visible);
             let name_w = 26usize;
@@ -3730,12 +3846,12 @@ pub fn render_theme_select(
             let (badge, msg) = if crate::ui::icons::use_raw_nerd_font_pua() {
                 (
                     "    Nerd Font: ",
-                    "Native Codicon PUA glyphs active (toggle in 21. Show / Hide).",
+                    "Native Codicon PUA glyphs active (toggle in 22. Show / Hide).",
                 )
             } else {
                 (
                     "    Auto-Fallback: ",
-                    "No Nerd Font in terminal — using zero-box Unicode icons (set FiraMono Nerd Font or toggle 'Force Nerd Font PUA' in 21. Show / Hide).",
+                    "No Nerd Font in terminal — using zero-box Unicode icons (set FiraMono Nerd Font or toggle 'Force Nerd Font PUA' in 22. Show / Hide).",
                 )
             };
             content_lines.push(Line::from(vec![
@@ -4004,6 +4120,29 @@ mod tests {
     }
 
     #[test]
+    fn test_sticky_prompt_style_options_completeness() {
+        assert_eq!(STICKY_PROMPT_STYLE_OPTIONS.len(), 10);
+        let ids: Vec<&str> = STICKY_PROMPT_STYLE_OPTIONS.iter().map(|s| s.id).collect();
+        for expected in [
+            "accent_rail",
+            "clean_rule",
+            "rounded_card",
+            "compact_pill",
+            "cyber_hud",
+            "posh_ribbon",
+            "minimal_ghost",
+            "double_frame",
+            "bracket_tag",
+            "hidden",
+        ] {
+            assert!(
+                ids.contains(&expected),
+                "Missing sticky prompt style {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn test_render_theme_select_swarm_and_toast_styles_tabs() {
         let backend = TestBackend::new(110, 34);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -4034,6 +4173,7 @@ mod tests {
                 output_badge_styles: OUTPUT_BADGE_STYLE_OPTIONS,
                 turn_summary_styles: TURN_SUMMARY_STYLE_OPTIONS,
                 doctor_styles: DOCTOR_STYLE_OPTIONS,
+                sticky_prompt_styles: STICKY_PROMPT_STYLE_OPTIONS,
                 active_tab: tab,
                 theme_selected_index: 0,
                 animation_selected_index: 0,
@@ -4056,6 +4196,7 @@ mod tests {
                 output_badge_style_selected_index: 0,
                 turn_summary_style_selected_index: 0,
                 doctor_style_selected_index: 0,
+                sticky_prompt_style_selected_index: 0,
                 visibility_selected_index: 0,
                 active_theme_id: "auto",
                 active_animation_id: "dual_pillars",
@@ -4094,7 +4235,8 @@ mod tests {
             assert!(rendered.contains("18. Output Badge"));
             assert!(rendered.contains("19. Turn Summary"));
             assert!(rendered.contains("20. Doctor Styles"));
-            assert!(rendered.contains("21. Show / Hide"));
+            assert!(rendered.contains("21. Sticky Prompt"));
+            assert!(rendered.contains("22. Show / Hide"));
             assert!(rendered.contains("Live Preview:"));
         }
     }

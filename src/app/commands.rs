@@ -850,6 +850,48 @@ impl<'a> App<'a> {
             return Ok(CommandAction::Continue);
         }
 
+        if prompt_lower == "/sticky-prompt"
+            || prompt_lower.starts_with("/sticky-prompt ")
+            || prompt_lower == "/sticky-style"
+            || prompt_lower.starts_with("/sticky-style ")
+        {
+            let arg = prompt_trimmed
+                .split_once(char::is_whitespace)
+                .map(|(_, rest)| rest.trim())
+                .unwrap_or("");
+            if arg.is_empty() {
+                self.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::StickyPromptStyles));
+            } else {
+                let lower = arg.to_ascii_lowercase().replace('-', "_");
+                if let Some(opt) = crate::ui::modals::theme_select::STICKY_PROMPT_STYLE_OPTIONS
+                    .iter()
+                    .find(|o| o.id == lower || o.name.to_ascii_lowercase().contains(&lower))
+                {
+                    self.config.ui.sticky_prompt_style = opt.id.to_string();
+                    self.config.ui.show_sticky_prompt = opt.id != "hidden";
+                    let _ = self.config.save(Some(&self.workspace_root));
+                    self.toasts.push(
+                        crate::ui::ToastKind::Success,
+                        "Sticky Prompt Style Updated",
+                        format!("Switched sticky prompt to \"{}\".", opt.name),
+                        Some(opt.id.to_string()),
+                        Some("sticky_prompt_style_preview".to_string()),
+                    );
+                } else {
+                    let valid = crate::ui::modals::theme_select::STICKY_PROMPT_STYLE_OPTIONS
+                        .iter()
+                        .map(|o| o.id)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.add_timeline_status(format!(
+                        "! Unknown sticky prompt style '{}'. Available: {}",
+                        arg, valid
+                    ));
+                }
+            }
+            return Ok(CommandAction::Continue);
+        }
+
         if prompt_lower == "/doctor-anim" || prompt_lower.starts_with("/doctor-anim ") {
             let arg = prompt_trimmed
                 .strip_prefix("/doctor-anim")

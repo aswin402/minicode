@@ -348,13 +348,16 @@ impl WorkingMemory {
                             && !self.are_task_deliverables_verified_on_disk(target_pos, &all_items);
                     let verification_unsatisfied =
                         !self.is_verification_step_evidence_satisfied(curr_title, &ev);
-                    // Milestone steps without explicit filenames or verification keywords cannot
-                    // be proven on disk, so an immediate `step="active"` right after auto-promotion
-                    // (before any new code mutation cleared `auto_promoted_step`) was meant for
-                    // `prev_title` and must never prematurely complete `curr_title`.
+                    // Milestone/audit steps without explicit deliverables or tracked build/browser
+                    // verification cannot be proven on disk, so an immediate `step="active"` right
+                    // after auto-promotion (before any subsequent workspace tool cleared
+                    // `auto_promoted_step`) was meant for `prev_title` and must not skip `curr_title`.
+                    let requires_tracked_verification =
+                        Self::step_requires_browser_verification(curr_title)
+                            || Self::step_requires_static_build_or_lint(curr_title);
                     let milestone_without_work =
                         !Self::task_declares_verifiable_deliverables(curr_title)
-                            && !Self::step_requires_runtime_verification(curr_title);
+                            && !requires_tracked_verification;
                     if deliverables_unsatisfied
                         || verification_unsatisfied
                         || milestone_without_work
@@ -544,6 +547,68 @@ impl WorkingMemory {
 
         let (outcome_plan, outcome_todo, matched_title) = if targets_active_parent_macro {
             let macro_title = active_macro.map(|(_, t)| t.title.clone());
+            let active_m_idx = active_macro.map_or(0, |(i, _)| i);
+            let active_m_num = active_m_idx + 1;
+            let later_has_verify = pre_todo_tasks[(active_m_idx + 1)..].iter().any(|t| {
+                t.status != TaskItemStatus::Completed
+                    && Self::step_requires_runtime_verification(&t.title)
+            });
+            let ev = self.load_verification_evidence();
+            let completed_subs = pre_plan_tasks
+                .iter()
+                .filter(|s| s.status == TaskItemStatus::Completed)
+                .count();
+            let uncompleted_subs: Vec<(usize, &super::TaskItem)> = pre_plan_tasks
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.status != TaskItemStatus::Completed)
+                .collect();
+            let used_bare_macro_index = target_index == Some(active_m_num)
+                && active_m_num > pre_plan_tasks.len()
+                && (clean_needle.is_empty() || clean_needle.chars().all(|c| c.is_ascii_digit()));
+            let explicit_partial_verify_wrapup = !used_bare_macro_index && completed_subs > 0;
+            let blocking_subs: Vec<String> = uncompleted_subs
+                .iter()
+                .filter_map(|&(s_idx, s)| {
+                    if later_has_verify && Self::is_deferrable_intermediate_smoke_substep(&s.title)
+                    {
+                        return None;
+                    }
+                    let needs_verify = Self::step_requires_runtime_verification(&s.title)
+                        || Self::step_requires_visual_browser_qa(&s.title);
+                    if needs_verify
+                        && !explicit_partial_verify_wrapup
+                        && !self.is_verification_step_evidence_satisfied(&s.title, &ev)
+                    {
+                        return Some(format!("{} (verification not yet passed)", s.title));
+                    }
+                    let has_deliverables = Self::task_declares_verifiable_deliverables(&s.title);
+                    if has_deliverables
+                        && !self.is_step_deliverables_satisfied_on_disk(s_idx, &pre_plan_tasks)
+                    {
+                        return Some(format!("{} (deliverables not yet on disk)", s.title));
+                    }
+                    if uncompleted_subs.len() > 1
+                        && s.status == TaskItemStatus::Pending
+                        && !has_deliverables
+                        && !needs_verify
+                        && !explicit_partial_verify_wrapup
+                    {
+                        return Some(format!("{} (pending substep not yet completed)", s.title));
+                    }
+                    None
+                })
+                .collect();
+            if !blocking_subs.is_empty() {
+                return Err(ContextError::Memory(format!(
+                    "Cannot mark macro Step #{} ('{}') Completed yet — {} uncompleted sub-task(s) still require work or verification in task_plan.md: {}. Finish the active sub-task and run required verification/QA tools first, then mark each sub-task with update_progress(step=\"active\", status=\"completed\").",
+                    active_m_num,
+                    macro_title.as_deref().unwrap_or(step),
+                    blocking_subs.len(),
+                    blocking_subs.join("; ")
+                ))
+                .into());
+            }
             let plan_path = self.task_plan_path();
             let op = if let Ok(content) = fs::read_to_string(&plan_path) {
                 let mut changed = false;

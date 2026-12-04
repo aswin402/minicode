@@ -116,13 +116,13 @@ impl MiniKitSyncEngine {
     }
 
     /// Excludes minicode's transient local paths (`.minicode/`, `screenshots/`, generated package
-    /// docs) silently via `.git/info/exclude` when inside a git repo that has no root `.gitignore`,
-    /// avoiding untracked working-tree pollution during read-only review/inspection sessions.
-    /// When a root `.gitignore` already exists, or outside a git repo, delegates to `ensure_gitignore`.
+    /// docs) silently via `.git/info/exclude` whenever inside a git repo — even when a tracked root
+    /// `.gitignore` already exists — so read-only sessions, transaction commits, and post-commit
+    /// refreshes never dirty `.gitignore` or trigger spurious extra commits.
+    /// Outside a git repo (no `.git/info`), delegates to `ensure_gitignore`.
     pub fn ensure_git_local_exclude(workspace_root: &Path) {
-        let gitignore_path = workspace_root.join(".gitignore");
         let git_exclude_path = workspace_root.join(".git").join("info").join("exclude");
-        if !gitignore_path.exists() && git_exclude_path.parent().is_some_and(Path::is_dir) {
+        if git_exclude_path.parent().is_some_and(Path::is_dir) {
             let existing = fs::read_to_string(&git_exclude_path).unwrap_or_default();
             let rules = [
                 ".minicode/",
@@ -3117,6 +3117,27 @@ mod tests {
         let exclude = fs::read_to_string(ws.join(".git/info/exclude")).unwrap();
         assert!(exclude.contains(".minicode/"));
         assert!(exclude.contains("minikit.json"));
+    }
+
+    #[test]
+    fn test_minitest8_git_local_exclude_preserves_existing_tracked_gitignore() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path();
+        fs::create_dir_all(ws.join(".git/info")).unwrap();
+        fs::write(ws.join(".git/info/exclude"), "# git default\n").unwrap();
+        let original_gitignore = "node_modules\ndist\n.minicode/\n";
+        fs::write(ws.join(".gitignore"), original_gitignore).unwrap();
+
+        MiniKitSyncEngine::ensure_git_local_exclude(ws);
+
+        assert_eq!(
+            fs::read_to_string(ws.join(".gitignore")).unwrap(),
+            original_gitignore,
+            "ensure_git_local_exclude must never dirty an existing tracked .gitignore inside a git repo"
+        );
+        let exclude = fs::read_to_string(ws.join(".git/info/exclude")).unwrap();
+        assert!(exclude.contains("screenshots/"));
+        assert!(exclude.contains(".minicode/"));
     }
 
     #[test]

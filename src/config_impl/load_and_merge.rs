@@ -120,6 +120,8 @@ pub struct RawUiConfig {
     pub turn_summary_style: Option<String>,
     pub turn_summary_position: Option<String>,
     pub doctor_style: Option<String>,
+    pub sticky_prompt_style: Option<String>,
+    pub show_sticky_prompt: Option<bool>,
     pub doctor_anim_style: Option<String>,
     pub show_doctor_inline_card: Option<bool>,
     pub show_doctor_inline_findings: Option<bool>,
@@ -988,6 +990,12 @@ impl Config {
         if let Some(doctor_style) = other.ui.doctor_style {
             self.ui.doctor_style = doctor_style;
         }
+        if let Some(sticky_prompt_style) = other.ui.sticky_prompt_style {
+            self.ui.sticky_prompt_style = sticky_prompt_style;
+        }
+        if let Some(v) = other.ui.show_sticky_prompt {
+            self.ui.show_sticky_prompt = v;
+        }
         if let Some(doctor_anim_style) = other.ui.doctor_anim_style {
             self.ui.doctor_anim_style = doctor_anim_style;
         }
@@ -1320,6 +1328,12 @@ impl Config {
         }
         if let Some(ref doctor_style) = global.ui.doctor_style {
             self.ui.doctor_style = doctor_style.clone();
+        }
+        if let Some(ref sticky_prompt_style) = global.ui.sticky_prompt_style {
+            self.ui.sticky_prompt_style = sticky_prompt_style.clone();
+        }
+        if let Some(v) = global.ui.show_sticky_prompt {
+            self.ui.show_sticky_prompt = v;
         }
         if let Some(ref doctor_anim_style) = global.ui.doctor_anim_style {
             self.ui.doctor_anim_style = doctor_anim_style.clone();

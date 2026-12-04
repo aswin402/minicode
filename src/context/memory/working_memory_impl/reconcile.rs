@@ -1045,8 +1045,12 @@ impl WorkingMemory {
     }
 
     /// Returns true if `token` exhibits compound code-identifier morphology (`CamelCase`, `PascalCase`,
-    /// `AcronymPascal`, or `snake_case`) rather than plain single-case English prose or built-in tool names.
+    /// `AcronymPascal`, or `snake_case`) rather than plain single-case English prose, directory/config
+    /// paths (`node_modules/dist`, `minikit_docs`), or built-in tool names (`git_init`, `design_audit`).
     fn has_compound_identifier_morphology(token: &str) -> bool {
+        if token.contains('/') {
+            return false;
+        }
         let clean = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
         if clean.len() < 4 {
             return false;
@@ -1055,16 +1059,36 @@ impl WorkingMemory {
         if lower.starts_with("browser_")
             || lower.starts_with("power_")
             || lower.starts_with("minipower_")
+            || lower.starts_with("git_")
+            || lower.starts_with("kit_")
+            || lower.starts_with("vault_")
+            || lower.starts_with("design_")
+            || lower.starts_with("block_")
+            || lower.starts_with("todo_")
+            || lower.starts_with("batch_")
+            || lower.starts_with("lsp_")
             || matches!(
                 lower.as_str(),
                 "exec_cmd"
-                    | "kit_stack_add"
                     | "update_progress"
                     | "archive_plan"
                     | "create_plan"
+                    | "read_plan"
                     | "patch_file"
                     | "write_file"
                     | "read_file"
+                    | "multi_edit"
+                    | "grep_search"
+                    | "find_files"
+                    | "list_dir"
+                    | "project_doctor"
+                    | "node_modules"
+                    | "__pycache__"
+                    | "minikit_docs"
+                    | "onpkg_docs"
+                    | "task_plan"
+                    | "auto_skills"
+                    | "skill_telemetry"
             )
         {
             return false;
@@ -2277,6 +2301,49 @@ impl WorkingMemory {
         }
     }
 
+    /// Clears `auto_promoted_step` for a non-verification, non-deliverable milestone step (such as
+    /// `"Audit .gitignore against node_modules/dist; init git"`) once a subsequent substantive
+    /// workspace tool (`git_init`, `exec_cmd`, `batch_read`, `write_file`, etc.) succeeds, so the
+    /// agent's next `update_progress("active", "completed")` is not falsely blocked as a duplicate.
+    pub fn clear_auto_promoted_milestone_on_tool_work(&self, tool_name: &str) {
+        if !self.has_active_plan() {
+            return;
+        }
+        let lower = tool_name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "update_progress"
+                | "read_plan"
+                | "create_plan"
+                | "archive_plan"
+                | "update_findings"
+                | "todo_write"
+                | "todo_read"
+                | "list_tools"
+                | "enable_tool_category"
+                | "think"
+                | "record_thought"
+                | "ask_user"
+                | "get_skills"
+                | "vault_skill_list"
+                | "vault_skill_search"
+        ) {
+            return;
+        }
+        let mut ev = self.load_verification_evidence();
+        let Some(promoted) = ev.auto_promoted_step.as_deref() else {
+            return;
+        };
+        let requires_tracked_verification = Self::step_requires_browser_verification(promoted)
+            || Self::step_requires_static_build_or_lint(promoted);
+        let is_milestone_only = !requires_tracked_verification
+            && !Self::task_declares_verifiable_deliverables(promoted);
+        if is_milestone_only {
+            ev.auto_promoted_step = None;
+            self.save_verification_evidence(&ev);
+        }
+    }
+
     /// Returns the first workspace-relative application code or config path in `modified_files`
     /// (ignoring internal `.minicode/`, docs, screenshots, markdown, images, and lockfiles).
     fn first_code_or_config_mutation(modified_files: &[String]) -> Option<String> {
@@ -2366,10 +2433,15 @@ impl WorkingMemory {
                 }
             }
         }
-        if fs::read_dir(&sdd_root)
-            .map(|mut it| it.next().is_none())
-            .unwrap_or(false)
-        {
+        let only_gitignore_left = fs::read_dir(&sdd_root)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .all(|e| e.file_name().to_str() == Some(".gitignore"))
+            })
+            .unwrap_or(false);
+        if only_gitignore_left {
+            let _ = fs::remove_file(sdd_root.join(".gitignore"));
             let _ = fs::remove_dir(&sdd_root);
         }
     }

@@ -658,6 +658,7 @@ impl<'a> App<'a> {
                             output_badge_style: self.config.ui.output_badge_style_enum(),
                             turn_summary: self.config.ui.turn_summary_config(),
                             doctor_inline: self.config.ui.doctor_inline_config(),
+                            sticky_prompt_style: self.config.ui.effective_sticky_prompt_style(),
                         };
                         self.timeline.render(frame, chunks[0], &timeline_ctx);
 
@@ -3262,5 +3263,59 @@ mod tests {
         assert_eq!(reloaded6.ui.doctor_anim_style, "kaomoji");
         assert!(!reloaded6.ui.show_doctor_sparkline);
         assert!(reloaded6.ui.show_doctor_inline_card);
+
+        // 10. Sticky Prompt Styles (21) + /sticky-prompt command + Visibility toggle (22)
+        app.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::StickyPromptStyles));
+        app.handle_modal_key(
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &control_tx,
+        )
+        .await;
+        app.handle_modal_key(
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &control_tx,
+        )
+        .await;
+        app.handle_modal_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &control_tx,
+        )
+        .await;
+        assert_eq!(app.config.ui.sticky_prompt_style, "rounded_card");
+        assert!(app.config.ui.show_sticky_prompt);
+
+        let _ = app
+            .handle_command_or_prompt("/sticky-prompt cyber_hud", None, &control_tx)
+            .await
+            .expect("sticky-prompt command");
+        assert_eq!(app.config.ui.sticky_prompt_style, "cyber_hud");
+        assert!(app.config.ui.show_sticky_prompt);
+
+        let sticky_idx = crate::ui::modals::theme_select::VISIBILITY_TOGGLE_OPTIONS
+            .iter()
+            .position(|o| o.id == "sticky_prompt")
+            .expect("sticky_prompt toggle exists");
+        app.open_theme_modal(Some(crate::ui::modals::ThemeModalTab::Visibility));
+        for _ in 0..sticky_idx {
+            app.handle_modal_key(
+                KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+                &control_tx,
+            )
+            .await;
+        }
+        app.handle_modal_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &control_tx,
+        )
+        .await;
+        assert!(!app.config.ui.show_sticky_prompt);
+        assert_eq!(
+            app.config.ui.effective_sticky_prompt_style(),
+            crate::config::StickyPromptStyle::Hidden
+        );
+
+        let reloaded7 = Config::load(Some(temp_dir.path()), None).expect("reload config 7");
+        assert_eq!(reloaded7.ui.sticky_prompt_style, "cyber_hud");
+        assert!(!reloaded7.ui.show_sticky_prompt);
     }
 }

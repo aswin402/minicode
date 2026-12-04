@@ -2446,6 +2446,83 @@ impl Default for DoctorInlineConfig {
     }
 }
 
+/// Visual rendering style for the scroll-aware stacked Sticky Top Prompt Header in the timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StickyPromptStyle {
+    /// Elevated subtle surface with crisp thick left accent rail `┃` and full-width bottom hairline (Default)
+    #[default]
+    AccentRail,
+    /// Open primary canvas with `›` chevron and full-width bottom hairline rule
+    CleanRule,
+    /// Sleek rounded card frame `╭─ Prompt ── +N lines ─╮` / `│ ... │` / `╰───╯`
+    RoundedCard,
+    /// Ultra-lean 1-line sticky bar maximizing vertical timeline viewport
+    CompactPill,
+    /// Futuristic Cyber HUD bar (`◢ PROMPT ▸ ... ┃ +N lines ◣`) on elevated surface
+    CyberHud,
+    /// Oh My Posh powerline ribbon (` PROMPT ` inverted badge + chevron + `+N lines` chip)
+    PoshRibbon,
+    /// Ultra-quiet borderless minimal surface with gentle muted text and zero dividers
+    MinimalGhost,
+    /// Architectural double-line ruled header (`║ › ... ║` / `═══`)
+    DoubleFrame,
+    /// Monospace CLI tag banner (`[prompt] ... (+N lines)`) with full-width dotted hairline
+    BracketTag,
+    /// Hide the sticky prompt header completely when scrolling
+    Hidden,
+}
+
+impl StickyPromptStyle {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AccentRail => "accent_rail",
+            Self::CleanRule => "clean_rule",
+            Self::RoundedCard => "rounded_card",
+            Self::CompactPill => "compact_pill",
+            Self::CyberHud => "cyber_hud",
+            Self::PoshRibbon => "posh_ribbon",
+            Self::MinimalGhost => "minimal_ghost",
+            Self::DoubleFrame => "double_frame",
+            Self::BracketTag => "bracket_tag",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AccentRail => "Accent Rail",
+            Self::CleanRule => "Clean Rule",
+            Self::RoundedCard => "Rounded Card",
+            Self::CompactPill => "Compact 1-Line",
+            Self::CyberHud => "Cyber HUD",
+            Self::PoshRibbon => "Posh Ribbon",
+            Self::MinimalGhost => "Minimal Ghost",
+            Self::DoubleFrame => "Double Frame",
+            Self::BracketTag => "Bracket Tag",
+            Self::Hidden => "Hidden (Off)",
+        }
+    }
+
+    #[must_use]
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "clean_rule" | "clean" | "classic" | "rule" | "underline" => Self::CleanRule,
+            "rounded_card" | "rounded" | "card" | "box" => Self::RoundedCard,
+            "compact_pill" | "compact" | "single" | "one_line" | "slim" => Self::CompactPill,
+            "cyber_hud" | "cyber" | "hud" | "neon" => Self::CyberHud,
+            "posh_ribbon" | "posh" | "ribbon" | "powerline" | "pill" => Self::PoshRibbon,
+            "minimal_ghost" | "minimal" | "ghost" | "borderless" => Self::MinimalGhost,
+            "double_frame" | "double" | "architectural" => Self::DoubleFrame,
+            "bracket_tag" | "bracket" | "cli" | "terminal" => Self::BracketTag,
+            "hidden" | "off" | "none" | "disabled" => Self::Hidden,
+            _ => Self::AccentRail,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UiConfig {
     #[serde(default = "default_theme")]
@@ -2525,6 +2602,12 @@ pub struct UiConfig {
 
     #[serde(default = "default_doctor_style")]
     pub doctor_style: String,
+
+    #[serde(default = "default_sticky_prompt_style")]
+    pub sticky_prompt_style: String,
+
+    #[serde(default = "default_true")]
+    pub show_sticky_prompt: bool,
 
     #[serde(default = "default_doctor_anim_style")]
     pub doctor_anim_style: String,
@@ -2785,6 +2868,21 @@ impl UiConfig {
     }
 
     #[must_use]
+    pub fn sticky_prompt_style_enum(&self) -> StickyPromptStyle {
+        StickyPromptStyle::from_str_loose(&self.sticky_prompt_style)
+    }
+
+    /// Effective sticky prompt style taking both `show_sticky_prompt` and `sticky_prompt_style` into account.
+    #[must_use]
+    pub fn effective_sticky_prompt_style(&self) -> StickyPromptStyle {
+        if !self.show_sticky_prompt {
+            StickyPromptStyle::Hidden
+        } else {
+            self.sticky_prompt_style_enum()
+        }
+    }
+
+    #[must_use]
     pub fn doctor_anim_style_enum(&self) -> DoctorAnimStyle {
         DoctorAnimStyle::from_str_loose(&self.doctor_anim_style)
     }
@@ -2831,6 +2929,8 @@ impl Default for UiConfig {
             turn_summary_style: default_turn_summary_style(),
             turn_summary_position: default_turn_summary_position(),
             doctor_style: default_doctor_style(),
+            sticky_prompt_style: default_sticky_prompt_style(),
+            show_sticky_prompt: true,
             doctor_anim_style: default_doctor_anim_style(),
             show_doctor_inline_card: true,
             show_doctor_inline_findings: true,
@@ -2879,6 +2979,10 @@ fn default_swarm_style() -> String {
 
 fn default_doctor_style() -> String {
     "aura".to_string()
+}
+
+fn default_sticky_prompt_style() -> String {
+    "accent_rail".to_string()
 }
 
 fn default_doctor_anim_style() -> String {

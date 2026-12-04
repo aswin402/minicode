@@ -1333,6 +1333,7 @@ impl MiniKitScaffolder {
                     "dist",
                     "dist-ssr",
                     ".minicode/",
+                    "screenshots/",
                     "minikit_docs/packages/",
                     "minikit_docs/index.md",
                     "minikit_docs/log.md",

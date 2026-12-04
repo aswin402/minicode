@@ -110,6 +110,7 @@ pub enum ThemeModalTab {
     OutputBadgeStyles,
     TurnSummaryStyles,
     DoctorStyles,
+    StickyPromptStyles,
     Visibility,
 }
 
@@ -137,6 +138,7 @@ impl ThemeModalTab {
             ThemeModalTab::OutputBadgeStyles,
             ThemeModalTab::TurnSummaryStyles,
             ThemeModalTab::DoctorStyles,
+            ThemeModalTab::StickyPromptStyles,
             ThemeModalTab::Visibility,
         ]
     }
@@ -164,7 +166,8 @@ impl ThemeModalTab {
             ThemeModalTab::OutputBadgeStyles => "18. Output Badge",
             ThemeModalTab::TurnSummaryStyles => "19. Turn Summary",
             ThemeModalTab::DoctorStyles => "20. Doctor Styles",
-            ThemeModalTab::Visibility => "21. Show / Hide",
+            ThemeModalTab::StickyPromptStyles => "21. Sticky Prompt",
+            ThemeModalTab::Visibility => "22. Show / Hide",
         }
     }
 
@@ -245,15 +248,19 @@ impl ThemeModalTab {
             ),
             ThemeModalTab::TurnSummaryStyles => (
                 "End-of-Turn Summary Footer (Tokens & Duration)",
-                "Style total turn tokens & duration below responses (press 'p' to change placement; toggle fields in 21. Show / Hide)",
+                "Style total turn tokens & duration below responses (press 'p' to change placement; toggle fields in 22. Show / Hide)",
             ),
             ThemeModalTab::DoctorStyles => (
                 "MiniDoctor Dashboard & Inline Timeline Card (/doctor)",
-                "Style /doctor & inline project_doctor cards (press 'a' or '['/']' for live working animation; toggle fields in 21. Show / Hide)",
+                "Style /doctor & inline project_doctor cards (press 'a' or '['/']' for live working animation; toggle fields in 22. Show / Hide)",
+            ),
+            ThemeModalTab::StickyPromptStyles => (
+                "Sticky Prompt Header (Pinned on Scroll)",
+                "Style the pinned user prompt banner at the top of the timeline when scrolled (toggle on/off in 22. Show / Hide or select Hidden)",
             ),
             ThemeModalTab::Visibility => (
                 "Show / Hide TUI Elements & Doctor Options",
-                "Toggle status elements, turn summary fields, inline MiniDoctor card/findings/sparkline/sub-scores, and thought tokens",
+                "Toggle sticky prompt, status elements, turn summary fields, inline MiniDoctor card/findings/sparkline/sub-scores, and thought tokens",
             ),
         }
     }
@@ -324,6 +331,7 @@ pub enum ModalState {
         output_badge_style_selected_index: usize,
         turn_summary_style_selected_index: usize,
         doctor_style_selected_index: usize,
+        sticky_prompt_style_selected_index: usize,
         visibility_selected_index: usize,
         active_theme_id: String,
         active_animation_id: String,
@@ -886,6 +894,7 @@ impl ModalState {
             output_badge_style_selected_index: 0,
             turn_summary_style_selected_index: 0,
             doctor_style_selected_index: 0,
+            sticky_prompt_style_selected_index: 0,
             visibility_selected_index: 0,
             active_theme_id: active_theme_id.to_string(),
             active_animation_id: active_animation_id.to_string(),
@@ -932,6 +941,7 @@ impl ModalState {
             ref mut output_badge_style_selected_index,
             ref mut turn_summary_style_selected_index,
             ref mut doctor_style_selected_index,
+            ref mut sticky_prompt_style_selected_index,
             ref mut active_menu_style,
             ref mut ui_prefs,
             ..
@@ -999,6 +1009,11 @@ impl ModalState {
             *doctor_style_selected_index = theme_select::DOCTOR_STYLE_OPTIONS
                 .iter()
                 .position(|s| s.id == active_doctor_style)
+                .unwrap_or(0);
+            let active_sticky_prompt_style = ui.sticky_prompt_style_enum().as_str();
+            *sticky_prompt_style_selected_index = theme_select::STICKY_PROMPT_STYLE_OPTIONS
+                .iter()
+                .position(|s| s.id == active_sticky_prompt_style)
                 .unwrap_or(0);
             *ui_prefs = ui.clone();
         }
@@ -1512,6 +1527,7 @@ impl ModalState {
                 output_badge_style_selected_index,
                 turn_summary_style_selected_index,
                 doctor_style_selected_index,
+                sticky_prompt_style_selected_index,
                 visibility_selected_index,
                 active_theme_id,
                 active_animation_id,
@@ -1544,6 +1560,7 @@ impl ModalState {
                     output_badge_styles: theme_select::OUTPUT_BADGE_STYLE_OPTIONS,
                     turn_summary_styles: theme_select::TURN_SUMMARY_STYLE_OPTIONS,
                     doctor_styles: theme_select::DOCTOR_STYLE_OPTIONS,
+                    sticky_prompt_styles: theme_select::STICKY_PROMPT_STYLE_OPTIONS,
                     active_tab: *active_tab,
                     theme_selected_index: *theme_selected_index,
                     animation_selected_index: *animation_selected_index,
@@ -1566,6 +1583,7 @@ impl ModalState {
                     output_badge_style_selected_index: *output_badge_style_selected_index,
                     turn_summary_style_selected_index: *turn_summary_style_selected_index,
                     doctor_style_selected_index: *doctor_style_selected_index,
+                    sticky_prompt_style_selected_index: *sticky_prompt_style_selected_index,
                     visibility_selected_index: *visibility_selected_index,
                     active_theme_id,
                     active_animation_id,

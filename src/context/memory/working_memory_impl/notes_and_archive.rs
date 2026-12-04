@@ -171,10 +171,15 @@ impl WorkingMemory {
                     }
                 }
             }
-            if fs::read_dir(&sdd_root)
-                .map(|mut it| it.next().is_none())
-                .unwrap_or(false)
-            {
+            let only_gitignore_left = fs::read_dir(&sdd_root)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .all(|e| e.file_name().to_str() == Some(".gitignore"))
+                })
+                .unwrap_or(false);
+            if only_gitignore_left {
+                let _ = fs::remove_file(sdd_root.join(".gitignore"));
                 let _ = fs::remove_dir(&sdd_root);
             }
         }

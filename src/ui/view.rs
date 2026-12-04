@@ -431,6 +431,7 @@ pub struct TimelineContext<'a> {
     pub output_badge_style: crate::config::OutputBadgeStyle,
     pub turn_summary: crate::config::TurnSummaryConfig,
     pub doctor_inline: crate::config::DoctorInlineConfig,
+    pub sticky_prompt_style: crate::config::StickyPromptStyle,
 }
 
 impl Default for TimelineView {
@@ -2198,94 +2199,21 @@ impl TimelineView {
         drop(cache);
 
         if let Some((_, prompt_text, next_prompt_row)) = active_prompt_info {
-            if viewport_height >= 12 && full_w >= 24 {
-                let raw_lines: Vec<&str> = prompt_text.lines().collect();
-                let mut wrapped_prompt_lines: Vec<String> = Vec::new();
-                let usable_w = full_w.saturating_sub(4).max(12);
-                for raw in &raw_lines {
-                    if raw.is_empty() {
-                        wrapped_prompt_lines.push(String::new());
-                        continue;
-                    }
-                    for chunk in Self::split_line_into_chunks(raw, usable_w) {
-                        wrapped_prompt_lines.push(chunk);
-                    }
-                }
-                let max_sticky_lines = 2usize;
-                let total_p_lines = wrapped_prompt_lines.len();
-                let shown_p_lines = total_p_lines.min(max_sticky_lines);
-                let hidden_p_lines = total_p_lines.saturating_sub(shown_p_lines);
-
-                let sticky_base = Style::default().bg(theme.bg_primary).fg(theme.text_primary);
-                let mut sticky_rows: Vec<Line<'static>> = Vec::with_capacity(4);
-
-                for (idx, pline) in wrapped_prompt_lines.iter().take(shown_p_lines).enumerate() {
-                    let prefix_str = if idx == 0 { "› " } else { "  " };
-                    let prefix_style = if idx == 0 {
-                        Style::default()
-                            .bg(theme.bg_primary)
-                            .fg(theme.brand_accent)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        sticky_base
-                    };
-                    let mut row_spans = vec![
-                        Span::styled(prefix_str, prefix_style),
-                        Span::styled(
-                            pline.clone(),
-                            sticky_base.add_modifier(if idx == 0 {
-                                Modifier::BOLD
-                            } else {
-                                Modifier::empty()
-                            }),
-                        ),
-                    ];
-                    let is_last_shown = idx + 1 == shown_p_lines;
-                    if is_last_shown && hidden_p_lines > 0 {
-                        let suffix = format!(" ... +{} lines", hidden_p_lines);
-                        let cur_len = 2
-                            + UnicodeWidthStr::width(pline.as_str())
-                            + UnicodeWidthStr::width(suffix.as_str());
-                        if cur_len <= full_w {
-                            row_spans.push(Span::styled(
-                                suffix,
-                                Style::default()
-                                    .bg(theme.bg_primary)
-                                    .fg(theme.muted)
-                                    .add_modifier(Modifier::ITALIC),
-                            ));
-                        }
-                    }
-                    let used_w: usize = row_spans
-                        .iter()
-                        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-                        .sum();
-                    if used_w < full_w {
-                        row_spans.push(Span::styled(" ".repeat(full_w - used_w), sticky_base));
-                    }
-                    let s_line = Line::from(row_spans);
-                    if Self::line_contains_wide_emoji(&s_line) {
-                        viewport_has_emoji = true;
-                    }
-                    sticky_rows.push(s_line);
-                }
-
-                let div_w = 60usize.min(full_w.saturating_sub(1));
-                let rem_w = full_w.saturating_sub(1 + div_w);
-                sticky_rows.push(Line::from(vec![
-                    Span::styled(" ", sticky_base),
-                    Span::styled(
-                        "─".repeat(div_w),
-                        Style::default().bg(theme.bg_primary).fg(theme.border),
-                    ),
-                    Span::styled(" ".repeat(rem_w), sticky_base),
-                ]));
-
+            let sticky_style = ctx.sticky_prompt_style;
+            if sticky_style != crate::config::StickyPromptStyle::Hidden
+                && viewport_height >= 12
+                && full_w >= 24
+            {
+                let sticky_rows =
+                    render_sticky_prompt_lines(&prompt_text, sticky_style, full_w, theme);
                 let max_allowed_rows = next_prompt_row
                     .map(|nr| nr.saturating_sub(scroll_row))
                     .unwrap_or(sticky_rows.len());
 
                 for (r_idx, s_line) in sticky_rows.into_iter().take(max_allowed_rows).enumerate() {
+                    if Self::line_contains_wide_emoji(&s_line) {
+                        viewport_has_emoji = true;
+                    }
                     if r_idx < visible_lines.len() {
                         visible_lines[r_idx] = s_line;
                     }
@@ -2329,4 +2257,767 @@ impl TimelineView {
 
         frame.render_widget(paragraph, area);
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StickyInlineKind {
+    Normal,
+    Bold,
+    Code,
+}
+
+/// Parses lightweight inline Markdown (`**bold**` and `` `code` ``) into styled text runs
+/// without regexes so sticky prompt headers never leak raw `**minicode**` asterisks.
+fn parse_sticky_inline_markdown(raw: &str) -> Vec<(String, StickyInlineKind)> {
+    let mut out: Vec<(String, StickyInlineKind)> = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+
+    let push_plain = |out: &mut Vec<(String, StickyInlineKind)>, slice: &str| {
+        if !slice.is_empty() {
+            out.push((slice.to_string(), StickyInlineKind::Normal));
+        }
+    };
+
+    while i < bytes.len() {
+        if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            if let Some(rel_end) = raw[i + 2..].find("**") {
+                if rel_end > 0 {
+                    push_plain(&mut out, &raw[plain_start..i]);
+                    out.push((
+                        raw[i + 2..i + 2 + rel_end].to_string(),
+                        StickyInlineKind::Bold,
+                    ));
+                    i += 2 + rel_end + 2;
+                    plain_start = i;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'`' {
+            if let Some(rel_end) = raw[i + 1..].find('`') {
+                if rel_end > 0 {
+                    push_plain(&mut out, &raw[plain_start..i]);
+                    out.push((
+                        raw[i + 1..i + 1 + rel_end].to_string(),
+                        StickyInlineKind::Code,
+                    ));
+                    i += 1 + rel_end + 1;
+                    plain_start = i;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    push_plain(&mut out, &raw[plain_start..]);
+    out
+}
+
+/// Renders a single plain wrapped line while applying inline `**bold**` / `` `code` `` styling
+/// and optionally truncating cleanly to `max_w` with `…` so trailing `+N lines` badges never clip.
+fn styled_sticky_spans(
+    raw_chunk: &str,
+    max_w: usize,
+    base_style: Style,
+    bold_style: Style,
+    code_style: Style,
+) -> (Vec<Span<'static>>, usize) {
+    let runs = parse_sticky_inline_markdown(raw_chunk);
+    let total_w: usize = runs
+        .iter()
+        .map(|(t, _)| UnicodeWidthStr::width(t.as_str()))
+        .sum();
+    let needs_ellipsis = total_w > max_w;
+    let budget = if needs_ellipsis {
+        max_w.saturating_sub(1)
+    } else {
+        max_w
+    };
+
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(runs.len() + 1);
+    let mut used = 0usize;
+    for (text, kind) in runs {
+        if used >= budget {
+            break;
+        }
+        let st = match kind {
+            StickyInlineKind::Normal => base_style,
+            StickyInlineKind::Bold => bold_style,
+            StickyInlineKind::Code => code_style,
+        };
+        let w = UnicodeWidthStr::width(text.as_str());
+        if used + w <= budget {
+            spans.push(Span::styled(text, st));
+            used += w;
+        } else {
+            let mut clipped = String::new();
+            for ch in text.chars() {
+                let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                if used + cw > budget {
+                    break;
+                }
+                clipped.push(ch);
+                used += cw;
+            }
+            if !clipped.is_empty() {
+                spans.push(Span::styled(clipped, st));
+            }
+            break;
+        }
+    }
+    if needs_ellipsis && max_w > 0 {
+        spans.push(Span::styled("…", base_style));
+        used += 1;
+    }
+    (spans, used)
+}
+
+/// Strips inline `**bold**` and `` `code` `` delimiters so word-wrapping computes exact visual widths
+/// while keeping inline markers intact for styled rendering via a clean plain-text mapping.
+fn strip_sticky_markdown_for_wrap(raw: &str) -> String {
+    let mut plain = String::with_capacity(raw.len());
+    for (text, _) in parse_sticky_inline_markdown(raw) {
+        plain.push_str(&text);
+    }
+    plain
+}
+
+/// Wraps a prompt into clean visual chunks preserving full word boundaries and inline styling
+/// by splitting styled runs across exact word-wrapped lines.
+fn wrap_sticky_prompt_chunks(prompt_text: &str, usable_w: usize) -> Vec<String> {
+    let mut wrapped: Vec<String> = Vec::new();
+    for raw in prompt_text.lines() {
+        if raw.is_empty() {
+            wrapped.push(String::new());
+            continue;
+        }
+        // Check if stripping markdown changes width; wrap using cleaned visual text when markdown
+        // is present so lines never over-wrap early due to invisible `**` delimiters, while still
+        // preserving inline `**bold**` / `` `code` `` spans within each wrapped line.
+        let plain = strip_sticky_markdown_for_wrap(raw);
+        if plain == raw {
+            for chunk in TimelineView::split_line_into_chunks(raw, usable_w) {
+                wrapped.push(chunk);
+            }
+        } else {
+            let plain_chunks = TimelineView::split_line_into_chunks(&plain, usable_w);
+            let mut remaining = raw;
+            for (c_idx, p_chunk) in plain_chunks.iter().enumerate() {
+                if c_idx + 1 == plain_chunks.len() {
+                    wrapped.push(remaining.trim_start().to_string());
+                    break;
+                }
+                let target_plain = p_chunk.trim_end();
+                let target_chars = target_plain.chars().count();
+                // Walk `remaining` consuming `target_chars` visible characters (skipping balanced `**` / `` ` ``)
+                let rem_trim = remaining.trim_start();
+                let mut vis = 0usize;
+                let mut byte_idx = 0usize;
+                let rb = rem_trim.as_bytes();
+                let mut in_bold = false;
+                let mut in_code = false;
+                while byte_idx < rb.len() && vis < target_chars {
+                    if !in_code
+                        && rb[byte_idx] == b'*'
+                        && byte_idx + 1 < rb.len()
+                        && rb[byte_idx + 1] == b'*'
+                    {
+                        in_bold = !in_bold;
+                        byte_idx += 2;
+                        continue;
+                    }
+                    if !in_bold && rb[byte_idx] == b'`' {
+                        in_code = !in_code;
+                        byte_idx += 1;
+                        continue;
+                    }
+                    let ch_len = rem_trim[byte_idx..]
+                        .chars()
+                        .next()
+                        .map_or(1, char::len_utf8);
+                    byte_idx += ch_len;
+                    vis += 1;
+                }
+                // Consume closing delimiter immediately following the final visible character
+                if in_bold
+                    && byte_idx + 1 < rb.len()
+                    && rb[byte_idx] == b'*'
+                    && rb[byte_idx + 1] == b'*'
+                {
+                    in_bold = false;
+                    byte_idx += 2;
+                }
+                if in_code && byte_idx < rb.len() && rb[byte_idx] == b'`' {
+                    in_code = false;
+                    byte_idx += 1;
+                }
+                let mut piece = rem_trim[..byte_idx].to_string();
+                let rest_after = rem_trim[byte_idx..].trim_start();
+                if in_bold {
+                    piece.push_str("**");
+                }
+                if in_code {
+                    piece.push('`');
+                }
+                wrapped.push(piece);
+                remaining = rest_after;
+            }
+        }
+    }
+    wrapped
+}
+
+/// Pads `spans` with `fill_style` spaces up to `full_w` columns cleanly.
+fn pad_sticky_row(
+    mut spans: Vec<Span<'static>>,
+    full_w: usize,
+    fill_style: Style,
+) -> Line<'static> {
+    let used: usize = spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    if used < full_w {
+        spans.push(Span::styled(" ".repeat(full_w - used), fill_style));
+    }
+    Line::from(spans)
+}
+
+/// Renders the scroll-aware Stacked Sticky Top Prompt Header in any of the 10 [`crate::config::StickyPromptStyle`] presets.
+/// Shared by both the live timeline overlay and the `/theme` live preview pane.
+#[must_use]
+pub fn render_sticky_prompt_lines(
+    prompt_text: &str,
+    style: crate::config::StickyPromptStyle,
+    full_w: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    use crate::config::StickyPromptStyle;
+
+    if style == StickyPromptStyle::Hidden || full_w < 16 {
+        return Vec::new();
+    }
+
+    let max_sticky_lines: usize = match style {
+        StickyPromptStyle::CompactPill => 1,
+        _ => 2,
+    };
+    let gutter_overhead: usize = match style {
+        StickyPromptStyle::AccentRail => 5,   // "┃ › " + right pad
+        StickyPromptStyle::CleanRule => 3,    // "› " + right pad
+        StickyPromptStyle::RoundedCard => 6,  // "│ › " + " │"
+        StickyPromptStyle::CompactPill => 4,  // " ▸ " + right pad
+        StickyPromptStyle::CyberHud => 13,    // "◢ PROMPT ▸ " + " ◣"
+        StickyPromptStyle::PoshRibbon => 12,  // " PROMPT ▸ " + right pad
+        StickyPromptStyle::MinimalGhost => 3, // "› " + right pad
+        StickyPromptStyle::DoubleFrame => 6,  // "║ › " + " ║"
+        StickyPromptStyle::BracketTag => 10,  // "[prompt] " + right pad
+        StickyPromptStyle::Hidden => 0,
+    };
+    let usable_w = full_w.saturating_sub(gutter_overhead).max(12);
+    let wrapped = wrap_sticky_prompt_chunks(prompt_text, usable_w);
+    let total_p_lines = wrapped.len();
+    if total_p_lines == 0 {
+        return Vec::new();
+    }
+    let shown_p_lines = total_p_lines.min(max_sticky_lines);
+    let hidden_p_lines = total_p_lines.saturating_sub(shown_p_lines);
+
+    let bg_elev = theme.bg_elevated;
+    let bg_pri = theme.bg_primary;
+
+    let make_styles = |bg: ratatui::style::Color, line_idx: usize, dim_text: bool| {
+        let fg = if dim_text {
+            theme.muted
+        } else {
+            theme.text_primary
+        };
+        let base = Style::default()
+            .bg(bg)
+            .fg(fg)
+            .add_modifier(if line_idx == 0 && !dim_text {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            });
+        let bold = Style::default()
+            .bg(bg)
+            .fg(theme.text_primary)
+            .add_modifier(Modifier::BOLD);
+        let code = Style::default()
+            .bg(bg)
+            .fg(theme.brand_accent)
+            .add_modifier(Modifier::BOLD);
+        (base, bold, code)
+    };
+
+    let mut rows: Vec<Line<'static>> = Vec::with_capacity(4);
+
+    match style {
+        StickyPromptStyle::AccentRail => {
+            let fill = Style::default().bg(bg_elev).fg(theme.text_primary);
+            let rail = Style::default()
+                .bg(bg_elev)
+                .fg(theme.brand_accent)
+                .add_modifier(Modifier::BOLD);
+            for (idx, pline) in wrapped.iter().take(shown_p_lines).enumerate() {
+                let (base, bold, code) = make_styles(bg_elev, idx, false);
+                let is_last = idx + 1 == shown_p_lines;
+                let badge = if is_last && hidden_p_lines > 0 {
+                    Some(format!(" +{hidden_p_lines} lines "))
+                } else {
+                    None
+                };
+                let badge_w = badge
+                    .as_deref()
+                    .map_or(0, |b| UnicodeWidthStr::width(b) + 2);
+                let content_max = full_w.saturating_sub(4 + badge_w + 1).max(6);
+                let (text_spans, text_w) =
+                    styled_sticky_spans(pline, content_max, base, bold, code);
+                let mut row = vec![
+                    Span::styled("┃ ", rail),
+                    Span::styled(
+                        if idx == 0 { "› " } else { "  " },
+                        if idx == 0 { rail } else { fill },
+                    ),
+                ];
+                row.extend(text_spans);
+                if let Some(b_text) = badge {
+                    let gap = full_w
+                        .saturating_sub(4 + text_w + UnicodeWidthStr::width(b_text.as_str()) + 1);
+                    if gap > 0 {
+                        row.push(Span::styled(" ".repeat(gap), fill));
+                    }
+                    row.push(Span::styled(
+                        b_text,
+                        Style::default()
+                            .bg(bg_pri)
+                            .fg(theme.muted)
+                            .add_modifier(Modifier::ITALIC),
+                    ));
+                    row.push(Span::styled(" ", fill));
+                }
+                rows.push(pad_sticky_row(row, full_w, fill));
+            }
+            let rule_w = full_w.saturating_sub(1);
+            rows.push(Line::from(vec![
+                Span::styled("┗", Style::default().bg(bg_pri).fg(theme.brand_accent)),
+                Span::styled(
+                    "─".repeat(rule_w),
+                    Style::default().bg(bg_pri).fg(theme.border),
+                ),
+            ]));
+        }
+
+        StickyPromptStyle::CleanRule => {
+            let fill = Style::default().bg(bg_pri).fg(theme.text_primary);
+            let chev = Style::default()
+                .bg(bg_pri)
+                .fg(theme.brand_accent)
+                .add_modifier(Modifier::BOLD);
+            for (idx, pline) in wrapped.iter().take(shown_p_lines).enumerate() {
+                let (base, bold, code) = make_styles(bg_pri, idx, false);
+                let is_last = idx + 1 == shown_p_lines;
+                let suffix = if is_last && hidden_p_lines > 0 {
+                    Some(format!(" · +{hidden_p_lines} lines"))
+                } else {
+                    None
+                };
+                let suffix_w = suffix.as_deref().map_or(0, UnicodeWidthStr::width);
+                let content_max = full_w.saturating_sub(2 + suffix_w + 1).max(6);
+                let (text_spans, _) = styled_sticky_spans(pline, content_max, base, bold, code);
+                let mut row = vec![Span::styled(
+                    if idx == 0 { "› " } else { "  " },
+                    if idx == 0 { chev } else { fill },
+                )];
+                row.extend(text_spans);
+                if let Some(suf) = suffix {
+                    row.push(Span::styled(
+                        suf,
+                        Style::default()
+                            .bg(bg_pri)
+                            .fg(theme.muted)
+                            .add_modifier(Modifier::ITALIC),
+                    ));
+                }
+                rows.push(pad_sticky_row(row, full_w, fill));
+            }
+            let rule_w = full_w.saturating_sub(2);
+            rows.push(Line::from(vec![
+                Span::styled(" ", fill),
+                Span::styled(
+                    "─".repeat(rule_w),
+                    Style::default().bg(bg_pri).fg(theme.border),
+                ),
+                Span::styled(" ", fill),
+            ]));
+        }
+
+        StickyPromptStyle::RoundedCard => {
+            let fill = Style::default().bg(bg_elev).fg(theme.text_primary);
+            let border_st = Style::default().bg(bg_elev).fg(theme.border);
+            let accent_st = Style::default()
+                .bg(bg_elev)
+                .fg(theme.brand_accent)
+                .add_modifier(Modifier::BOLD);
+            let title_str = " Prompt ";
+            let count_str = if hidden_p_lines > 0 {
+                format!(" +{hidden_p_lines} lines ")
+            } else {
+                String::new()
+            };
+            let used_top = 2
+                + UnicodeWidthStr::width(title_str)
+                + UnicodeWidthStr::width(count_str.as_str())
+                + 2;
+            let fill_dashes = full_w.saturating_sub(used_top);
+            let mut top_spans = vec![
+                Span::styled("╭─", border_st),
+                Span::styled(title_str, accent_st),
+                Span::styled("─".repeat(fill_dashes), border_st),
+            ];
+            if !count_str.is_empty() {
+                top_spans.push(Span::styled(
+                    count_str,
+                    Style::default()
+                        .bg(bg_elev)
+                        .fg(theme.muted)
+                        .add_modifier(Modifier::ITALIC),
+                ));
+            }
+            top_spans.push(Span::styled("─╮", border_st));
+            rows.push(pad_sticky_row(top_spans, full_w, fill));
+
+            let inner_w = full_w.saturating_sub(6).max(6);
+            for (idx, pline) in wrapped.iter().take(shown_p_lines).enumerate() {
+                let (base, bold, code) = make_styles(bg_elev, idx, false);
+                let (text_spans, text_w) = styled_sticky_spans(pline, inner_w, base, bold, code);
+                let mut row = vec![
+                    Span::styled("│ ", border_st),
+                    Span::styled(
+                        if idx == 0 { "› " } else { "  " },
+                        if idx == 0 { accent_st } else { fill },
+                    ),
+                ];
+                row.extend(text_spans);
+                let pad_inner = inner_w.saturating_sub(text_w);
+                if pad_inner > 0 {
+                    row.push(Span::styled(" ".repeat(pad_inner), fill));
+                }
+                row.push(Span::styled(" │", border_st));
+                rows.push(pad_sticky_row(row, full_w, fill));
+            }
+            let bot_w = full_w.saturating_sub(2);
+            rows.push(Line::from(vec![
+                Span::styled("╰", border_st),
+                Span::styled("─".repeat(bot_w), border_st),
+                Span::styled("╯", border_st),
+            ]));
+        }
+
+        StickyPromptStyle::CompactPill => {
+            let fill = Style::default().bg(bg_elev).fg(theme.text_primary);
+            let accent = Style::default()
+                .bg(bg_elev)
+                .fg(theme.brand_accent)
+                .add_modifier(Modifier::BOLD);
+            let (base, bold, code) = make_styles(bg_elev, 0, false);
+            let badge = if hidden_p_lines > 0 {
+                Some(format!(" +{hidden_p_lines}L "))
+            } else {
+                None
+            };
+            let badge_w = badge
+                .as_deref()
+                .map_or(0, |b| UnicodeWidthStr::width(b) + 2);
+            let content_max = full_w.saturating_sub(3 + badge_w + 1).max(6);
+            let (text_spans, text_w) =
+                styled_sticky_spans(&wrapped[0], content_max, base, bold, code);
+            let mut row = vec![Span::styled(" ▸ ", accent)];
+            row.extend(text_spans);
+            if let Some(b_text) = badge {
+                let gap =
+                    full_w.saturating_sub(3 + text_w + UnicodeWidthStr::width(b_text.as_str()) + 1);
+                if gap > 0 {
+                    row.push(Span::styled(" ".repeat(gap), fill));
+                }
+                row.push(Span::styled(
+                    b_text,
+                    Style::default()
+                        .bg(bg_pri)
+                        .fg(theme.brand_accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                row.push(Span::styled(" ", fill));
+            }
+            rows.push(pad_sticky_row(row, full_w, fill));
+        }
+
+        StickyPromptStyle::CyberHud => {
+            let fill = Style::default().bg(bg_elev).fg(theme.text_primary);
+            let accent = Style::default()
+                .bg(bg_elev)
+                .fg(theme.brand_accent)
+                .add_modifier(Modifier::BOLD);
+            let dim_accent = Style::default().bg(bg_elev).fg(theme.border);
+            for (idx, pline) in wrapped.iter().take(shown_p_lines).enumerate() {
+                let (base, bold, code) = make_styles(bg_elev, idx, false);
+                let is_last = idx + 1 == shown_p_lines;
+                let badge = if is_last && hidden_p_lines > 0 {
+                    format!(" ┃ +{hidden_p_lines}L ◣")
+                } else if is_last {
+                    " ◣".to_string()
+                } else {
+                    " ┃".to_string()
+                };
+                let prefix_w = 11usize; // "◢ PROMPT ▸ " / "┃          "
+                let badge_w = UnicodeWidthStr::width(badge.as_str());
+                let content_max = full_w.saturating_sub(prefix_w + badge_w).max(6);
+                let (text_spans, text_w) =
+                    styled_sticky_spans(pline, content_max, base, bold, code);
+                let mut row = if idx == 0 {
+                    vec![
+                        Span::styled("◢ ", accent),
+                        Span::styled("PROMPT", accent),
+                        Span::styled(" ▸ ", dim_accent),
+                    ]
+                } else {
+                    vec![Span::styled("┃", accent), Span::styled("          ", fill)]
+                };
+                row.extend(text_spans);
+                let gap = full_w.saturating_sub(prefix_w + text_w + badge_w);
+                if gap > 0 {
+                    row.push(Span::styled(" ".repeat(gap), fill));
+                }
+                row.push(Span::styled(
+                    badge,
+                    if is_last && hidden_p_lines > 0 {
+                        Style::default().bg(bg_elev).fg(theme.muted)
+                    } else {
+                        dim_accent
+                    },
+                ));
+                rows.push(pad_sticky_row(row, full_w, fill));
+            }
+            let seg = (full_w / 4).max(4).min(full_w);
+            rows.push(Line::from(vec![
+                Span::styled(
+                    "━".repeat(seg),
+                    Style::default().bg(bg_pri).fg(theme.brand_accent),
+                ),
+                Span::styled(
+                    "─".repeat(full_w.saturating_sub(seg)),
+                    Style::default().bg(bg_pri).fg(theme.border),
+                ),
+            ]));
+        }
+
+        StickyPromptStyle::PoshRibbon => {
+            let fill = Style::default().bg(bg_elev).fg(theme.text_primary);
+            let chip_bg = theme.brand_accent;
+            let chip = Style::default()
+                .bg(chip_bg)
+                .fg(bg_pri)
+                .add_modifier(Modifier::BOLD);
+            let arrow = Style::default().bg(bg_elev).fg(chip_bg);
+            let arrow_glyph = if crate::ui::icons::use_raw_nerd_font_pua() {
+                " "
+            } else {
+                "▸ "
+            };
+            let prefix0_w = 8 + UnicodeWidthStr::width(arrow_glyph); // " PROMPT " + arrow
+            for (idx, pline) in wrapped.iter().take(shown_p_lines).enumerate() {
+                let (base, bold, code) = make_styles(bg_elev, idx, false);
+                let is_last = idx + 1 == shown_p_lines;
+                let badge = if is_last && hidden_p_lines > 0 {
+                    Some(format!(" +{hidden_p_lines} lines "))
+                } else {
+                    None
+                };
+                let badge_w = badge
+                    .as_deref()
+                    .map_or(0, |b| UnicodeWidthStr::width(b) + 2);
+                let cur_prefix_w = if idx == 0 { prefix0_w } else { 2 };
+                let content_max = full_w.saturating_sub(cur_prefix_w + badge_w + 1).max(6);
+                let (text_spans, text_w) =
+                    styled_sticky_spans(pline, content_max, base, bold, code);
+                let mut row = if idx == 0 {
+                    vec![
+                        Span::styled(" PROMPT ", chip),
+                        Span::styled(arrow_glyph, arrow),
+                    ]
+                } else {
+                    vec![Span::styled("  ", fill)]
+                };
+                row.extend(text_spans);
+                if let Some(b_text) = badge {
+                    let gap = full_w.saturating_sub(
+                        cur_prefix_w + text_w + UnicodeWidthStr::width(b_text.as_str()) + 1,
+                    );
+                    if gap > 0 {
+                        row.push(Span::styled(" ".repeat(gap), fill));
+                    }
+                    row.push(Span::styled(
+                        b_text,
+                        Style::default()
+                            .bg(bg_pri)
+                            .fg(theme.brand_accent)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    row.push(Span::styled(" ", fill));
+                }
+                rows.push(pad_sticky_row(row, full_w, fill));
+            }
+            rows.push(Line::from(vec![Span::styled(
+                "─".repeat(full_w),
+                Style::default().bg(bg_pri).fg(theme.border),
+            )]));
+        }
+
+        StickyPromptStyle::MinimalGhost => {
+            let fill = Style::default().bg(bg_pri).fg(theme.muted);
+            let chev = Style::default().bg(bg_pri).fg(theme.muted);
+            for (idx, pline) in wrapped.iter().take(shown_p_lines).enumerate() {
+                let (base, bold, code) = make_styles(bg_pri, idx, true);
+                let is_last = idx + 1 == shown_p_lines;
+                let suffix = if is_last && hidden_p_lines > 0 {
+                    Some(format!("  +{hidden_p_lines} lines"))
+                } else {
+                    None
+                };
+                let suffix_w = suffix.as_deref().map_or(0, UnicodeWidthStr::width);
+                let content_max = full_w.saturating_sub(2 + suffix_w + 1).max(6);
+                let (text_spans, _) = styled_sticky_spans(pline, content_max, base, bold, code);
+                let mut row = vec![Span::styled(if idx == 0 { "› " } else { "  " }, chev)];
+                row.extend(text_spans);
+                if let Some(suf) = suffix {
+                    row.push(Span::styled(
+                        suf,
+                        Style::default()
+                            .bg(bg_pri)
+                            .fg(theme.muted)
+                            .add_modifier(Modifier::ITALIC),
+                    ));
+                }
+                rows.push(pad_sticky_row(row, full_w, fill));
+            }
+        }
+
+        StickyPromptStyle::DoubleFrame => {
+            let fill = Style::default().bg(bg_pri).fg(theme.text_primary);
+            let frame_st = Style::default().bg(bg_pri).fg(theme.border);
+            let accent = Style::default()
+                .bg(bg_pri)
+                .fg(theme.brand_accent)
+                .add_modifier(Modifier::BOLD);
+            let inner_w = full_w.saturating_sub(6).max(6);
+            for (idx, pline) in wrapped.iter().take(shown_p_lines).enumerate() {
+                let (base, bold, code) = make_styles(bg_pri, idx, false);
+                let is_last = idx + 1 == shown_p_lines;
+                let suffix = if is_last && hidden_p_lines > 0 {
+                    Some(format!(" [+{hidden_p_lines}L]"))
+                } else {
+                    None
+                };
+                let suffix_w = suffix.as_deref().map_or(0, UnicodeWidthStr::width);
+                let (text_spans, text_w) = styled_sticky_spans(
+                    pline,
+                    inner_w.saturating_sub(suffix_w).max(4),
+                    base,
+                    bold,
+                    code,
+                );
+                let mut row = vec![
+                    Span::styled("║ ", frame_st),
+                    Span::styled(
+                        if idx == 0 { "› " } else { "  " },
+                        if idx == 0 { accent } else { fill },
+                    ),
+                ];
+                row.extend(text_spans);
+                if let Some(suf) = suffix {
+                    row.push(Span::styled(
+                        suf,
+                        Style::default().bg(bg_pri).fg(theme.muted),
+                    ));
+                }
+                let pad_inner = inner_w.saturating_sub(text_w + suffix_w);
+                if pad_inner > 0 {
+                    row.push(Span::styled(" ".repeat(pad_inner), fill));
+                }
+                row.push(Span::styled(" ║", frame_st));
+                rows.push(pad_sticky_row(row, full_w, fill));
+            }
+            let bot_w = full_w.saturating_sub(2);
+            rows.push(Line::from(vec![
+                Span::styled("╚", frame_st),
+                Span::styled("═".repeat(bot_w), frame_st),
+                Span::styled("╝", frame_st),
+            ]));
+        }
+
+        StickyPromptStyle::BracketTag => {
+            let fill = Style::default().bg(bg_pri).fg(theme.text_primary);
+            let tag_st = Style::default()
+                .bg(bg_pri)
+                .fg(theme.brand_accent)
+                .add_modifier(Modifier::BOLD);
+            let prefix_w = 9usize; // "[prompt] "
+            for (idx, pline) in wrapped.iter().take(shown_p_lines).enumerate() {
+                let (base, bold, code) = make_styles(bg_pri, idx, false);
+                let is_last = idx + 1 == shown_p_lines;
+                let suffix = if is_last && hidden_p_lines > 0 {
+                    Some(format!(" (+{hidden_p_lines} lines)"))
+                } else {
+                    None
+                };
+                let suffix_w = suffix.as_deref().map_or(0, UnicodeWidthStr::width);
+                let content_max = full_w.saturating_sub(prefix_w + suffix_w + 1).max(6);
+                let (text_spans, _) = styled_sticky_spans(pline, content_max, base, bold, code);
+                let mut row = vec![Span::styled(
+                    if idx == 0 { "[prompt] " } else { "         " },
+                    if idx == 0 { tag_st } else { fill },
+                )];
+                row.extend(text_spans);
+                if let Some(suf) = suffix {
+                    row.push(Span::styled(
+                        suf,
+                        Style::default()
+                            .bg(bg_pri)
+                            .fg(theme.muted)
+                            .add_modifier(Modifier::ITALIC),
+                    ));
+                }
+                rows.push(pad_sticky_row(row, full_w, fill));
+            }
+            rows.push(Line::from(vec![Span::styled(
+                "·".repeat(full_w),
+                Style::default().bg(bg_pri).fg(theme.border),
+            )]));
+        }
+
+        StickyPromptStyle::Hidden => {}
+    }
+
+    rows
+}
+
+/// Renders a live `/theme` preview for the selected [`crate::config::StickyPromptStyle`].
+#[must_use]
+pub fn render_sticky_prompt_theme_preview(
+    style: crate::config::StickyPromptStyle,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    if style == crate::config::StickyPromptStyle::Hidden {
+        return vec![Line::from(vec![Span::styled(
+            "  (Sticky prompt header is hidden when scrolling — 100% timeline viewport)",
+            Style::default()
+                .fg(theme.muted)
+                .add_modifier(Modifier::ITALIC),
+        )])];
+    }
+    let sample = "Create a premium, modern landing page for **minicode**, an autonomous AI coding agent using `React 19` and `Tailwind 4`.\nExtra detail line 1\nExtra detail line 2\nExtra detail line 3\nExtra detail line 4";
+    render_sticky_prompt_lines(sample, style, width.clamp(32, 74), theme)
 }

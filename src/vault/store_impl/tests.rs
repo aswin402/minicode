@@ -2717,4 +2717,28 @@ async fn test_minitest7_skill_crud_unload_auto_sync_and_bm25f_phrase_routing() {
         "Long landing-page prompt must not false-positive activate `explain-interface`: {:?}",
         turn_skills
     );
+
+    // 5. M5: On a fresh workspace before stack scaffolding, a decisive landing-page prompt must
+    //    auto-inline `frontend-design` right on Turn 1 even when `verification-before-completion`
+    //    is already in baseline.
+    let fresh_ws = tempdir().unwrap();
+    let fresh_global = tempdir().unwrap();
+    let fresh_store = VaultStore::new(fresh_ws.path())
+        .with_custom_global_vault(fresh_global.path().to_path_buf());
+    let turn1_prompt = "Create a premium, modern landing page for **minicode**, an autonomous AI \
+        coding agent with distinctive frontend design, responsive layout, clean CSS typography, \
+        interactive sections, and polished UI.";
+    let (_, inlined_turn1) = fresh_store
+        .format_dynamic_turn_skills_with_names::<&str>(
+            Some(turn1_prompt),
+            None,
+            &[],
+            &["verification-before-completion".to_string()],
+        )
+        .expect("Expected dynamic skill block on Turn 1 fresh workspace");
+    assert!(
+        inlined_turn1.iter().any(|s| s == "frontend-design"),
+        "Expected `frontend-design` to auto-inline on Turn 1 fresh workspace, got: {:?}",
+        inlined_turn1
+    );
 }
