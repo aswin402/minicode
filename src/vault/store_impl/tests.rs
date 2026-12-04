@@ -2618,3 +2618,103 @@ let val = {{ let g = lock.lock(); g.clone() }};\n\
         enriched
     );
 }
+
+#[tokio::test]
+async fn test_minitest7_skill_crud_unload_auto_sync_and_bm25f_phrase_routing() {
+    let ws = tempfile::tempdir().unwrap();
+    let global_vault = tempfile::tempdir().unwrap();
+    fs::write(
+        ws.path().join("package.json"),
+        r#"{"name":"landing","dependencies":{"react":"19.0.0","tailwindcss":"4.1.0","vite":"8.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(ws.path().join("minikit.json"), r#"{"active_skills":[]}"#).unwrap();
+
+    let store =
+        VaultStore::new(ws.path()).with_custom_global_vault(global_vault.path().to_path_buf());
+
+    // 1. S4: Auto-synced skill (`tailwind-v4`) must stay inactive after `unload_from_project`
+    //    even after `sync_project_active_skills` runs again, while remaining discoverable in vault.
+    let synced_before = store.sync_project_active_skills(&[ws.path().join("package.json")]);
+    assert!(synced_before.iter().any(|s| s == "tailwind-v4"));
+    assert!(store.get_skill("tailwind-v4").unwrap().is_active_in_project);
+
+    store.unload_from_project("tailwind-v4").unwrap();
+    assert!(
+        !store.get_skill("tailwind-v4").unwrap().is_active_in_project,
+        "Unloaded auto-synced skill must immediately become inactive (not stay active via auto_skills.json)"
+    );
+    let synced_after = store.sync_project_active_skills(&[ws.path().join("package.json")]);
+    assert!(
+        !synced_after.iter().any(|s| s == "tailwind-v4"),
+        "sync_project_active_skills must respect unloaded_skills.json suppression"
+    );
+    // Re-loading via `load_to_project` clears the unload suppression cleanly
+    let reloaded = store.load_to_project("tailwind-v4").unwrap();
+    assert!(reloaded.is_active_in_project);
+
+    // 2. S4: Deleting a non-existent skill must return NotFound (not silently write a tombstone)
+    assert!(store
+        .delete_skill(SkillScope::Project, "definitely-nonexistent-skill-xyz")
+        .is_err());
+
+    // 3. S5: `vault_create` persists `always_apply`, `after_tools`, `when_repo_state`,
+    //    and `vault_update` allows clearing `triggers` to empty.
+    let create_res = crate::tools::registry::vault_tools::dispatch(
+        "vault_create",
+        &serde_json::json!({
+            "name": "custom-deploy-rule",
+            "description": "Use when deploying workspace bundles.",
+            "instructions": "# Deploy\nAlways run `cargo test` before pushing.",
+            "triggers": ["deploy", "release"],
+            "always_apply": true,
+            "after_tools": ["kit_stack_add"],
+            "when_repo_state": ["existing"]
+        }),
+        ws.path(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(create_res.contains("custom-deploy-rule"));
+    let created = store.get_skill("custom-deploy-rule").unwrap();
+    assert!(created.frontmatter.always_apply);
+    assert_eq!(created.frontmatter.after_tools, vec!["kit_stack_add"]);
+    assert_eq!(created.frontmatter.when_repo_state, vec!["existing"]);
+
+    let _ = crate::tools::registry::vault_tools::dispatch(
+        "vault_update",
+        &serde_json::json!({
+            "name": "custom-deploy-rule",
+            "triggers": []
+        }),
+        ws.path(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let updated = store.get_skill("custom-deploy-rule").unwrap();
+    assert!(
+        updated.frontmatter.triggers.is_empty(),
+        "vault_update must support clearing triggers to an empty list"
+    );
+
+    // 4. S2: Long landing-page prompt containing scattered words ("evidence", "explore",
+    //    "interface", "visual", "inspect") must NOT activate `caveman-explore` or `explain-interface`.
+    let long_landing_prompt = "Create a premium, modern landing page for minicode built around \
+        Evidence before assertions. Showcase an interactive interface with visual hierarchy, \
+        animations, browser automation, inspecting files, and clean sections developers will \
+        want to explore, install, and experiment with.";
+    let turn_skills =
+        store.resolve_turn_active_skills(long_landing_prompt, None, &Vec::<String>::new());
+    assert!(
+        !turn_skills.iter().any(|s| s == "caveman-explore"),
+        "Long landing-page prompt must not false-positive activate `caveman-explore`: {:?}",
+        turn_skills
+    );
+    assert!(
+        !turn_skills.iter().any(|s| s == "explain-interface"),
+        "Long landing-page prompt must not false-positive activate `explain-interface`: {:?}",
+        turn_skills
+    );
+}

@@ -123,6 +123,9 @@ pub struct AgentLoop {
     /// Most recent explicit human prompt in this session (ignoring synthetic `[SYSTEM ...]` wakeups),
     /// preserved across async Boomerang wakeup turns so turn-end cleanup checks real user intent.
     pub(super) last_human_prompt: Option<String>,
+    /// Intra-turn workspace file mutations observed since the last plan completion/advancement,
+    /// used to inject a compact `<plan_sync_reminder>` before long autonomous runs drift stale.
+    pub(super) mutations_since_plan_progress: usize,
     /// RAII Guard registering this active agent process in the runtime registry.
     _active_guard: Option<crate::logging::ActiveSessionGuard>,
 }
@@ -256,6 +259,7 @@ impl AgentLoop {
             last_provider_call_at: None,
             async_idle_wakeup_enabled: false,
             last_human_prompt: None,
+            mutations_since_plan_progress: 0,
             _active_guard: active_guard,
         }
     }
@@ -1000,12 +1004,40 @@ impl AgentLoop {
             });
             let live_active_after: std::collections::HashSet<String> =
                 tools.iter().map(|t| t.name.clone()).collect();
-            let resolved = crate::vault::store::VaultStore::new(&self.workspace_root)
-                .with_tool_capabilities(live_available_tools, live_active_after)
-                .resolve_turn_active_skills(user_prompt, effective_objective, effective_ws);
+            let vstore_turn = crate::vault::store::VaultStore::new(&self.workspace_root)
+                .with_tool_capabilities(live_available_tools, live_active_after);
+            let resolved = vstore_turn.resolve_turn_active_skills(
+                user_prompt,
+                effective_objective,
+                effective_ws,
+            );
+            let baseline_set: std::collections::HashSet<String> = self
+                .baseline_static_skills
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            // Unify `SkillActivity`, `session_active_skills`, and `skill_telemetry.json`:
+            // prioritize skills actually injected into context (`newly_inlined_skills`), and only
+            // include additional `resolved` skills that are genuinely active in baseline/project
+            // scope (avoiding phantom `SkillActivity` badges for un-inlined unrelated skills).
             let mut merged = Vec::new();
-            for s in newly_inlined_skills.iter().chain(resolved.iter()) {
+            for s in &newly_inlined_skills {
                 if !merged.iter().any(|m: &String| m.eq_ignore_ascii_case(s)) {
+                    merged.push(s.clone());
+                }
+            }
+            for s in &resolved {
+                let lower = s.to_ascii_lowercase();
+                let grounded_in_context = baseline_set.contains(&lower)
+                    || self.session_active_skills.contains(&lower)
+                    || vstore_turn
+                        .get_skill(s)
+                        .is_ok_and(|sk| sk.is_active_in_project);
+                if (grounded_in_context || merged.is_empty())
+                    && !merged.iter().any(|m: &String| m.eq_ignore_ascii_case(s))
+                {
                     merged.push(s.clone());
                 }
                 if merged.len() >= 4 {
@@ -1017,6 +1049,12 @@ impl AgentLoop {
             Vec::new()
         };
         if !turn_active_skills.is_empty() {
+            for s in &turn_active_skills {
+                let clean = crate::vault::models::sanitize_skill_name(s);
+                if !clean.is_empty() {
+                    self.session_active_skills.insert(clean);
+                }
+            }
             crate::vault::store::VaultStore::new(&self.workspace_root)
                 .record_skill_activations(&turn_active_skills);
             let skill_event = AgentEvent::SkillActivity {

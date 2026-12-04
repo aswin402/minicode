@@ -557,13 +557,23 @@ impl VaultStore {
     }
 
     /// Project-local ledger of auto-synced manifest skills: `.minicode/vault/auto_skills.json`
-    /// Used by set-theoretic `sync_project_active_skills` ($U = (M_{\text{prev}} \setminus A_{\text{prev}}) \cup D$)
+    /// Used by set-theoretic `sync_project_active_skills` ($U = (M_{\text{prev}} \setminus A_{\text{prev}}) \cup D_{\text{installed}}$)
     /// so user-pinned skills are preserved while obsolete stack/glob skills are cleanly pruned.
     pub fn project_auto_skills_file(&self) -> PathBuf {
         self.workspace_root
             .join(".minicode")
             .join("vault")
             .join("auto_skills.json")
+    }
+
+    /// Project-local ledger of explicitly unloaded skills: `.minicode/vault/unloaded_skills.json`.
+    /// Prevents `sync_project_active_skills` from immediately re-activating a skill that the user
+    /// or agent explicitly unloaded via `vault_unload`, while keeping the skill discoverable in `vault_search`.
+    pub fn project_unloaded_skills_file(&self) -> PathBuf {
+        self.workspace_root
+            .join(".minicode")
+            .join("vault")
+            .join("unloaded_skills.json")
     }
 
     /// Project-local empirical skill usage & verification telemetry ledger: `.minicode/vault/skill_telemetry.json`.
@@ -845,6 +855,37 @@ impl VaultStore {
         let mut set = Self::read_tombstone_set(&target_file);
         set.insert(clean_name.to_lowercase());
         Self::write_tombstone_set(&target_file, &set)
+    }
+
+    pub(super) fn record_project_unloaded_skill(&self, clean_name: &str) {
+        let lower = clean_name.to_lowercase();
+        let path = self.project_unloaded_skills_file();
+        let mut set = Self::read_tombstone_set(&path);
+        if set.insert(lower) {
+            let _ = Self::write_tombstone_set(&path, &set);
+        }
+    }
+
+    pub(super) fn clear_project_unloaded_skill(&self, clean_name: &str) {
+        let lower = clean_name.to_lowercase();
+        let path = self.project_unloaded_skills_file();
+        if path.exists() {
+            let mut set = Self::read_tombstone_set(&path);
+            if set.remove(&lower) {
+                let _ = Self::write_tombstone_set(&path, &set);
+            }
+        }
+    }
+
+    pub(super) fn remove_from_project_auto_skills(&self, clean_name: &str) {
+        let lower = clean_name.to_lowercase();
+        let path = self.project_auto_skills_file();
+        if path.exists() {
+            let mut set = Self::read_tombstone_set(&path);
+            if set.remove(&lower) {
+                let _ = Self::write_tombstone_set(&path, &set);
+            }
+        }
     }
 
     fn clear_skill_tombstone(&self, clean_name: &str) {
@@ -1349,15 +1390,7 @@ impl VaultStore {
         let mut skill_map: std::collections::BTreeMap<String, VaultSkill> =
             std::collections::BTreeMap::new();
 
-        // 1. Built-in Core Skills (Tier 1)
-        for skill in get_all_builtin_skills() {
-            let lower = skill.name.to_lowercase();
-            if !deleted.contains(&lower) {
-                skill_map.insert(lower, skill);
-            }
-        }
-
-        // 2. Global User Skills (Tier 2) — backed by global `.vault_index.bin`
+        // Global `.vault_index.bin` backs both Legacy Global (Tier 0) and Current Global (Tier 2).
         let global_idx_path = self.global_vault_index_file();
         let mut global_index = global_idx_path
             .as_deref()
@@ -1366,9 +1399,13 @@ impl VaultStore {
         let mut global_dirty = false;
         let mut global_live_keys = std::collections::HashSet::new();
 
-        if let Some(global_dir) = self.global_skills_dir() {
+        // 0. Legacy Global Skills (`~/.onpkg/skills`, `~/.minikit/skills`, `~/.config/minicode/skills`)
+        // Scanned FIRST (lowest precedence, reversed so `~/.config/minicode/skills` beats `~/.onpkg/skills`)
+        // so stale external legacy skills never silently clobber curated Built-in skills OR explicit
+        // Global Vault CRUD writes in `~/.config/minicode/vault/skills/`.
+        for legacy_dir in self.legacy_global_skills_dirs().into_iter().rev() {
             self.scan_directory_into_map(
-                &global_dir,
+                &legacy_dir,
                 SkillScope::Global,
                 Some(SkillKind::Workflow),
                 false,
@@ -1379,9 +1416,19 @@ impl VaultStore {
                 &mut global_live_keys,
             );
         }
-        for legacy_dir in self.legacy_global_skills_dirs() {
+
+        // 1. Built-in Curated Core Skills (Tier 1 — supersedes stale legacy dirs, overridden by Current Global & Project)
+        for skill in get_all_builtin_skills() {
+            let lower = skill.name.to_lowercase();
+            if !deleted.contains(&lower) {
+                skill_map.insert(lower, skill);
+            }
+        }
+
+        // 2. Current Global User Vault Skills (`~/.config/minicode/vault/skills`, Tier 2 — overrides Built-in & Legacy)
+        if let Some(global_dir) = self.global_skills_dir() {
             self.scan_directory_into_map(
-                &legacy_dir,
+                &global_dir,
                 SkillScope::Global,
                 Some(SkillKind::Workflow),
                 false,
@@ -1606,12 +1653,14 @@ impl VaultStore {
         }
 
         // Mark active status based on manifest (minikit.json / onpkg.json), auto_skills.json, or presence in .minicode/skills/
+        let unloaded = Self::read_tombstone_set(&self.project_unloaded_skills_file());
         let mut active_set: std::collections::HashSet<String> = self
             .get_manifest_active_skills()
             .into_iter()
             .map(|s| s.to_lowercase())
             .collect();
         active_set.extend(Self::read_tombstone_set(&self.project_auto_skills_file()));
+        active_set.retain(|name| !unloaded.contains(name));
 
         let mut skills: Vec<VaultSkill> = skill_map
             .into_values()

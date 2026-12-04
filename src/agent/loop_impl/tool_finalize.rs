@@ -128,6 +128,36 @@ impl AgentLoop {
                         )
                 };
                 if !stack_skills.is_empty() {
+                    let vstore = crate::vault::store::VaultStore::new(&self.workspace_root);
+                    for s in &stack_skills {
+                        let clean = crate::vault::models::sanitize_skill_name(s);
+                        if !clean.is_empty() {
+                            self.session_active_skills.insert(clean);
+                        }
+                    }
+                    vstore.record_skill_activations(&stack_skills);
+                    let mut added_any = false;
+                    for allowed_tool in vstore.collect_allowed_tools_for_skill_names(&stack_skills)
+                    {
+                        if active_tool_names.insert(allowed_tool) {
+                            added_any = true;
+                        }
+                    }
+                    if added_any {
+                        let rebuilt = self.rebuild_active_tools(
+                            user_prompt,
+                            active_categories,
+                            mcp_tools_by_server,
+                            active_mcp_servers,
+                            active_tool_names,
+                        );
+                        Self::apply_rebuilt_tools(
+                            &mut self.kv_watermark_idx,
+                            &mut self.session_tool_order,
+                            tools,
+                            rebuilt,
+                        );
+                    }
                     let skill_event = AgentEvent::SkillActivity {
                         turn_id,
                         action: "using".to_string(),
@@ -204,12 +234,40 @@ impl AgentLoop {
                 .iter()
                 .find(|(tools, _, _)| tools.contains(&tool_call.name.as_str()))
             {
-                let target = arg_keys
+                let raw_target = arg_keys
                     .iter()
                     .find_map(|k| tool_call.arguments.get(*k).and_then(|v| v.as_str()))
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(tool_call.name.as_str());
+                // For `vault_import_url` without an explicit `name`, extract the canonical imported slug
+                // from the tool output (`imported skill `<slug>``) instead of passing a raw URL.
+                let imported_slug = if tool_call.name == "vault_import_url"
+                    && (raw_target.starts_with("http://")
+                        || raw_target.starts_with("https://")
+                        || raw_target.contains('/'))
+                {
+                    tool_result
+                        .output
+                        .split("imported skill `")
+                        .nth(1)
+                        .and_then(|rest| rest.split('`').next())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                };
+                let target = imported_slug.unwrap_or(raw_target);
+                let vstore = crate::vault::store::VaultStore::new(&self.workspace_root);
+                let resolved_skill_names: Vec<String> = if tool_call.name == "vault_bundle_load" {
+                    vstore
+                        .get_bundle(target)
+                        .map(|b| b.skills)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| vec![target.to_string()])
+                } else {
+                    vec![target.to_string()]
+                };
                 let detail = tool_call
                     .arguments
                     .get("file_path")
@@ -220,7 +278,7 @@ impl AgentLoop {
                 let skill_event = AgentEvent::SkillActivity {
                     turn_id,
                     action: (*action).to_string(),
-                    skills: vec![target.to_string()],
+                    skills: resolved_skill_names.clone(),
                     detail,
                 };
                 let _ = self
@@ -228,42 +286,62 @@ impl AgentLoop {
                     .append_event(&self.session_id, &skill_event);
                 let _ = event_sender.send(skill_event);
 
-                // Update sticky `session_active_skills`, telemetry, and `allowed_tools`
-                if matches!(*action, "using" | "loaded") {
-                    let vstore = crate::vault::store::VaultStore::new(&self.workspace_root);
-                    if let Ok(skill) = vstore.get_skill(target) {
-                        self.session_active_skills.insert(skill.name.to_lowercase());
-                        vstore.record_skill_activations(std::iter::once(skill.name.as_str()));
-                        let mut added_any = false;
-                        for declared in &skill.frontmatter.allowed_tools {
-                            let clean_tool = declared.trim();
-                            if !clean_tool.is_empty()
-                                && clean_tool != "*"
-                                && !clean_tool.eq_ignore_ascii_case("all")
-                                && active_tool_names.insert(clean_tool.to_string())
-                            {
-                                added_any = true;
+                // Update sticky `session_active_skills`, `baseline_static_skills`, telemetry, and `allowed_tools`
+                if matches!(*action, "using" | "loaded" | "saved")
+                    && tool_call.name != "vault_gotcha_add"
+                {
+                    let mut activated_names: Vec<String> = Vec::new();
+                    let mut added_any = false;
+                    for skill_ref in &resolved_skill_names {
+                        if let Ok(skill) = vstore.get_skill(skill_ref) {
+                            let lower = skill.name.to_lowercase();
+                            // If a previously baseline-inlined skill was updated mid-session (`saved`),
+                            // evict it from `baseline_static_skills` so Zone 3 delivers the refreshed rules.
+                            if *action == "saved" {
+                                if let Some(ref mut baseline) = self.baseline_static_skills {
+                                    baseline.retain(|b| !b.eq_ignore_ascii_case(&lower));
+                                }
+                            }
+                            if *action != "saved" || skill.is_active_in_project {
+                                self.session_active_skills.insert(lower);
+                                activated_names.push(skill.name.clone());
+                                for declared in &skill.frontmatter.allowed_tools {
+                                    let clean_tool = declared.trim();
+                                    if !clean_tool.is_empty()
+                                        && clean_tool != "*"
+                                        && !clean_tool.eq_ignore_ascii_case("all")
+                                        && active_tool_names.insert(clean_tool.to_string())
+                                    {
+                                        added_any = true;
+                                    }
+                                }
                             }
                         }
-                        if added_any {
-                            let rebuilt = self.rebuild_active_tools(
-                                user_prompt,
-                                active_categories,
-                                mcp_tools_by_server,
-                                active_mcp_servers,
-                                active_tool_names,
-                            );
-                            Self::apply_rebuilt_tools(
-                                &mut self.kv_watermark_idx,
-                                &mut self.session_tool_order,
-                                tools,
-                                rebuilt,
-                            );
-                        }
+                    }
+                    if !activated_names.is_empty() && matches!(*action, "using" | "loaded") {
+                        vstore.record_skill_activations(&activated_names);
+                    }
+                    if added_any {
+                        let rebuilt = self.rebuild_active_tools(
+                            user_prompt,
+                            active_categories,
+                            mcp_tools_by_server,
+                            active_mcp_servers,
+                            active_tool_names,
+                        );
+                        Self::apply_rebuilt_tools(
+                            &mut self.kv_watermark_idx,
+                            &mut self.session_tool_order,
+                            tools,
+                            rebuilt,
+                        );
                     }
                 } else if *action == "unloaded" {
                     let clean = crate::vault::models::sanitize_skill_name(target);
                     self.session_active_skills.shift_remove(&clean);
+                    if let Some(ref mut baseline) = self.baseline_static_skills {
+                        baseline.retain(|b| !b.eq_ignore_ascii_case(&clean));
+                    }
                 }
             }
         }
@@ -595,12 +673,14 @@ impl AgentLoop {
                 }
             }
             self.intent_ledger = None;
+            self.mutations_since_plan_progress = 0;
             let persistence_path = self
                 .workspace_root
                 .join(&self.config.agent.intent.persistence_file);
             let _ = std::fs::remove_file(&persistence_path);
             *items_progressed_this_turn = true;
         } else if tool_result.success && tool_call.name == "update_progress" {
+            self.mutations_since_plan_progress = 0;
             let wm =
                 crate::context::memory::working_memory::WorkingMemory::new(&self.workspace_root);
             let persistence_path = self
@@ -623,6 +703,7 @@ impl AgentLoop {
         if tool_result.success
             && (tool_call.name == "create_plan" || tool_call.name == "power_plan")
         {
+            self.mutations_since_plan_progress = 0;
             let persistence_path = self
                 .workspace_root
                 .join(&self.config.agent.intent.persistence_file);
@@ -1011,7 +1092,14 @@ impl AgentLoop {
             }
         }
 
-        if inject_step_grounding {
+        if total_reconciled > 0 {
+            self.mutations_since_plan_progress = 0;
+        } else if had_mutation {
+            self.mutations_since_plan_progress =
+                self.mutations_since_plan_progress.saturating_add(1);
+        }
+
+        if inject_step_grounding || total_reconciled > 0 {
             let suffix = self.build_step_grounding_suffix(
                 &tool_call.name,
                 &tool_call.arguments,
@@ -1020,6 +1108,28 @@ impl AgentLoop {
             );
             if !suffix.is_empty() {
                 output_for_llm.push_str(&suffix);
+            }
+        }
+        if self.mutations_since_plan_progress >= 8
+            && (self.mutations_since_plan_progress == 8
+                || self.mutations_since_plan_progress.is_multiple_of(6))
+            && !matches!(
+                tool_call.name.as_str(),
+                "update_progress" | "create_plan" | "power_plan" | "archive_plan"
+            )
+        {
+            let wm =
+                crate::context::memory::working_memory::WorkingMemory::new(&self.workspace_root);
+            if let Some(summary) = wm.read_active_plan_summary() {
+                if let Some(ref active) = summary.active_task {
+                    output_for_llm.push_str(&format!(
+                        "\n\n<plan_sync_reminder>\n  Active plan has remained at {}/{} completed (`[>] {}`) across {} file mutations without a progress update. Call `update_progress(steps=[...], status=\"completed\")` now for finished steps so live progress stays accurate.\n</plan_sync_reminder>",
+                        summary.completed_tasks,
+                        summary.total_tasks,
+                        active,
+                        self.mutations_since_plan_progress
+                    ));
+                }
             }
         }
 
@@ -1177,7 +1287,10 @@ impl AgentLoop {
                             summary.completed_tasks
                         )
                     } else {
-                        String::new()
+                        format!(
+                            "{} substep(s) already auto-completed [x] (do NOT call `update_progress` for already-completed substeps) · ",
+                            total_reconciled
+                        )
                     };
                     return match readiness {
                         ActiveStepReadiness::DeliverablesReady => format!(

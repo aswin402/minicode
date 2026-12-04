@@ -4942,3 +4942,145 @@ fn test_minitest89_lockfiles_and_ignore_files_do_not_reopen_completed_plan_or_fl
 
     fs::remove_dir_all(temp_dir).ok();
 }
+
+#[test]
+fn test_minitest7_scaffold_smoke_substep_does_not_freeze_plan_progression() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "minicode_test_minitest7_todo_freeze_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(temp_dir.join("src/components/sections")).unwrap();
+    fs::write(
+        temp_dir.join("package.json"),
+        r#"{"name":"landing","dependencies":{"react":"19.0.0"}}"#,
+    )
+    .unwrap();
+
+    let wm = WorkingMemory::new(&temp_dir);
+    let steps = vec![
+        "Scaffold react-vite-gsap stack: Scaffold the project, install deps, verify dev server boots."
+            .to_string(),
+        "Design tokens + base layer: Create index.css theme tokens".to_string(),
+        "Hero section: Build Hero.tsx".to_string(),
+        "Final verification: Run build, lint, and browser QA".to_string(),
+    ];
+    let substeps = vec![
+        vec![
+            "Run kit_stack_add stack_name=react-vite-gsap".to_string(),
+            "Verify bun install completed and dev server starts".to_string(),
+        ],
+        vec!["Define @theme tokens in src/index.css".to_string()],
+        vec!["Build src/components/sections/Hero.tsx".to_string()],
+        vec![
+            "Run bun run build".to_string(),
+            "Run browser_qa_audit".to_string(),
+        ],
+    ];
+    wm.init_two_tier_plan_with_substeps("minicode landing page", &steps, &substeps, None, None)
+        .unwrap();
+
+    // 1. kit_stack_add closes substep 1.1 and promotes substep 1.2
+    let r1 = wm.reconcile_verification_substep_on_tool_transition(
+        "kit_stack_add",
+        &serde_json::json!({"stack_name": "react-vite-gsap"}),
+        true,
+    );
+    assert_eq!(r1, 1);
+
+    // 2. Starting the dev server via `minitask(start)` closes the final smoke substep 1.2
+    //    and advances the active macro milestone from Step 1 to Step 2 (no 26-minute freeze!)
+    let r2 = wm.reconcile_verification_substep_on_tool_transition(
+        "minitask",
+        &serde_json::json!({"action": "start", "command": "bun run dev --port 5178"}),
+        true,
+    );
+    assert!(
+        r2 >= 1,
+        "Starting dev server must close Step 1's final smoke substep"
+    );
+    let summary_after_boot = wm.read_active_plan_summary().expect("summary");
+    assert_eq!(
+        summary_after_boot.completed_tasks, 1,
+        "Step 1 must complete after dev server starts: {:?}",
+        summary_after_boot
+    );
+
+    // 3. Even if the agent jumped straight to editing Step 2's file while Step 1.2 was still active,
+    //    cross-macro transition must close Step 1 instead of freezing at 0/4.
+    let temp_dir2 = std::env::temp_dir().join(format!(
+        "minicode_test_minitest7_cross_macro_{}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(temp_dir2.join("src")).unwrap();
+    fs::write(
+        temp_dir2.join("package.json"),
+        r#"{"name":"landing","dependencies":{"react":"19.0.0"}}"#,
+    )
+    .unwrap();
+    let wm2 = WorkingMemory::new(&temp_dir2);
+    wm2.init_two_tier_plan_with_substeps("minicode landing page", &steps, &substeps, None, None)
+        .unwrap();
+    wm2.update_progress("1", "completed").unwrap();
+    fs::write(
+        temp_dir2.join("src/index.css"),
+        "@import \"tailwindcss\";\n",
+    )
+    .unwrap();
+    let r_cross = wm2.reconcile_workspace_tasks(&["src/index.css".to_string()]);
+    assert!(
+        r_cross >= 1,
+        "Editing Step 2's deliverable must advance past Step 1's deferrable smoke substep"
+    );
+    let summary2 = wm2.read_active_plan_summary().expect("summary2");
+    assert!(
+        summary2.completed_tasks >= 1,
+        "Expected Step 1 completed on cross-macro transition: {:?}",
+        summary2
+    );
+
+    fs::remove_dir_all(temp_dir).ok();
+    fs::remove_dir_all(temp_dir2).ok();
+}
+
+#[test]
+fn test_minitest7_sdd_blocking_review_guard_detects_unresolved_latest_entry() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "minicode_test_minitest7_sdd_guard_{}",
+        uuid::Uuid::new_v4()
+    ));
+    let ledger_dir = temp_dir.join(".minicode/sdd/landing");
+    fs::create_dir_all(&ledger_dir).unwrap();
+
+    fs::write(
+        ledger_dir.join("ledger.md"),
+        "# SDD ledger\n\
+         - Review `Task 9` (stage=both): 0 blocking, 1 minor findings\n\
+         - Review `Task 9` (stage=re-review): 1 blocking, 0 minor findings\n",
+    )
+    .unwrap();
+    assert!(
+        crate::tools::registry::context_tools::memory::latest_unresolved_sdd_blocking_review(
+            &temp_dir
+        )
+        .is_some(),
+        "Latest review entry with 1 blocking finding must block unforced archive_plan"
+    );
+
+    // Once a subsequent re-review passes with 0 blocking findings, archive_plan is unblocked
+    fs::write(
+        ledger_dir.join("ledger.md"),
+        "# SDD ledger\n\
+         - Review `Task 9` (stage=both): 1 blocking, 0 minor findings\n\
+         - Review `Task 9` (stage=re-review): 0 blocking, 0 minor findings\n",
+    )
+    .unwrap();
+    assert!(
+        crate::tools::registry::context_tools::memory::latest_unresolved_sdd_blocking_review(
+            &temp_dir
+        )
+        .is_none(),
+        "Clean re-review (0 blocking) must unblock archive_plan"
+    );
+
+    fs::remove_dir_all(temp_dir).ok();
+}

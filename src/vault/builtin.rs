@@ -2302,7 +2302,7 @@ always_apply: false
 
 ## 2. Zero-Exposure Credential Fill (`$ENV:VAR_NAME` & `secret_cmd`)
 - **Environment Variable**: Pass `text: "$ENV:APP_PASSWORD"` to `browser_fill` so `minicode` resolves the variable inside Rust and masks `[REDACTED]` in snapshots.
-- **Password Manager CLI (`agweb` pattern)**: Pass `secret_cmd: "pass show site/login"` (or `op read op://...`, `bw get password ...`, `secret-tool lookup ...`, `gopass show ...`, `rbw get ...`) to `browser_fill` — prompts the user for explicit approval and streams the secret directly into the input without exposing it to LLM context.
+- **Password Manager CLI (`agweb` pattern)**: Pass `secret_cmd: "pass show site/login"` (or `op read op://...`, `bw get password ...`, `gopass show ...`, `rbw get ...`, or your OS password-manager CLI) to `browser_fill` — prompts the user for explicit approval and streams the secret directly into the input without exposing it to LLM context.
 
 ## 3. Zero-Restart Live GUI Handoff (`handoff_to_user` -> `release_handoff`)
 1. Call `browser_interact(action="handoff_to_user", reason="Please complete SSO / 2FA sign-in")`. `MiniBrowse` promotes the live WebKit view into a visible desktop window **in-place (`<5ms`, zero state loss)**.

@@ -4,6 +4,64 @@ use crate::tools::param;
 use serde_json::json;
 use std::path::Path;
 
+/// Inspects `.minicode/sdd/*/` markdown ledgers and returns a concise summary if the **latest**
+/// `- Review \`...\` (stage=...): N blocking, ...` entry reports `N > 0` unresolved blocking findings.
+pub(crate) fn latest_unresolved_sdd_blocking_review(workspace_root: &Path) -> Option<String> {
+    let sdd_root = workspace_root.join(".minicode").join("sdd");
+    let entries = std::fs::read_dir(&sdd_root).ok()?;
+    let mut latest_review_line: Option<String> = None;
+
+    let mut subdirs: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+
+    for sub in subdirs {
+        let Ok(files) = std::fs::read_dir(&sub) else {
+            continue;
+        };
+        let mut md_paths: Vec<std::path::PathBuf> = files
+            .flatten()
+            .map(|f| f.path())
+            .filter(|fp| {
+                fp.is_file()
+                    && fp
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            })
+            .collect();
+        md_paths.sort();
+        for fp in md_paths {
+            let Ok(body) = std::fs::read_to_string(&fp) else {
+                continue;
+            };
+            for line in body.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("- Review `") && trimmed.contains(" blocking,") {
+                    latest_review_line = Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+
+    let line = latest_review_line?;
+    let after_colon = line.rsplit_once("): ")?.1;
+    let blocking_digits: String = after_colon
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let blocking_count: usize = blocking_digits.parse().ok()?;
+    if blocking_count > 0 {
+        Some(line)
+    } else {
+        None
+    }
+}
+
 pub fn get_schemas() -> Vec<ToolSchema> {
     vec![
         ToolSchema {
@@ -256,10 +314,15 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "archive_plan".to_string(),
-            description: "Archive the completed task plan and clear the active Working Memory.".to_string(),
+            description: "Archive the completed task plan and clear the active Working Memory. Blocks archiving while a Reviewer subagent is still running or unresolved blocking SDD review findings remain unless `force=true`.".to_string(),
             parameters: json!({
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "force": {
+                        "type": "boolean",
+                        "description": "Optional override to archive even if a background Reviewer subagent is still running or blocking review findings remain."
+                    }
+                }
             }),
         },
         ToolSchema {
@@ -1504,6 +1567,34 @@ pub async fn dispatch(
             }
         })()),
         "archive_plan" => Some({
+            let force_archive = param::opt_bool(args, "force", false);
+            if !force_archive {
+                if let Some(pool) = crate::agent::subagent::try_get_global_subagent_pool() {
+                    let active_reviewers: Vec<String> = pool
+                        .snapshot_subagents()
+                        .into_iter()
+                        .filter(|s| {
+                            s.role == crate::agent::subagent::SubagentRole::Reviewer
+                                && s.state.is_active()
+                        })
+                        .map(|s| s.id)
+                        .collect();
+                    if !active_reviewers.is_empty() {
+                        return Some(Err(ToolError::ExecutionFailed(format!(
+                            "Cannot archive plan while Reviewer subagent(s) `{}` are still running. Wait for the review to complete (or pass `force=true` to override).",
+                            active_reviewers.join(", ")
+                        ))
+                        .into()));
+                    }
+                }
+                if let Some(blocking_note) = latest_unresolved_sdd_blocking_review(workspace_root) {
+                    return Some(Err(ToolError::ExecutionFailed(format!(
+                        "Cannot archive plan while the latest SDD review ledger still reports unresolved blocking finding(s): {}. Resolve and re-run `power_review` (or pass `force=true` with justification).",
+                        blocking_note
+                    ))
+                    .into()));
+                }
+            }
             let wm = crate::context::working_memory::WorkingMemory::new(workspace_root);
             let had_todo_roadmap = wm.canonical_todo_path().is_file();
             let pre_archive_tasks = wm.read_parsed_tasks();

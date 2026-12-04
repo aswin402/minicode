@@ -40,6 +40,7 @@ impl VaultStore {
         let all_skills = self.list_all_skills();
         let stack_tokens = self.detect_workspace_package_tokens();
         let deleted = self.load_deleted_skills();
+        let unloaded = Self::read_tombstone_set(&self.project_unloaded_skills_file());
         let project_skills_dir = self.project_skills_dir();
         let dot_skills_dir = self.workspace_root.join(crate::constants::SKILLS_DIR_NAME);
 
@@ -51,7 +52,7 @@ impl VaultStore {
         // User-pinned set: anything previously in manifest that wasn't merely auto-synced
         let mut user_pinned: std::collections::BTreeSet<String> = manifest_prev
             .difference(&auto_prev)
-            .filter(|name| !deleted.contains(*name))
+            .filter(|name| !deleted.contains(*name) && !unloaded.contains(*name))
             .cloned()
             .collect();
 
@@ -119,7 +120,7 @@ impl VaultStore {
             let auto_matched =
                 skill.frontmatter.always_apply || stack_matched || reference_glob_matched;
 
-            if auto_matched && !deleted.contains(&lower) {
+            if auto_matched && !deleted.contains(&lower) && !unloaded.contains(&lower) {
                 auto_now.insert(lower);
             }
         }

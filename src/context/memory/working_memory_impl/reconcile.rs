@@ -2765,9 +2765,12 @@ impl WorkingMemory {
                         t.status != TaskItemStatus::Completed
                             && Self::step_requires_runtime_verification(&t.title)
                     });
-                    if Self::step_requires_runtime_verification(parent_title)
-                        || !later_has_verification
-                    {
+                    let parent_is_pure_verification_gate =
+                        Self::step_requires_visual_browser_qa(parent_title)
+                            || Self::is_remediation_fix_step(parent_title)
+                            || (Self::step_requires_runtime_verification(parent_title)
+                                && !later_has_verification);
+                    if parent_is_pure_verification_gate || !later_has_verification {
                         break;
                     }
                     let sub_tasks = self.read_task_plan_tasks();
@@ -2864,20 +2867,44 @@ impl WorkingMemory {
             }
         }
 
-        // Stage 1 -> Stage 2: Static build/lint substep -> Live dev server / browser QA substep
-
+        // Stage 1 -> Stage 2: Static build/lint substep -> Live dev server / browser QA substep,
+        // OR final dev-server-boot smoke substep of a non-final scaffold/setup macro step
+        // (e.g. `"Verify bun install completed and dev server starts"` when `minitask(start)` or
+        // `browser_navigate` succeeds while later implementation/verification milestones remain).
         if starts_browser_stage {
             let sub_tasks = self.read_task_plan_tasks();
             if let Some(active_idx) = sub_tasks
                 .iter()
                 .position(|t| t.status == TaskItemStatus::InProgress)
             {
+                let active_title = &sub_tasks[active_idx].title;
                 if let Some(next_sub) = sub_tasks.get(active_idx + 1) {
-                    let active_title = &sub_tasks[active_idx].title;
                     if !Self::task_declares_verifiable_deliverables(active_title)
                         && Self::step_requires_static_build_or_lint(active_title)
                         && !Self::step_requires_browser_verification(active_title)
                         && Self::step_requires_browser_verification(&next_sub.title)
+                        && self.update_progress(active_title, "completed").is_ok()
+                    {
+                        reconciled += 1;
+                    }
+                } else if Self::is_deferrable_intermediate_smoke_substep(active_title)
+                    && Self::step_requires_browser_verification(active_title)
+                {
+                    let has_later_uncompleted_macro = self
+                        .read_roadmap_milestones()
+                        .iter()
+                        .find(|m| m.is_active)
+                        .is_some_and(|m| {
+                            m.tasks
+                                .iter()
+                                .position(|t| t.status == TaskItemStatus::InProgress)
+                                .is_some_and(|p_idx| {
+                                    m.tasks[(p_idx + 1)..]
+                                        .iter()
+                                        .any(|t| t.status != TaskItemStatus::Completed)
+                                })
+                        });
+                    if has_later_uncompleted_macro
                         && self.update_progress(active_title, "completed").is_ok()
                     {
                         reconciled += 1;
@@ -3902,7 +3929,19 @@ impl WorkingMemory {
             return 0;
         };
         let parent_task = &m.tasks[parent_idx];
-        if Self::step_requires_runtime_verification(&parent_task.title) {
+        let later_macro_has_verification = m.tasks[(parent_idx + 1)..].iter().any(|t| {
+            t.status != TaskItemStatus::Completed
+                && Self::step_requires_runtime_verification(&t.title)
+        });
+        // Block cross-macro closure on dedicated verification/QA/remediation milestones,
+        // but allow early scaffold/setup macro steps that merely mention an intermediate
+        // smoke check (e.g. `"verify dev server boots"`) when a later milestone enforces
+        // full runtime verification (the individual substeps below are still strictly gated).
+        if Self::step_requires_visual_browser_qa(&parent_task.title)
+            || Self::is_remediation_fix_step(&parent_task.title)
+            || (Self::step_requires_runtime_verification(&parent_task.title)
+                && !later_macro_has_verification)
+        {
             return 0;
         }
 
@@ -3914,10 +3953,6 @@ impl WorkingMemory {
             return 0;
         }
 
-        let later_macro_has_verification = m.tasks[(parent_idx + 1)..].iter().any(|t| {
-            t.status != TaskItemStatus::Completed
-                && Self::step_requires_runtime_verification(&t.title)
-        });
         let is_deferrable_smoke_substep = |title: &str| -> bool {
             later_macro_has_verification && Self::is_deferrable_intermediate_smoke_substep(title)
         };
@@ -4589,7 +4624,7 @@ impl WorkingMemory {
         if candidates.is_empty()
             && task_idx == 0
             && !Self::task_declares_verifiable_deliverables(&task.title)
-            && !Self::step_requires_runtime_verification(&task.title)
+            && !Self::step_requires_visual_browser_qa(&task.title)
             && !Self::is_remediation_fix_step(&task.title)
         {
             let is_root_macro_step_zero = !self.is_tactical_subplan()

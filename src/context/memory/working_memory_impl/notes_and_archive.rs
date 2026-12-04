@@ -99,12 +99,12 @@ impl WorkingMemory {
         let mut macro_line_idx = 0usize;
         let mut plan_lines = Vec::new();
         for l in plan_raw.lines() {
-            if l.contains("[>]")
+            let is_checkbox = l.contains("[>]")
                 || l.contains("[/]")
                 || l.contains("[ ]")
                 || l.contains("[x]")
-                || l.contains("[X]")
-            {
+                || l.contains("[X]");
+            if is_checkbox && !Self::is_indented_subtask_line(l) {
                 let completed_line = l
                     .replace("[>]", "[x]")
                     .replace("[/]", "[x]")
@@ -112,10 +112,18 @@ impl WorkingMemory {
                 plan_lines.push(completed_line);
                 if let Some(rt) = roadmap_tasks.get(macro_line_idx) {
                     for sub in &rt.sub_tasks {
-                        plan_lines.push(format!("   - [x] {}", sub.title));
+                        let marker = match sub.status {
+                            TaskItemStatus::Completed => "[x]",
+                            TaskItemStatus::InProgress => "[>]",
+                            TaskItemStatus::Pending => "[ ]",
+                        };
+                        plan_lines.push(format!("   - {} {}", marker, sub.title));
                     }
                 }
                 macro_line_idx += 1;
+            } else if is_checkbox {
+                // Preserve existing indented subtask lines cleanly without shifting macro_line_idx
+                plan_lines.push(l.to_string());
             } else {
                 plan_lines.push(l.to_string());
             }

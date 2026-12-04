@@ -1075,21 +1075,29 @@ impl ContinualSkillHarvester {
 /// Sorted generic noise tokens excluded from auto-harvested skill triggers so BM25F matching
 /// stays sharp on real diagnostic rule IDs, symbols, and framework concepts.
 const HARVEST_TRIGGER_NOISE: &[&str] = &[
-    "between", "code", "command", "error", "errors", "exit", "exited", "fail", "failed", "failure",
-    "file", "files", "from", "line", "only", "script", "status", "that", "this", "when", "with",
+    "about", "after", "avoid", "before", "between", "calling", "cannot", "code", "command",
+    "could", "during", "error", "errors", "exit", "exited", "expected", "fail", "failed",
+    "failure", "file", "files", "found", "from", "into", "line", "lines", "must", "only",
+    "returned", "running", "script", "should", "status", "that", "their", "there", "these", "this",
+    "using", "warning", "warnings", "when", "where", "which", "while", "with", "within", "without",
     "works",
 ];
 
 /// Extracts high-signal diagnostic triggers (prioritizing rule identifiers like
 /// `react-refresh/only-export-components` or compiler codes like `e0597`, while skipping generic
-/// shell/runner noise words). Pure lexical tokenizer — zero regexes.
+/// shell/runner noise words and line:column locations like `18:7`). Pure lexical tokenizer — zero regexes.
 fn extract_high_signal_triggers(trigger_text: &str, max_count: usize) -> Vec<String> {
     let mut ranked: Vec<(u8, String)> = Vec::new();
     for raw in trigger_text.split_whitespace() {
         let cleaned = raw
             .trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '/'))
             .to_ascii_lowercase();
-        if cleaned.len() < 4 || cleaned.bytes().all(|b| b.is_ascii_digit()) {
+        let alpha_count = cleaned.chars().filter(char::is_ascii_alphabetic).count();
+        if cleaned.len() < 4
+            || cleaned.contains(':')
+            || alpha_count < 2
+            || cleaned.bytes().all(|b| b.is_ascii_digit())
+        {
             continue;
         }
         if HARVEST_TRIGGER_NOISE
@@ -1268,30 +1276,39 @@ fn summarize_mutation_delta(
     })
 }
 
-/// Computes a concise, single-line summary of the first minimal changed hunk between `before`
-/// and `after` using Myers diff (`similar::TextDiff::from_lines`).
+/// Returns true when a trimmed diff line carries semantic code tokens rather than pure
+/// closing braces/delimiters (`}`, `};`, `)`, `]);`).
+fn is_meaningful_diff_line(line: &str) -> bool {
+    !line.is_empty() && line.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
+/// Computes a concise, single-line summary of the first minimal meaningful changed hunk between
+/// `before` and `after` using Myers diff (`similar::TextDiff::from_lines`), skipping indentation-only
+/// no-op replacements (`r == a`) and pure brace/delimiter lines (`}; -> };`).
 fn compact_line_diff(before: &str, after: &str) -> String {
     use similar::{ChangeTag, TextDiff};
 
     let diff = TextDiff::from_lines(before, after);
     for group in diff.grouped_ops(0) {
-        let mut removed: Option<&str> = None;
-        let mut added: Option<&str> = None;
+        let mut deleted: Vec<&str> = Vec::new();
+        let mut inserted: Vec<&str> = Vec::new();
         for op in &group {
             for change in diff.iter_changes(op) {
                 let line = change.value().trim();
-                if line.is_empty() {
+                if !is_meaningful_diff_line(line) {
                     continue;
                 }
                 match change.tag() {
-                    ChangeTag::Delete if removed.is_none() => removed = Some(line),
-                    ChangeTag::Insert if added.is_none() => added = Some(line),
+                    ChangeTag::Delete => deleted.push(line),
+                    ChangeTag::Insert => inserted.push(line),
                     _ => {}
                 }
             }
         }
+        let removed = deleted.iter().copied().find(|d| !inserted.contains(d));
+        let added = inserted.iter().copied().find(|a| !deleted.contains(a));
         match (removed, added) {
-            (Some(r), Some(a)) => {
+            (Some(r), Some(a)) if r != a => {
                 return format!(
                     "changed `{}` -> `{}`",
                     crate::utils::strings::truncate_ellipsis(r, 72),
@@ -1310,7 +1327,7 @@ fn compact_line_diff(before: &str, after: &str) -> String {
                     crate::utils::strings::truncate_ellipsis(r, 110)
                 );
             }
-            (None, None) => {}
+            _ => {}
         }
     }
 
@@ -1742,5 +1759,43 @@ mod tests {
                 "generic noise token `{noise}` leaked into triggers: {triggers:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_minitest7_harvester_filters_line_col_triggers_and_noop_brace_diffs() {
+        let triggers = extract_high_signal_triggers(
+            "18:7 error Calling setState synchronously within an effect react-hooks/set-state-in-effect",
+            6,
+        );
+        assert!(
+            !triggers.iter().any(|t| t.contains(':')),
+            "line:col coordinates like `18:7` must never become skill triggers: {triggers:?}"
+        );
+        assert!(
+            !triggers.iter().any(|t| t == "calling" || t == "within"),
+            "generic prose stopwords must not become triggers: {triggers:?}"
+        );
+        assert!(
+            triggers
+                .iter()
+                .any(|t| t == "react-hooks/set-state-in-effect"),
+            "ESLint rule ID should be preserved: {triggers:?}"
+        );
+
+        // Indentation-only brace move must NOT emit `changed `};` -> `};``
+        let before = "    };\n    const ready = false;\n";
+        let after = "  };\n  const ready = true;\n";
+        let diff_summary = compact_line_diff(before, after);
+        assert_eq!(
+            diff_summary,
+            "changed `const ready = false;` -> `const ready = true;`"
+        );
+
+        let pure_reindent = "    };\n";
+        let pure_reindent_after = "  };\n";
+        assert_eq!(
+            compact_line_diff(pure_reindent, pure_reindent_after),
+            "updated code block"
+        );
     }
 }

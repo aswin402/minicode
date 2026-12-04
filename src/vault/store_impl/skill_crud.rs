@@ -92,6 +92,9 @@ impl VaultStore {
         })?;
 
         self.clear_skill_tombstone(&clean_name);
+        if effective_scope == SkillScope::Project {
+            self.clear_project_unloaded_skill(&clean_name);
+        }
         let target_file = target_dir.join("SKILL.md");
 
         fs::write(&target_file, &content).map_err(|e| VaultError::Io {
@@ -255,6 +258,7 @@ impl VaultStore {
     pub fn load_to_project(&self, name: &str) -> Result<VaultSkill> {
         let clean_name = sanitize_skill_name(name);
         self.clear_skill_tombstone(&clean_name);
+        self.clear_project_unloaded_skill(&clean_name);
         let source_skill = self.get_skill_unfiltered(&clean_name)?;
 
         // Pre-install SkillSpector security gate for non-Builtin skills
@@ -390,9 +394,12 @@ impl VaultStore {
         Ok(())
     }
 
-    /// Unloads/removes a skill from the active Project workspace.
+    /// Unloads/removes a skill from the active Project workspace (including `.minicode/skills/`,
+    /// legacy `.skills/`, `minikit_docs`/`onpkg_docs/skills/`, `minikit.json` manifest, and
+    /// `auto_skills.json`), recording an unload suppression so auto-sync does not immediately re-pin it.
     pub fn unload_from_project(&self, name: &str) -> Result<()> {
         let clean = sanitize_skill_name(name);
+        let mut removed_local_copy = false;
 
         let target_dir = self.project_skills_dir().join(&clean);
         if target_dir.exists() {
@@ -400,19 +407,47 @@ impl VaultStore {
                 path: target_dir.display().to_string(),
                 source: e,
             })?;
+            removed_local_copy = true;
         }
 
         let target_file = self.project_skills_dir().join(format!("{}.md", clean));
         if target_file.exists() {
             let _ = fs::remove_file(&target_file);
+            removed_local_copy = true;
+        }
+
+        let dot_skills_dir = self.workspace_root.join(crate::constants::SKILLS_DIR_NAME);
+        let dot_target_dir = dot_skills_dir.join(&clean);
+        if dot_target_dir.exists() {
+            let _ = fs::remove_dir_all(&dot_target_dir);
+            removed_local_copy = true;
+        }
+        let dot_target_file = dot_skills_dir.join(format!("{}.md", clean));
+        if dot_target_file.exists() {
+            let _ = fs::remove_file(&dot_target_file);
+            removed_local_copy = true;
         }
 
         let docs_file = self.project_docs_skills_dir().join(format!("{}.md", clean));
         if docs_file.exists() {
             let _ = fs::remove_file(&docs_file);
+            removed_local_copy = true;
+        }
+        let resolved_docs_file = crate::tools::minikit::resolve_docs_dir(&self.workspace_root)
+            .join("skills")
+            .join(format!("{}.md", clean));
+        if resolved_docs_file.exists() && resolved_docs_file != docs_file {
+            let _ = fs::remove_file(&resolved_docs_file);
+            removed_local_copy = true;
         }
 
         let _ = self.remove_from_manifest_active_skills(&clean);
+        self.remove_from_project_auto_skills(&clean);
+        // Only record an auto-sync unload suppression if the skill still exists in Builtin/Global
+        // (so stack/glob auto-sync won't immediately re-activate it while keeping it visible in `vault_search`).
+        if !removed_local_copy || self.get_skill_unfiltered(&clean).is_ok() {
+            self.record_project_unloaded_skill(&clean);
+        }
         Ok(())
     }
 
@@ -522,9 +557,7 @@ impl VaultStore {
             }
         }
         if let Some(trigs) = spec.triggers {
-            if !trigs.is_empty() {
-                fm.triggers = trigs;
-            }
+            fm.triggers = trigs;
         }
         if let Some(g) = spec.globs {
             fm.globs = g;
@@ -672,18 +705,34 @@ impl VaultStore {
         Ok(materialized)
     }
 
-    /// Deletes a skill completely from the specified scope (including built-in/orchestrator skills via tombstones).
+    /// Deletes a skill completely from the specified scope (including built-in/global/orchestrator skills via tombstones).
     pub fn delete_skill(&self, scope: SkillScope, name: &str) -> Result<()> {
-        let clean = self
-            .get_skill_unfiltered(name)
-            .map(|s| s.name)
-            .unwrap_or_else(|_| sanitize_skill_name(name));
+        let existing = self.get_skill_unfiltered(name).ok();
+        let clean = existing
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| sanitize_skill_name(name));
         let is_builtin = crate::vault::builtin::find_builtin_skill(&clean).is_some();
 
         match scope {
             SkillScope::Project => {
+                let has_local_dir = self.project_skills_dir().join(&clean).exists()
+                    || self
+                        .project_skills_dir()
+                        .join(format!("{}.md", clean))
+                        .exists()
+                    || self
+                        .workspace_root
+                        .join(crate::constants::SKILLS_DIR_NAME)
+                        .join(&clean)
+                        .exists();
+                if existing.is_none() && !has_local_dir {
+                    return Err(VaultError::NotFound(name.to_string()));
+                }
                 self.unload_from_project(&clean)?;
-                if is_builtin {
+                let exists_outside_project =
+                    is_builtin || self.get_skill_unfiltered(&clean).is_ok();
+                if exists_outside_project {
                     self.record_skill_tombstone(SkillScope::Project, &clean)?;
                 }
                 Ok(())
@@ -694,6 +743,7 @@ impl VaultStore {
                     global_dirs.push(dir);
                 }
                 global_dirs.extend(self.legacy_global_skills_dirs());
+                let mut removed_any = false;
                 for dir in global_dirs {
                     let target_dir = dir.join(&clean);
                     if target_dir.exists() {
@@ -701,16 +751,24 @@ impl VaultStore {
                             path: target_dir.display().to_string(),
                             source: e,
                         })?;
+                        removed_any = true;
                     }
                     let target_file = dir.join(format!("{}.md", clean));
                     if target_file.exists() {
                         let _ = fs::remove_file(&target_file);
+                        removed_any = true;
                     }
+                }
+                if !removed_any && existing.is_none() && !is_builtin {
+                    return Err(VaultError::NotFound(name.to_string()));
                 }
                 self.record_skill_tombstone(SkillScope::Global, &clean)?;
                 Ok(())
             }
             SkillScope::Builtin => {
+                if !is_builtin && existing.is_none() {
+                    return Err(VaultError::NotFound(name.to_string()));
+                }
                 let _ = self.unload_from_project(&clean);
                 self.record_skill_tombstone(SkillScope::Builtin, &clean)?;
                 Ok(())

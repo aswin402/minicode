@@ -138,6 +138,20 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                         "items": { "type": "string" },
                         "description": "File match globs (e.g. ['*.css', '*.tsx'])"
                     },
+                    "always_apply": {
+                        "type": "boolean",
+                        "description": "Set true to always apply this skill in workspace prompts (default: false)"
+                    },
+                    "after_tools": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional post-tool transition hooks (e.g. ['kit_stack_add'])"
+                    },
+                    "when_repo_state": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional repo-state filter ('fresh', 'docs_only', 'existing')"
+                    },
                     "allowed_tools": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -928,9 +942,30 @@ pub async fn dispatch(
                 ));
             }
             let rendered = skill.render_instructions(workspace_root);
+            let trimmed_body = rendered.trim();
+            if skill.frontmatter.triggers.is_empty() && skill.frontmatter.globs.is_empty() {
+                out.push_str(
+                    "• ⚠ **Metadata Advisory**: This skill has neither `triggers` nor `globs`; consider adding them via `vault_update` for sharper automatic routing.\n",
+                );
+            }
             out.push_str("\n---\n\n");
-            out.push_str(rendered.trim());
-            out.push('\n');
+            let inline_cap = crate::constants::VAULT_MAX_INLINE_SKILL_CHARS;
+            if trimmed_body.len() > inline_cap {
+                let cutoff = trimmed_body.floor_char_boundary(inline_cap);
+                let approx_tokens = trimmed_body.len() / 4;
+                out.push_str(trimmed_body[..cutoff].trim());
+                out.push_str(&format!(
+                    "\n\n> [Progressive Level-2 Cap: showing first {} chars of {} (~{} tokens). Inspect full manual on-demand via `vault_show(name=\"{}\", full=true)` or `read_file(\"{}\")`.]\n",
+                    cutoff,
+                    trimmed_body.len(),
+                    approx_tokens,
+                    skill.name,
+                    dest
+                ));
+            } else {
+                out.push_str(trimmed_body);
+                out.push('\n');
+            }
             Ok(out)
         })(),
 
@@ -951,6 +986,12 @@ pub async fn dispatch(
             let instructions = require_str(args, "instructions", "vault_create")?;
             let triggers = opt_string_array(args, "triggers").unwrap_or_default();
             let globs = opt_string_array(args, "globs").unwrap_or_default();
+            let always_apply = args
+                .get("always_apply")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let after_tools = opt_string_array(args, "after_tools").unwrap_or_default();
+            let when_repo_state = opt_string_array(args, "when_repo_state").unwrap_or_default();
             let allowed_tools = opt_string_array(args, "allowed_tools").unwrap_or_default();
             let requires_tools = opt_string_array(args, "requires_tools").unwrap_or_default();
             let fallback_for_tools =
@@ -970,8 +1011,10 @@ pub async fn dispatch(
                 kind: kind.map(|k| k.trim().to_lowercase()),
                 globs,
                 triggers,
-                always_apply: false,
+                always_apply,
                 allowed_tools,
+                after_tools,
+                when_repo_state,
                 requires_tools,
                 fallback_for_tools,
                 context: context.map(|c| c.trim().to_lowercase()),
@@ -1024,7 +1067,16 @@ pub async fn dispatch(
                 .get("delete_resource")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let target_scope = parse_target_scope(args);
+            let target_scope = if opt_str(args, "scope").is_some() {
+                parse_target_scope(args)
+            } else {
+                // Preserve Global scope when updating an existing Global skill without an explicit `scope`
+                // override (instead of silently forking a duplicate copy into `.minicode/skills/`).
+                match store.get_skill_unfiltered(name).map(|s| s.scope) {
+                    Ok(SkillScope::Global) => SkillScope::Global,
+                    _ => SkillScope::Project,
+                }
+            };
 
             let has_resource_op =
                 resource_path.is_some() && (resource_content.is_some() || delete_resource);

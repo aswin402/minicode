@@ -708,7 +708,7 @@ impl WorkingMemory {
                             if pre_todo_tasks[k].status == TaskItemStatus::Completed {
                                 return true;
                             }
-                            if Self::step_requires_browser_verification(&pre_todo_tasks[k].title)
+                            if Self::step_requires_visual_browser_qa(&pre_todo_tasks[k].title)
                                 || (Self::step_requires_runtime_verification(
                                     &pre_todo_tasks[k].title,
                                 ) && !later_has_verify)

@@ -2540,6 +2540,22 @@ pub async fn dispatch(
                     if !plan_hint.is_empty() {
                         out.push_str(&format!("\n{}\n", plan_hint));
                     }
+                    let neededfix_path = workspace_root
+                        .join(".minicode")
+                        .join("minidoctor")
+                        .join("NEEDEDFIX.md");
+                    if let Ok(nf_body) = std::fs::read_to_string(&neededfix_path) {
+                        let open_items = nf_body
+                            .lines()
+                            .filter(|l| l.trim_start().starts_with("- [ ] "))
+                            .count();
+                        if open_items > 0 {
+                            out.push_str(&format!(
+                                "\n⚠ **MiniDoctor Advisory:** `.minicode/minidoctor/NEEDEDFIX.md` still has {} open checklist item(s) — review or fix them (and re-run `project_doctor`) before concluding.\n",
+                                open_items
+                            ));
+                        }
+                    }
                     let review_passed = std::fs::read_to_string(verify_dir.join("last_review.json"))
                         .ok()
                         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())

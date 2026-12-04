@@ -81,6 +81,8 @@ pub struct DesignFinishGateReport {
     pub p2_count: usize,
     pub p3_count: usize,
     pub active_waivers: usize,
+    #[serde(default)]
+    pub skipped_non_ui_files: Vec<String>,
     pub findings: Vec<DesignAuditFinding>,
 }
 
@@ -180,6 +182,7 @@ pub fn run_design_finish_gate(
     let mut files_scanned = 0usize;
 
     let mut ui_files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let mut skipped_non_ui_files: Vec<String> = Vec::new();
     if let Some(explicit) = target_paths.filter(|list| !list.is_empty()) {
         for raw in explicit {
             let candidate = if Path::new(raw).is_absolute() {
@@ -194,6 +197,8 @@ pub fn run_design_finish_gate(
                 .replace('\\', "/");
             if candidate.is_file() && is_ui_source_file(&rel) {
                 ui_files.push((rel, candidate));
+            } else {
+                skipped_non_ui_files.push(rel);
             }
         }
     } else {
@@ -375,6 +380,7 @@ pub fn run_design_finish_gate(
         p2_count,
         p3_count,
         active_waivers: waivers.len(),
+        skipped_non_ui_files,
         findings,
     }
 }
@@ -386,9 +392,25 @@ pub fn format_finish_gate_report(report: &DesignFinishGateReport) -> String {
         true => "GATE: PASS",
         false => "GATE: FAIL",
     };
+    let skipped_note = if report.skipped_non_ui_files.is_empty() {
+        String::new()
+    } else {
+        let sample = report
+            .skipped_non_ui_files
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            " | **Skipped (non-UI):** {} (`{}`)",
+            report.skipped_non_ui_files.len(),
+            sample
+        )
+    };
     let mut out = format!(
         "### {verdict} — Design Quality Score: {}/100\n\
-         - **Files Scanned:** {} | **Blocking (P0):** {} | **Major (P1):** {} | **Polish (P2):** {} | **Advisory (P3):** {} | **Waivers:** {}/{}\n",
+         - **Files Scanned:** {} | **Blocking (P0):** {} | **Major (P1):** {} | **Polish (P2):** {} | **Advisory (P3):** {} | **Waivers:** {}/{}{}\n",
         report.score,
         report.files_scanned,
         report.p0_count,
@@ -397,6 +419,7 @@ pub fn format_finish_gate_report(report: &DesignFinishGateReport) -> String {
         report.p3_count,
         report.active_waivers,
         MAX_DESIGN_WAIVERS,
+        skipped_note,
     );
 
     if report.findings.is_empty() {
@@ -777,5 +800,36 @@ export function Hero() {
             let text = format_steer_playbook(dir.path(), mode);
             assert!(text.contains("Execution Checklist:"));
         }
+    }
+
+    #[test]
+    fn test_minitest7_design_audit_reports_skipped_non_ui_explicit_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/data")).unwrap();
+        std::fs::write(
+            root.join("src/Hero.tsx"),
+            "export function Hero() { return <main><h1>minicode</h1></main>; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/data/metrics.ts"),
+            "export const METRICS = [1, 2, 3];\n",
+        )
+        .unwrap();
+
+        let paths = vec![
+            "src/Hero.tsx".to_string(),
+            "src/data/metrics.ts".to_string(),
+        ];
+        let report = run_design_finish_gate(root, Some(&paths));
+        assert_eq!(report.files_scanned, 1);
+        assert_eq!(report.skipped_non_ui_files, vec!["src/data/metrics.ts"]);
+        let formatted = format_finish_gate_report(&report);
+        assert!(
+            formatted.contains("Skipped (non-UI):"),
+            "Expected skipped non-UI count in report:\n{}",
+            formatted
+        );
     }
 }

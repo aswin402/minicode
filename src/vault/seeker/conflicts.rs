@@ -366,6 +366,7 @@ impl DocsCodeConflictDetector {
         let check_symbols = !real_symbols.is_empty();
         // Map basenames to full relative paths so short doc references like `src/foo.rs` can resolve cleanly
         let mut suffix_paths: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        let mut repo_code_exts: HashSet<String> = HashSet::new();
         for p in &real_paths {
             if let Some(base) = p.rsplit('/').next() {
                 suffix_paths
@@ -373,12 +374,16 @@ impl DocsCodeConflictDetector {
                     .or_default()
                     .push(p.as_str());
             }
+            if let Some(ext) = Path::new(p).extension().and_then(|e| e.to_str()) {
+                repo_code_exts.insert(ext.to_ascii_lowercase());
+            }
         }
 
         for doc_rel in &target_docs {
             let Ok(md) = std::fs::read_to_string(workspace_root.join(doc_rel)) else {
                 continue;
             };
+            let md_lines: Vec<&str> = md.lines().collect();
             for (line_no, span) in extract_inline_code_spans(&md) {
                 match classify_span(&span) {
                     CitationCandidate::FilePath(path_cand) => {
@@ -394,8 +399,32 @@ impl DocsCodeConflictDetector {
                                     list.iter()
                                         .any(|full| full.ends_with(&format!("/{path_cand}")))
                                 });
+                        // Ignore external/upstream provenance references (e.g. a landing page README
+                        // citing upstream `src/constants.rs` or a foreign-ecosystem extension absent
+                        // from the entire repository).
+                        let line_lower = md_lines
+                            .get(line_no.saturating_sub(1))
+                            .copied()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let is_external_provenance = line_lower.contains("upstream")
+                            || line_lower.contains("github.com/")
+                            || line_lower.contains("https://")
+                            || line_lower.contains("http://")
+                            || line_lower.contains("source repo");
+                        let is_foreign_ecosystem_ext = !repo_code_exts.is_empty()
+                            && Path::new(&path_cand)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(str::to_ascii_lowercase)
+                                .is_some_and(|ext| {
+                                    RepoMapExtractor::supports_extension(&ext)
+                                        && !repo_code_exts.contains(&ext)
+                                });
                         if !exists_exact
                             && !exists_suffix
+                            && !is_external_provenance
+                            && !is_foreign_ecosystem_ext
                             && seen_key.insert((doc_rel.clone(), path_cand.clone()))
                         {
                             let suggestion =
@@ -496,6 +525,44 @@ mod tests {
                 .iter()
                 .any(|c| c.cited.contains("fenced_block.rs")),
             "Fenced code blocks must be ignored"
+        );
+    }
+
+    #[test]
+    fn test_minitest7_conflict_detector_ignores_upstream_and_foreign_ecosystem_citations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/components")).unwrap();
+        std::fs::write(
+            root.join("src/components/Hero.tsx"),
+            "export function Hero() { return <section>minicode</section>; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("README.md"),
+            "# minicode Landing Page\n\n\
+             Facts verified against upstream `src/constants.rs` and https://github.com/aswin402/minicode (`src/agent/loop.rs`).\n\
+             Local UI entry lives in `src/components/Hero.tsx` (exists) and `src/components/MissingCard.tsx` (typo).\n",
+        )
+        .unwrap();
+
+        let report = DocsCodeConflictDetector::scan(root, None);
+        assert!(
+            !report
+                .conflicts
+                .iter()
+                .any(|c| c.cited == "src/constants.rs" || c.cited == "src/agent/loop.rs"),
+            "Upstream / foreign-ecosystem citations in README.md must not produce blocking MissingFilePath findings: {:?}",
+            report.conflicts
+        );
+        assert!(
+            report
+                .conflicts
+                .iter()
+                .any(|c| c.kind == ConflictKind::MissingFilePath
+                    && c.cited == "src/components/MissingCard.tsx"),
+            "Genuine missing local TS/TSX file citations must still be flagged: {:?}",
+            report.conflicts
         );
     }
 }

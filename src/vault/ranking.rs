@@ -461,19 +461,24 @@ impl<'a> SkillCorpusIndex<'a> {
                         && qw.starts_with(trig_raw.as_str())
                 });
             if exact_stem || morph_prefix {
-                anchor_hits += 1;
+                let df = self.df.get(trig_hash).copied().unwrap_or(1);
+                if df <= max_anchor_df {
+                    anchor_hits += 1;
+                }
                 if morph_prefix {
-                    let df = self.df.get(trig_hash).copied().unwrap_or(1);
                     bm25f_sum += self.smooth_idf(df) * 1.35;
                 }
             }
         }
 
-        // 4. Standard Robertson BM25F across all 4 weighted fields
+        // 4. Standard Robertson BM25F across all 4 weighted fields.
+        // Scattered partial tokens from multi-word names (`caveman-explore` -> `explore`) or
+        // multi-word phrase triggers (`evidence block` -> `evidence`) contribute BM25F weight
+        // as discriminative prose hits rather than full anchors, preventing long prompts from
+        // bypassing phrase contiguity and query-length normalization.
         for &qh in &unique_q_stems {
             let mut pseudo_tf = 0.0_f64;
-            let mut matched_in_anchor = false;
-            let mut matched_in_prose = false;
+            let mut matched_any_field = false;
 
             for f in 0..NUM_FIELDS {
                 if let Some(&tf_raw) = doc.field_tf[f].get(&qh) {
@@ -481,20 +486,14 @@ impl<'a> SkillCorpusIndex<'a> {
                     let avg_dl = self.avg_field_len[f];
                     let norm = 1.0 - FIELD_B[f] + FIELD_B[f] * (dl / avg_dl);
                     pseudo_tf += FIELD_WEIGHTS[f] * (f64::from(tf_raw) / norm.max(0.15));
-                    if f <= FIELD_TRIGGERS {
-                        matched_in_anchor = true;
-                    } else {
-                        matched_in_prose = true;
-                    }
+                    matched_any_field = true;
                 }
             }
 
             if pseudo_tf > 0.0 {
                 let df = self.df.get(&qh).copied().unwrap_or(1);
                 let idf = self.smooth_idf(df);
-                if matched_in_anchor && df <= max_anchor_df {
-                    anchor_hits += 1;
-                } else if matched_in_prose && df <= max_prose_df {
+                if matched_any_field && df <= max_prose_df {
                     discriminative_prose_hits += 1;
                 }
                 bm25f_sum += idf * (pseudo_tf / (BM25F_K1 + pseudo_tf));
@@ -510,13 +509,13 @@ impl<'a> SkillCorpusIndex<'a> {
             }
         }
 
-        // Universal Coordination Quorum: suppresses incidental description overlap
+        // Universal Coordination Quorum: suppresses incidental overlap across long prompts
         if anchor_hits == 0 {
             if discriminative_prose_hits < 2 {
                 return 0.0;
             }
-            // Pivoted sublinear query-length normalization for prose-only matches: prevents 50-word
-            // coding prompts from accumulating accidental boilerplate score on large 20KB skill manuals.
+            // Pivoted sublinear query-length normalization for non-anchor matches: prevents 50-500 word
+            // coding prompts from accumulating accidental boilerplate score on unrelated skills.
             let q_len_norm = ((unique_q_stems.len() as f64) / 5.0).max(1.0).sqrt();
             bm25f_sum /= q_len_norm;
         }

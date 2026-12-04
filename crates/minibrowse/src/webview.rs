@@ -4555,9 +4555,35 @@ unsafe fn handle_webkit_command(state: &mut WebKitActorState, cmd: WebKitActorCm
                 } else {
                     let _ = reply.send(Err("Invalid NUL byte in data URL".to_string()));
                 }
-            } else if let Ok(c_url) = CString::new(url) {
-                state.pending_loads.push((webview, reply));
-                (state.api.webkit_web_view_load_uri)(webview, c_url.as_ptr());
+            } else if let Ok(c_url) = CString::new(url.as_str()) {
+                // Same-document `#fragment` anchor navigation (e.g. `http://127.0.0.1:5173/` ->
+                // `http://127.0.0.1:5173/#get-started`) scrolls in-page without firing WebKit's
+                // `WEBKIT_LOAD_FINISHED` signal. Pushing onto `pending_loads` would hang until the
+                // 20s CDP timeout and force a cold browser restart — reply immediately instead.
+                let is_same_doc_fragment = if url.contains('#') {
+                    let cur_ptr = (state.api.webkit_web_view_get_uri)(webview);
+                    if !cur_ptr.is_null() {
+                        let cur_uri = CStr::from_ptr(cur_ptr).to_string_lossy();
+                        let cur_base = cur_uri
+                            .split('#')
+                            .next()
+                            .unwrap_or("")
+                            .trim_end_matches('/');
+                        let next_base = url.split('#').next().unwrap_or("").trim_end_matches('/');
+                        !cur_base.is_empty() && cur_base == next_base
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if is_same_doc_fragment {
+                    (state.api.webkit_web_view_load_uri)(webview, c_url.as_ptr());
+                    let _ = reply.send(Ok(json!({ "frameId": "main", "gear": 1 })));
+                } else {
+                    state.pending_loads.push((webview, reply));
+                    (state.api.webkit_web_view_load_uri)(webview, c_url.as_ptr());
+                }
             } else {
                 let _ = reply.send(Err("Invalid URL containing NUL byte".to_string()));
             }

@@ -504,7 +504,6 @@ impl<'a> App<'a> {
                             .config
                             .toggle_favorite_model(&target_prov, &target_model);
                         let _ = self.config.save(Some(&self.workspace_root));
-                        let _ = self.config.save(None);
                         models[real_idx].description = if added {
                             Some("[fav]".to_string())
                         } else {
@@ -734,7 +733,6 @@ impl<'a> App<'a> {
                     self.config.ui.turn_summary_position = next_pos.as_str().to_string();
                     *ui_prefs = self.config.ui.clone();
                     let _ = self.config.save(Some(&self.workspace_root));
-                    let _ = self.config.save(None);
                     self.toasts.push(
                         crate::ui::ToastKind::Success,
                         "Turn Summary Placement Updated",
@@ -750,7 +748,6 @@ impl<'a> App<'a> {
                     self.config.ui.turn_summary_position = prev_pos.as_str().to_string();
                     *ui_prefs = self.config.ui.clone();
                     let _ = self.config.save(Some(&self.workspace_root));
-                    let _ = self.config.save(None);
                     self.toasts.push(
                         crate::ui::ToastKind::Success,
                         "Turn Summary Placement Updated",
@@ -766,7 +763,6 @@ impl<'a> App<'a> {
                     self.config.ui.doctor_anim_style = next_anim.as_str().to_string();
                     *ui_prefs = self.config.ui.clone();
                     let _ = self.config.save(Some(&self.workspace_root));
-                    let _ = self.config.save(None);
                     self.toasts.push(
                         crate::ui::ToastKind::Success,
                         "MiniDoctor Animation Updated",
@@ -785,7 +781,6 @@ impl<'a> App<'a> {
                     self.config.ui.doctor_anim_style = prev_anim.as_str().to_string();
                     *ui_prefs = self.config.ui.clone();
                     let _ = self.config.save(Some(&self.workspace_root));
-                    let _ = self.config.save(None);
                     self.toasts.push(
                         crate::ui::ToastKind::Success,
                         "MiniDoctor Animation Updated",
@@ -1025,18 +1020,9 @@ impl<'a> App<'a> {
                                 *active_theme_id = chosen_id;
                                 *ui_prefs = self.config.ui.clone();
 
-                                // Persist to configuration file (workspace and global)
+                                // Persist to configuration file (global + local workspace if present)
                                 if let Err(e) = self.config.save(Some(&self.workspace_root)) {
-                                    tracing::warn!(
-                                        "Failed to save theme setting to workspace config: {}",
-                                        e
-                                    );
-                                }
-                                if let Err(e) = self.config.save(None) {
-                                    tracing::warn!(
-                                        "Failed to save theme setting to global config: {}",
-                                        e
-                                    );
+                                    tracing::warn!("Failed to save theme setting to config: {}", e);
                                 }
 
                                 self.toasts.push_status(format!(
@@ -1057,16 +1043,10 @@ impl<'a> App<'a> {
                                 *active_animation_id = chosen_id;
                                 *ui_prefs = self.config.ui.clone();
 
-                                // Persist to configuration file (workspace and global)
+                                // Persist to configuration file (global + local workspace if present)
                                 if let Err(e) = self.config.save(Some(&self.workspace_root)) {
                                     tracing::warn!(
-                                        "Failed to save animation setting to workspace config: {}",
-                                        e
-                                    );
-                                }
-                                if let Err(e) = self.config.save(None) {
-                                    tracing::warn!(
-                                        "Failed to save animation setting to global config: {}",
+                                        "Failed to save animation setting to config: {}",
                                         e
                                     );
                                 }
@@ -1088,16 +1068,10 @@ impl<'a> App<'a> {
                                 *active_todo_style = chosen_id;
                                 *ui_prefs = self.config.ui.clone();
 
-                                // Persist to configuration file (workspace and global)
+                                // Persist to configuration file (global + local workspace if present)
                                 if let Err(e) = self.config.save(Some(&self.workspace_root)) {
                                     tracing::warn!(
-                                        "Failed to save todo_style setting to workspace config: {}",
-                                        e
-                                    );
-                                }
-                                if let Err(e) = self.config.save(None) {
-                                    tracing::warn!(
-                                        "Failed to save todo_style setting to global config: {}",
+                                        "Failed to save todo_style setting to config: {}",
                                         e
                                     );
                                 }
@@ -1119,16 +1093,10 @@ impl<'a> App<'a> {
                                 *active_swarm_style = chosen_id;
                                 *ui_prefs = self.config.ui.clone();
 
-                                // Persist to configuration file (workspace and global)
+                                // Persist to configuration file (global + local workspace if present)
                                 if let Err(e) = self.config.save(Some(&self.workspace_root)) {
                                     tracing::warn!(
-                                        "Failed to save swarm style setting to workspace config: {}",
-                                        e
-                                    );
-                                }
-                                if let Err(e) = self.config.save(None) {
-                                    tracing::warn!(
-                                        "Failed to save swarm style setting to global config: {}",
+                                        "Failed to save swarm style setting to config: {}",
                                         e
                                     );
                                 }
@@ -1150,16 +1118,10 @@ impl<'a> App<'a> {
                                 *active_toast_style = chosen_id.clone();
                                 *ui_prefs = self.config.ui.clone();
 
-                                // Persist to configuration file (workspace and global)
+                                // Persist to configuration file (global + local workspace if present)
                                 if let Err(e) = self.config.save(Some(&self.workspace_root)) {
                                     tracing::warn!(
-                                        "Failed to save toast style setting to workspace config: {}",
-                                        e
-                                    );
-                                }
-                                if let Err(e) = self.config.save(None) {
-                                    tracing::warn!(
-                                        "Failed to save toast style setting to global config: {}",
+                                        "Failed to save toast style setting to config: {}",
                                         e
                                     );
                                 }
@@ -1186,13 +1148,7 @@ impl<'a> App<'a> {
 
                                 if let Err(e) = self.config.save(Some(&self.workspace_root)) {
                                     tracing::warn!(
-                                        "Failed to save toast_symbols setting to workspace config: {}",
-                                        e
-                                    );
-                                }
-                                if let Err(e) = self.config.save(None) {
-                                    tracing::warn!(
-                                        "Failed to save toast_symbols setting to global config: {}",
+                                        "Failed to save toast_symbols setting to config: {}",
                                         e
                                     );
                                 }
@@ -1220,13 +1176,7 @@ impl<'a> App<'a> {
 
                                 if let Err(e) = self.config.save(Some(&self.workspace_root)) {
                                     tracing::warn!(
-                                        "Failed to save activity_style setting to workspace config: {}",
-                                        e
-                                    );
-                                }
-                                if let Err(e) = self.config.save(None) {
-                                    tracing::warn!(
-                                        "Failed to save activity_style setting to global config: {}",
+                                        "Failed to save activity_style setting to config: {}",
                                         e
                                     );
                                 }
@@ -1254,13 +1204,7 @@ impl<'a> App<'a> {
 
                                 if let Err(e) = self.config.save(Some(&self.workspace_root)) {
                                     tracing::warn!(
-                                        "Failed to save menu_style setting to workspace config: {}",
-                                        e
-                                    );
-                                }
-                                if let Err(e) = self.config.save(None) {
-                                    tracing::warn!(
-                                        "Failed to save menu_style setting to global config: {}",
+                                        "Failed to save menu_style setting to config: {}",
                                         e
                                     );
                                 }
@@ -1288,7 +1232,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1319,7 +1262,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 let target_lbl = status_bar_target.label();
                                 self.toasts.push(
@@ -1345,7 +1287,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1368,7 +1309,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1393,7 +1333,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1417,7 +1356,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1441,7 +1379,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1466,7 +1403,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1488,7 +1424,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1513,7 +1448,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1538,7 +1472,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1560,7 +1493,6 @@ impl<'a> App<'a> {
                                 *ui_prefs = self.config.ui.clone();
 
                                 let _ = self.config.save(Some(&self.workspace_root));
-                                let _ = self.config.save(None);
 
                                 self.toasts.push(
                                     crate::ui::ToastKind::Success,
@@ -1586,7 +1518,6 @@ impl<'a> App<'a> {
                                         self.config.ui.nerd_font_pua,
                                     );
                                     let _ = self.config.save(Some(&self.workspace_root));
-                                    let _ = self.config.save(None);
 
                                     let state_str = if now_shown { "shown" } else { "hidden" };
                                     self.toasts.push(

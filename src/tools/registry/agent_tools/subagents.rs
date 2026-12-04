@@ -501,8 +501,14 @@ pub(crate) async fn execute_await_workers_with_default_mode(
     let raw_timeout_secs = param::opt_u64(args, "timeout_secs")
         .or_else(|| param::opt_u64(args, "duration_seconds"))
         .unwrap_or(app_cfg.agent.minipub.inactivity_timeout_secs);
+    let awaiting_reviewer_gate = pool.snapshot_subagents().into_iter().any(|s| {
+        s.role == crate::agent::subagent::SubagentRole::Reviewer
+            && s.state.is_active()
+            && (target_ids.is_empty() || target_ids.iter().any(|t| t == &s.id))
+    });
+    let async_cap_secs = if awaiting_reviewer_gate { 15 } else { 3 };
     let timeout_secs = if async_nonblocking {
-        raw_timeout_secs.min(3)
+        raw_timeout_secs.min(async_cap_secs)
     } else {
         raw_timeout_secs
     };
@@ -511,9 +517,18 @@ pub(crate) async fn execute_await_workers_with_default_mode(
         .await_workers(&target_ids, wait_mode, timeout_secs)
         .await;
     if async_nonblocking && pool.active_worker_count() > 0 {
-        out.push_str(
-            "\n⏳ **Async Non-Blocking Mode:** MiniPub worker(s) are still running in `minitask`. Do **NOT** call `await` again in a loop — conclude your turn concisely now so the TUI remains responsive; `minicode` will automatically wake you via Boomerang notification as soon as they finish.",
-        );
+        let cap_note = if raw_timeout_secs > timeout_secs {
+            format!(
+                " (check window capped at {}s instead of {}s to keep the TUI responsive)",
+                timeout_secs, raw_timeout_secs
+            )
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "\n⏳ **Async Non-Blocking Mode:** MiniPub worker(s) are still running in `minitask`{}. Do **NOT** call `await` again in a loop and do **NOT** call `archive_plan` while a Reviewer is running — conclude your turn concisely now; `minicode` will automatically wake you via Boomerang notification as soon as they finish.",
+            cap_note
+        ));
     }
     Ok(out)
 }

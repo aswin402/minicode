@@ -406,6 +406,12 @@ pub async fn run_sleep_cycle_with_store(store: &VaultStore, opts: SleepOptions) 
 
         let mut ops = Vec::new();
         for g in scope_gotchas.into_iter().take(MAX_OPS_PER_STEP) {
+            // Prevent cross-workspace memory leakage: skip global gotchas that reference concrete
+            // workspace source paths (e.g. `src/components/sections/SwarmDag.tsx`) belonging to an
+            // unrelated repository when none of those cited files exist in `workspace_root`.
+            if gotcha_cites_foreign_workspace_paths(workspace_root, g) {
+                continue;
+            }
             let bullet = format!(
                 "- **{}** (seen {}x): {} — Fix: {}",
                 crate::utils::strings::truncate_ellipsis(&g.trigger, 100),
@@ -804,6 +810,86 @@ pub(crate) fn is_immutable_upstream_or_core_skill(skill: &VaultSkill) -> bool {
     skill.kind() == crate::vault::models::SkillKind::Core || is_doc_prefix || is_doc_path
 }
 
+/// Returns `true` when a `GlobalGotcha` cites concrete workspace-relative source file paths
+/// (e.g. `src/components/sections/SwarmDag.tsx`) and **none** of those cited paths exist inside
+/// `workspace_root`, preventing repo-specific pitfalls from leaking across unrelated projects.
+#[must_use]
+pub(crate) fn gotcha_cites_foreign_workspace_paths(
+    workspace_root: &Path,
+    gotcha: &crate::vault::models::GlobalGotcha,
+) -> bool {
+    let mut cited_paths: Vec<String> = Vec::new();
+    for field in [
+        &gotcha.trigger,
+        &gotcha.failed_attempt,
+        &gotcha.verified_fix,
+    ] {
+        for raw_tok in field.split_whitespace() {
+            let trimmed = raw_tok.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ',' | ';' | '.' | ':'
+                )
+            });
+            // Strip optional `:line` / `:line:col` suffix
+            let path_part = trimmed
+                .split_once(':')
+                .map(|(p, _)| p)
+                .unwrap_or(trimmed)
+                .trim_start_matches("./");
+            if !path_part.contains('/') || path_part.contains("://") {
+                continue;
+            }
+            let has_code_root = [
+                "src/",
+                "app/",
+                "pages/",
+                "components/",
+                "crates/",
+                "lib/",
+                "pkg/",
+                "cmd/",
+                "tests/",
+                "packages/",
+                "server/",
+                "client/",
+            ]
+            .iter()
+            .any(|prefix| path_part.starts_with(prefix));
+            let has_code_ext = Path::new(path_part)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "rs" | "ts"
+                            | "tsx"
+                            | "js"
+                            | "jsx"
+                            | "mjs"
+                            | "cjs"
+                            | "py"
+                            | "go"
+                            | "vue"
+                            | "svelte"
+                            | "css"
+                            | "scss"
+                            | "html"
+                    )
+                });
+            if has_code_root && has_code_ext && !cited_paths.iter().any(|p| p == path_part) {
+                cited_paths.push(path_part.to_string());
+            }
+        }
+    }
+    if cited_paths.is_empty() {
+        return false;
+    }
+    !cited_paths
+        .iter()
+        .any(|rel| workspace_root.join(rel).exists())
+}
+
 fn tokenize_heading_words(heading: &str) -> std::collections::HashSet<String> {
     heading
         .chars()
@@ -921,5 +1007,52 @@ mod sleep_guard_tests {
         assert!(!scope_matches_workspace_stack("Rust/Tokio", &react_ws));
         assert!(scope_matches_workspace_stack("TypeScript/React", &react_ws));
         assert!(scope_matches_workspace_stack("tailwind-v4", &react_ws));
+    }
+
+    #[test]
+    fn test_minitest7_gotcha_foreign_workspace_paths_guard_blocks_cross_repo_leakage() {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(ws.path().join("src/components/sections")).unwrap();
+        std::fs::write(
+            ws.path().join("src/components/sections/Hero.tsx"),
+            "export function Hero() { return null; }\n",
+        )
+        .unwrap();
+
+        let foreign = crate::vault::models::GlobalGotcha {
+            id: "g1".to_string(),
+            trigger: "TS2322 in src/components/sections/SwarmDag.tsx".to_string(),
+            context_scope: "TypeScript/React".to_string(),
+            failed_attempt: "Mid-turn failure on src/components/sections/dagData.ts".to_string(),
+            verified_fix: "Updated src/components/sections/SwarmDag.tsx:14".to_string(),
+            created_at: "2026-12-03T00:00:00Z".to_string(),
+            occurrence_count: 2,
+        };
+        assert!(
+            gotcha_cites_foreign_workspace_paths(ws.path(), &foreign),
+            "Global gotcha citing nonexistent SwarmDag.tsx/dagData.ts must be rejected as foreign"
+        );
+
+        let local = crate::vault::models::GlobalGotcha {
+            id: "g2".to_string(),
+            trigger: "ESLint error in src/components/sections/Hero.tsx".to_string(),
+            context_scope: "TypeScript/React".to_string(),
+            failed_attempt: "Called setState synchronously in Hero.tsx".to_string(),
+            verified_fix: "Moved state update into event callback".to_string(),
+            created_at: "2026-12-03T00:00:00Z".to_string(),
+            occurrence_count: 2,
+        };
+        assert!(!gotcha_cites_foreign_workspace_paths(ws.path(), &local));
+
+        let generic = crate::vault::models::GlobalGotcha {
+            id: "g3".to_string(),
+            trigger: "react-hooks/set-state-in-effect".to_string(),
+            context_scope: "TypeScript/React".to_string(),
+            failed_attempt: "Synchronous setState inside useEffect".to_string(),
+            verified_fix: "Compute derived state during render or in an event handler".to_string(),
+            created_at: "2026-12-03T00:00:00Z".to_string(),
+            occurrence_count: 2,
+        };
+        assert!(!gotcha_cites_foreign_workspace_paths(ws.path(), &generic));
     }
 }
