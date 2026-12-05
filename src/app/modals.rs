@@ -152,6 +152,7 @@ impl<'a> App<'a> {
                             let rel = st.release.clone();
                             st.phase = UpdateModalPhase::Running {
                                 stage_label: "Preparing pre-update backup...".to_string(),
+                                progress_pct: 8,
                                 started_at: std::time::Instant::now(),
                             };
                             tokio::spawn(async move {

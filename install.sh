@@ -89,6 +89,54 @@ else
     RAMP_0="" RAMP_1="" RAMP_2="" RAMP_3="" RAMP_4="" RAMP_5="" RAMP_6=""
 fi
 
+RAMP_WAVE=("$RAMP_0" "$RAMP_1" "$RAMP_2" "$RAMP_3" "$RAMP_4" "$RAMP_5" "$RAMP_6" "$RAMP_5" "$RAMP_4" "$RAMP_3" "$RAMP_2" "$RAMP_1")
+BRAND_M_R0=("█" "█" "█" "█" "▄" " " " " " " "▄" "█" "█" "█" "█")
+BRAND_M_R1=("█" "█" "█" "█" "▀" "█" "█" "█" "▀" "█" "█" "█" "█")
+BRAND_M_R2=("█" "█" "█" " " " " " " "▀" " " " " " " "█" "█" "█")
+SPINNER_FRAMES=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
+
+print_brand_lockup() {
+    local tick="${1:-0}"
+    local subtitle="${2:-Universal Installer}"
+    local meta_line="${3:-Build better, with AI}"
+    local wave_len="${#RAMP_WAVE[@]}"
+    local title="MiniCode"
+    local row_idx col ch color out
+    local -a row_cells=()
+
+    for row_idx in 0 1 2; do
+        case "$row_idx" in
+            0) row_cells=("${BRAND_M_R0[@]}") ;;
+            1) row_cells=("${BRAND_M_R1[@]}") ;;
+            *) row_cells=("${BRAND_M_R2[@]}") ;;
+        esac
+        out="  "
+        for (( col = 0; col < ${#row_cells[@]}; col++ )); do
+            ch="${row_cells[$col]}"
+            if [ "$ch" = " " ]; then
+                out+=" "
+            else
+                color="${RAMP_WAVE[$(( (col / 2 + row_idx + wave_len - (tick % wave_len)) % wave_len ))]}"
+                out+="${color}${ch}"
+            fi
+        done
+        out+="${RESET}   "
+        if [ "$row_idx" -eq 0 ]; then
+            for (( col = 0; col < ${#title}; col++ )); do
+                ch="${title:$col:1}"
+                color="${RAMP_WAVE[$(( ((16 + col) / 2 + wave_len - (tick % wave_len)) % wave_len ))]}"
+                out+="${BOLD}${color}${ch}"
+            done
+            out+="${RESET}"
+        elif [ "$row_idx" -eq 1 ]; then
+            out+="${TEXT}${subtitle}${RESET}"
+        else
+            out+="${MUTED}${meta_line}${RESET}"
+        fi
+        printf "%b\n" "$out"
+    done
+}
+
 render_progress_bar() {
     local pct="$1"
     local width=28
@@ -115,15 +163,8 @@ render_progress_bar() {
     printf "%b" "$bar"
 }
 
-printf "%b" "${PURPLE}${BOLD}"
-cat <<'BANNER'
-   /\_/\     ___ ___                           _
-  ( o.o )   |   Y   | _   ___  _   ___  ___  _| | ___
-   > ^ <    |.      || | |   || | |  _|| . || . || -_|
-            |. \_/  ||_| |_|_||_| |___||___||___||___|
-BANNER
-printf "%b\n" "${RESET}"
-printf "  %b⚡ Installing minicode (%s)%b\n" "${CYAN}" "${REPO}" "${RESET}"
+printf "\n"
+print_brand_lockup 0 "Universal Installer (${REPO})" "Build better, with AI"
 printf "  %b────────────────────────────────────────────────────%b\n" "${BORDER}" "${RESET}"
 
 START_SEC=$(date +%s)
@@ -261,13 +302,45 @@ if ! command -v curl >/dev/null 2>&1; then
     exit 1
 fi
 
-BAR_40=$(render_progress_bar 40)
-printf "  %bDownload     %b %b  %b 40%%%b %b(%s)%b\n" "${MUTED}" "${RESET}" "$BAR_40" "${TEXT}${BOLD}" "${RESET}" "${MUTED}" "${ASSET_NAME}" "${RESET}"
-
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-if ! curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$ASSET_NAME"; then
+DL_OK=0
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$ASSET_NAME" &
+    DL_PID=$!
+    DL_TICK=0
+    while kill -0 "$DL_PID" 2>/dev/null; do
+        DL_PCT=$(( 18 + (DL_TICK * 3) ))
+        if [ "$DL_PCT" -gt 68 ]; then DL_PCT=68; fi
+        DL_BAR=$(render_progress_bar "$DL_PCT")
+        DL_SPIN="${SPINNER_FRAMES[$(( DL_TICK % 10 ))]}"
+        printf "\r\033[2K  %b%s%b %b  %b%3d%%%b %bDownloading %s...%b" \
+            "${PURPLE}" "$DL_SPIN" "${RESET}" "$DL_BAR" "${TEXT}${BOLD}" "$DL_PCT" "${RESET}" "${MUTED}" "${ASSET_NAME}" "${RESET}"
+        DL_TICK=$(( DL_TICK + 1 ))
+        sleep 0.1
+    done
+    set +e
+    wait "$DL_PID"
+    DL_RC=$?
+    set -e
+    if [ "$DL_RC" -eq 0 ]; then
+        DL_OK=1
+        BAR_68=$(render_progress_bar 68)
+        printf "\r\033[2K  %b✓%b %b  %b 68%%%b %bDownloaded %s%b\n" \
+            "${GREEN}${BOLD}" "${RESET}" "$BAR_68" "${TEXT}${BOLD}" "${RESET}" "${MUTED}" "${ASSET_NAME}" "${RESET}"
+    else
+        printf "\r\033[2K"
+    fi
+else
+    BAR_40=$(render_progress_bar 40)
+    printf "  %bDownload     %b %b  %b 40%%%b %b(%s)%b\n" "${MUTED}" "${RESET}" "$BAR_40" "${TEXT}${BOLD}" "${RESET}" "${MUTED}" "${ASSET_NAME}" "${RESET}"
+    if curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$ASSET_NAME"; then
+        DL_OK=1
+    fi
+fi
+
+if [ "$DL_OK" -ne 1 ]; then
     printf "  %b⚠ Prebuilt archive not yet published for %s (%s).%b\n" "${YELLOW}" "${TARGET}" "${LATEST_TAG}" "${RESET}"
     build_from_source
 fi

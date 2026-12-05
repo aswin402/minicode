@@ -10,29 +10,85 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PKG_VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' "$SCRIPT_DIR/Cargo.toml" 2>/dev/null || echo "0.7.0")"
+
 # ── minicode Official Aura Dark Palette (from src/ui/theme.rs) ────────────────
-BOLD="\033[1m"
-DIM="\033[2m"
-RESET="\033[0m"
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    BOLD="\033[1m"
+    DIM="\033[2m"
+    RESET="\033[0m"
 
-PURPLE="\033[38;2;162;119;255m"   # #a277ff (Aura Purple — brand_accent)
-GREEN="\033[38;2;97;255;202m"     # #61ffca (Aura Mint Green — success)
-CYAN="\033[38;2;130;226;255m"     # #82e2ff (Aura Cyan — info)
-YELLOW="\033[38;2;255;202;133m"   # #ffca85 (Aura Warm Orange — warning)
-RED="\033[38;2;255;103;103m"      # #ff6767 (Aura Coral Red — destructive)
-PINK="\033[38;2;246;148;255m"     # #f694ff (Aura Pink — highlight)
-TEXT="\033[38;2;237;236;238m"     # #edecee (Aura Bright — text_primary)
-MUTED="\033[38;2;138;138;147m"    # #8a8a93 (Aura Comment — muted)
-BORDER="\033[38;2;61;55;94m"      # #3d375e (Aura Line — border)
+    PURPLE="\033[38;2;162;119;255m"   # #a277ff (Aura Purple — brand_accent)
+    GREEN="\033[38;2;97;255;202m"     # #61ffca (Aura Mint Green — success)
+    CYAN="\033[38;2;130;226;255m"     # #82e2ff (Aura Cyan — info)
+    YELLOW="\033[38;2;255;202;133m"   # #ffca85 (Aura Warm Orange — warning)
+    RED="\033[38;2;255;103;103m"      # #ff6767 (Aura Coral Red — destructive)
+    PINK="\033[38;2;246;148;255m"     # #f694ff (Aura Pink — highlight)
+    TEXT="\033[38;2;237;236;238m"     # #edecee (Aura Bright — text_primary)
+    MUTED="\033[38;2;138;138;147m"    # #8a8a93 (Aura Comment — muted)
+    BORDER="\033[38;2;61;55;94m"      # #3d375e (Aura Line — border)
 
-# Aura Progress Bar Gradient (Purple #a277ff -> Pink #f694ff -> Cyan #82e2ff -> Mint #61ffca)
-RAMP_0="\033[38;2;162;119;255m"
-RAMP_1="\033[38;2;195;130;255m"
-RAMP_2="\033[38;2;246;148;255m"
-RAMP_3="\033[38;2;188;187;255m"
-RAMP_4="\033[38;2;130;226;255m"
-RAMP_5="\033[38;2;113;240;228m"
-RAMP_6="\033[38;2;97;255;202m"
+    # Aura Progress Bar & Brand Wave Gradient (Purple -> Pink -> Cyan -> Mint)
+    RAMP_0="\033[38;2;162;119;255m"
+    RAMP_1="\033[38;2;195;130;255m"
+    RAMP_2="\033[38;2;246;148;255m"
+    RAMP_3="\033[38;2;188;187;255m"
+    RAMP_4="\033[38;2;130;226;255m"
+    RAMP_5="\033[38;2;113;240;228m"
+    RAMP_6="\033[38;2;97;255;202m"
+else
+    BOLD="" DIM="" RESET="" PURPLE="" GREEN="" CYAN="" YELLOW="" RED="" PINK="" TEXT="" MUTED="" BORDER=""
+    RAMP_0="" RAMP_1="" RAMP_2="" RAMP_3="" RAMP_4="" RAMP_5="" RAMP_6=""
+fi
+RAMP_WAVE=("$RAMP_0" "$RAMP_1" "$RAMP_2" "$RAMP_3" "$RAMP_4" "$RAMP_5" "$RAMP_6" "$RAMP_5" "$RAMP_4" "$RAMP_3" "$RAMP_2" "$RAMP_1")
+BRAND_M_R0=("█" "█" "█" "█" "▄" " " " " " " "▄" "█" "█" "█" "█")
+BRAND_M_R1=("█" "█" "█" "█" "▀" "█" "█" "█" "▀" "█" "█" "█" "█")
+BRAND_M_R2=("█" "█" "█" " " " " " " "▀" " " " " " " "█" "█" "█")
+
+# Renders the unified 3-line geometric M lockup with traveling Aura theme wave (UTF-8 & LC_ALL=C safe)
+print_brand_lockup() {
+    local tick="${1:-0}"
+    local subtitle="${2:-Safe Global Updater}"
+    local meta_line="${3:-minicode v${PKG_VERSION}}"
+    local eol="${4:-}"
+    local wave_len="${#RAMP_WAVE[@]}"
+    local title="MiniCode"
+    local row_idx col ch color out
+    local -a row_cells=()
+
+    for row_idx in 0 1 2; do
+        case "$row_idx" in
+            0) row_cells=("${BRAND_M_R0[@]}") ;;
+            1) row_cells=("${BRAND_M_R1[@]}") ;;
+            *) row_cells=("${BRAND_M_R2[@]}") ;;
+        esac
+        out="  "
+        for (( col = 0; col < ${#row_cells[@]}; col++ )); do
+            ch="${row_cells[$col]}"
+            if [ "$ch" = " " ]; then
+                out+=" "
+            else
+                color="${RAMP_WAVE[$(( (col / 2 + row_idx + wave_len - (tick % wave_len)) % wave_len ))]}"
+                out+="${color}${ch}"
+            fi
+        done
+        out+="${RESET}   "
+        if [ "$row_idx" -eq 0 ]; then
+            for (( col = 0; col < ${#title}; col++ )); do
+                ch="${title:$col:1}"
+                color="${RAMP_WAVE[$(( ((16 + col) / 2 + wave_len - (tick % wave_len)) % wave_len ))]}"
+                out+="${BOLD}${color}${ch}"
+            done
+            out+="${RESET} ${MUTED}v${PKG_VERSION}${RESET}"
+        elif [ "$row_idx" -eq 1 ]; then
+            out+="${TEXT}${subtitle}${RESET}"
+        else
+            out+="${MUTED}${meta_line}${RESET}"
+        fi
+        printf "%b%b\n" "$out" "$eol"
+    done
+}
 
 # 6-row age-fading palettes in Aura Dark tones
 YLW_FADE=(
@@ -52,14 +108,9 @@ GRN_FADE=(
     "\033[38;2;61;72;94m"
 )
 
-echo -e "${PURPLE}${BOLD}"
-echo "   ___ ___                           _     "
-echo "  |   Y   | _   ___  _   ___  ___  _| | ___ "
-echo "  |.      || | |   || | |  _|| . || . || -_|"
-echo "  |. \\_/  ||_| |_|_||_| |___||___||___||___|"
-echo -e "${RESET}"
-echo -e "  ${CYAN}🔄  Initializing minicode Safe Global Updater...${RESET}"
-echo -e "  ${BORDER}────────────────────────────────────────${RESET}"
+echo ""
+print_brand_lockup 0 "Safe Global Updater" "Build better, with AI"
+echo -e "  ${BORDER}────────────────────────────────────────────────────${RESET}"
 
 SPINNER_FRAMES=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
 NOW_MS=0
@@ -252,8 +303,8 @@ run_cargo_pretty_build() {
     if [ "$max_active" -lt 1 ]; then max_active=1; fi
     if [ "$max_active" -gt 6 ]; then max_active=6; fi
 
-    # Dynamic viewport height: max_active rows for Compiling + 6 rows for Compiled + 6 header/bar/spacer lines
-    local viewport_lines=$(( max_active + 12 ))
+    # Dynamic viewport height: 4 lines animated M lockup + max_active Compiling + 6 Compiled + 6 header/bar/spacer
+    local viewport_lines=$(( max_active + 16 ))
     if [ "$is_tty" = true ]; then
         local l=0
         while [ "$l" -lt "$viewport_lines" ]; do
@@ -268,7 +319,7 @@ run_cargo_pretty_build() {
     local last_reported_pct=-1
     local last_fresh_crate=""
     local in_root_crate=false
-    local root_ver="v0.4.2"
+    local root_ver="v${PKG_VERSION}"
     local root_phase="resolving dependency graph..."
     local root_stage_start_ms="$start_ms"
     local root_stage_base_pct=35
@@ -456,6 +507,8 @@ run_cargo_pretty_build() {
 
             if [ "$is_tty" = true ]; then
                 printf "\033[%dA" "$viewport_lines"
+                print_brand_lockup "$spin_tick" "Building & Installing Update" "Build better, with AI" "\033[K"
+                printf "\033[K\n"
                 printf "  ${PURPLE}${BOLD}Compiling${RESET} ${MUTED}• %s${RESET}\033[K\n" "$root_phase"
                 local r=0
                 while [ "$r" -lt "$max_active" ]; do
@@ -581,7 +634,6 @@ run_cargo_pretty_build() {
     return 0
 }
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 INSTALL_DIR="${HOME}/.local/bin"

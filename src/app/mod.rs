@@ -591,7 +591,6 @@ impl<'a> App<'a> {
         });
 
         let mut scheduler = crate::ui::FrameScheduler::new();
-        let ui_start = Instant::now();
 
         // Spawn non-blocking background GitHub Release check (6h cached, zero startup delay, fails open offline)
         let (update_check_tx, mut update_check_rx) =
@@ -626,7 +625,7 @@ impl<'a> App<'a> {
                             workspace: &self.workspace_root,
                             provider: &self.config.provider.default,
                             model: &self.config.provider.model,
-                            elapsed_ms: ui_start.elapsed().as_millis() as u64,
+                            elapsed_ms: crate::ui::brand::wave_elapsed_ms(),
                         };
                         crate::ui::render_welcome_screen(
                             frame,
@@ -878,6 +877,7 @@ impl<'a> App<'a> {
             let pool_opt = crate::agent::subagent::try_get_global_subagent_pool();
             let is_animating = self.is_working
                 || self.timeline.is_empty()
+                || self.timeline.is_brand_header_visible()
                 || self.timeline.has_open_thought()
                 || pool_opt.is_some_and(|p| p.active_worker_count() > 0)
                 || self.modal.has_live_animation();
@@ -1003,8 +1003,15 @@ impl<'a> App<'a> {
                         update_check_pending = false;
                         if let Ok(Some(release)) = res {
                             if !self.modal.is_active() && !self.is_working {
+                                let spinner_style =
+                                    crate::ui::animation::SpinnerStyle::from_id(
+                                        &self.config.ui.animation,
+                                    );
                                 self.modal = ModalState::UpdatePrompt(
-                                    crate::ui::modals::update_prompt::UpdatePromptModalState::new(release),
+                                    crate::ui::modals::update_prompt::UpdatePromptModalState::new(
+                                        release,
+                                        spinner_style,
+                                    ),
                                 );
                             } else {
                                 self.toasts.push(
@@ -1022,35 +1029,6 @@ impl<'a> App<'a> {
                     // Live self-update progress updates (Backup -> Download -> SHA-256 -> Install -> Restart)
                     Some(prog) = self.update_progress_rx.recv() => {
                         match prog {
-                            crate::update::UpdateProgress::BackingUp(msg)
-                            | crate::update::UpdateProgress::Downloading(msg) => {
-                                if let ModalState::UpdatePrompt(ref mut st) = self.modal {
-                                    if let crate::ui::modals::update_prompt::UpdateModalPhase::Running { ref mut stage_label, .. } = st.phase {
-                                        *stage_label = msg;
-                                    }
-                                }
-                            }
-                            crate::update::UpdateProgress::VerifyingChecksum => {
-                                if let ModalState::UpdatePrompt(ref mut st) = self.modal {
-                                    if let crate::ui::modals::update_prompt::UpdateModalPhase::Running { ref mut stage_label, .. } = st.phase {
-                                        *stage_label = "Verifying SHA-256 integrity checksum...".to_string();
-                                    }
-                                }
-                            }
-                            crate::update::UpdateProgress::Extracting => {
-                                if let ModalState::UpdatePrompt(ref mut st) = self.modal {
-                                    if let crate::ui::modals::update_prompt::UpdateModalPhase::Running { ref mut stage_label, .. } = st.phase {
-                                        *stage_label = "Extracting & smoke-testing new binaries...".to_string();
-                                    }
-                                }
-                            }
-                            crate::update::UpdateProgress::Installing => {
-                                if let ModalState::UpdatePrompt(ref mut st) = self.modal {
-                                    if let crate::ui::modals::update_prompt::UpdateModalPhase::Running { ref mut stage_label, .. } = st.phase {
-                                        *stage_label = "Atomically swapping binaries & preparing restart...".to_string();
-                                    }
-                                }
-                            }
                             crate::update::UpdateProgress::Complete { restart_binary, .. } => {
                                 crate::dev::registry::kill_all_sync();
                                 self.restart_after_update = Some(restart_binary);
@@ -1061,6 +1039,21 @@ impl<'a> App<'a> {
                                     st.phase = crate::ui::modals::update_prompt::UpdateModalPhase::Failed {
                                         message: err_msg,
                                     };
+                                }
+                            }
+                            other => {
+                                if let Some((pct, label)) = crate::ui::brand::describe_update_progress(&other) {
+                                    if let ModalState::UpdatePrompt(ref mut st) = self.modal {
+                                        if let crate::ui::modals::update_prompt::UpdateModalPhase::Running {
+                                            ref mut stage_label,
+                                            ref mut progress_pct,
+                                            ..
+                                        } = st.phase
+                                        {
+                                            *stage_label = label;
+                                            *progress_pct = pct;
+                                        }
+                                    }
                                 }
                             }
                         }

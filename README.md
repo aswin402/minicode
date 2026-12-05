@@ -86,7 +86,7 @@
 | **Runtime MCP & Sandbox Shield** | Canonical FNV-1a schema rug-pull pinning, SSRF/pipe-to-shell MCP config audit, untrusted output isolation, Linux Landlock sandbox, git worktrees, and atomic `/undo` transactions |
 | **Polyglot CodeGraph & Swarms** | Tree-sitter AST RepoMap + bi-temporal `petgraph` code graph, 14-role `MiniPubs` specialist swarms with closed-loop iterative context retrieval |
 | **45 MiniKit Stacks & Companions** | Rust-native templates (`oxlint`, `oxfmt`, `biome`, `uv`, `ruff`, `pyrefly`, Tailwind v4, `justfile`), **`MiniDoctor`** (44-rule health + SARIF), and **`MiniBrowse`** (two-gear low-RAM browser + CDP/Flutter VM) |
-| **Zen TUI & 30 Themes** | Animated winged-stag ASCII welcome crest sweeping live across the active theme palette, `Aura Dark Plus` OLED default, and a 21-tab `/theme` studio |
+| **Zen TUI & 30 Themes** | Animated geometric `M` welcome lockup sweeping live across the active theme palette, `Aura Dark Plus` OLED default, and a 21-tab `/theme` studio |
 
 ### Built With
 
@@ -216,7 +216,7 @@ minicode update --rollback   # Instantly restore the previous binary & config sn
 flowchart LR
     User["Human (TUI) / CI (--json-stream) / MCP"] --> Main["src/main.rs & src/update.rs"]
     Main --> App["src/app/ (Event Loop & Modals)"]
-    App --> UI["src/ui/ (Timeline, Animated Stag Crest & Themes)"]
+    App --> UI["src/ui/ (Timeline, Animated M Lockup & Themes)"]
     App --> Agent["src/agent/ (Loop, Critic, Lifecycle, Replay, Swarms)"]
     Agent --> Providers["src/agent/providers/ (23 LLMs via rustls)"]
     Agent --> Context["src/context/ (Tree-sitter AST, CodeGraph & CAPC)"]

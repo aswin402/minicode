@@ -1,6 +1,13 @@
 //! Interactive startup self-update prompt modal (`Update Now` / `Later` / `Skip`).
+//!
+//! Shares the unified geometric `M` crest, edge-to-edge traveling theme wave, gradient progress bar
+//! (`crate::ui::brand`), and user's configured `SpinnerStyle` (`crate::ui::animation`).
 
-use crate::ui::animation::BRAILLE_SPINNER_FRAMES;
+use crate::ui::animation::{render_preview_spinner, SpinnerStyle};
+use crate::ui::brand::{
+    render_brand_title, render_lockup_lines, render_tui_progress_bar, wave_elapsed_ms,
+    BRAND_LOCKUP_GAP, BRAND_M_WIDTH, BRAND_NAME,
+};
 use crate::ui::layout_utils::centered_rect_exact;
 use crate::ui::theme::Theme;
 use crate::update::{ReleaseInfo, CURRENT_VERSION};
@@ -17,6 +24,7 @@ pub enum UpdateModalPhase {
     Prompt,
     Running {
         stage_label: String,
+        progress_pct: u8,
         started_at: Instant,
     },
     Failed {
@@ -31,21 +39,18 @@ pub struct UpdatePromptModalState {
     /// `0` = Update Now, `1` = Later, `2` = Skip this version.
     pub selected_action: usize,
     pub phase: UpdateModalPhase,
+    pub spinner_style: SpinnerStyle,
 }
 
 impl UpdatePromptModalState {
     #[must_use]
-    pub fn new(release: ReleaseInfo) -> Self {
+    pub fn new(release: ReleaseInfo, spinner_style: SpinnerStyle) -> Self {
         Self {
             release,
             selected_action: 0,
             phase: UpdateModalPhase::Prompt,
+            spinner_style,
         }
-    }
-
-    #[must_use]
-    pub fn is_running(&self) -> bool {
-        matches!(self.phase, UpdateModalPhase::Running { .. })
     }
 }
 
@@ -55,9 +60,9 @@ pub fn render_update_prompt(
     theme: &Theme,
     state: &UpdatePromptModalState,
 ) {
-    let width = 64u16.min(area.width.saturating_sub(2));
-    let height = 14u16.min(area.height.saturating_sub(2));
-    if width < 28 || height < 8 {
+    let width = 66u16.min(area.width.saturating_sub(2));
+    let height = 18u16.min(area.height.saturating_sub(2));
+    if width < 32 || height < 10 {
         return;
     }
 
@@ -83,18 +88,28 @@ pub fn render_update_prompt(
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // 0: Version jump header
-            Constraint::Length(1), // 1: Safety guarantee (backup + SHA-256)
-            Constraint::Length(1), // 2: Spacer
-            Constraint::Min(3),    // 3: Release notes / live progress / error
-            Constraint::Length(1), // 4: Spacer
-            Constraint::Length(1), // 5: Action buttons
-            Constraint::Length(1), // 6: Key hint footer
+            Constraint::Length(3), // 0: Animated unified M lockup + version jump
+            Constraint::Length(1), // 1: Divider
+            Constraint::Min(4),    // 2: Release notes / live progress bar + spinner / error
+            Constraint::Length(1), // 3: Spacer
+            Constraint::Length(1), // 4: Action buttons
+            Constraint::Length(1), // 5: Key hint footer
         ])
         .split(inner);
 
-    // 0. Version jump header
-    let ver_line = Line::from(vec![
+    // 0. Unified animated geometric M crest + version jump (centered)
+    let elapsed_ms = wave_elapsed_ms();
+    let total_span_w = (BRAND_M_WIDTH + BRAND_LOCKUP_GAP + BRAND_NAME.len()) as f32;
+
+    let mut row0_right = render_brand_title(
+        BRAND_M_WIDTH + BRAND_LOCKUP_GAP,
+        total_span_w,
+        theme,
+        elapsed_ms,
+    );
+    row0_right.push(Span::styled("  Update", Style::default().fg(theme.muted)));
+
+    let row1_right = vec![
         Span::styled(
             format!("v{CURRENT_VERSION}"),
             Style::default().fg(theme.muted),
@@ -106,23 +121,33 @@ pub fn render_update_prompt(
                 .fg(theme.success)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            "  is ready to install",
-            Style::default().fg(theme.text_primary),
-        ),
-    ]);
-    frame.render_widget(
-        Paragraph::new(ver_line).alignment(Alignment::Center),
-        chunks[0],
-    );
+    ];
 
-    // 1. Safety guarantee line
-    let safety = Line::from(vec![Span::styled(
-        "Auto-backs up config, vault & binary · SHA-256 verified · Seamless restart",
+    let row2_right = vec![Span::styled(
+        "Auto-backup · SHA-256 verified · Seamless restart",
         Style::default().fg(theme.muted),
-    )]);
+    )];
+
+    let lockup_lines =
+        render_lockup_lines("", theme, elapsed_ms, [row0_right, row1_right, row2_right]);
+    let lockup_w = 58u16.min(chunks[0].width);
+    let lockup_x = chunks[0].x + chunks[0].width.saturating_sub(lockup_w) / 2;
+    let lockup_rect = Rect {
+        x: lockup_x,
+        y: chunks[0].y,
+        width: lockup_w,
+        height: 3,
+    };
+    frame.render_widget(Paragraph::new(lockup_lines), lockup_rect);
+
+    // 1. Subtle themed divider
+    let div_w = chunks[1].width.saturating_sub(4) as usize;
     frame.render_widget(
-        Paragraph::new(safety).alignment(Alignment::Center),
+        Paragraph::new(Line::from(Span::styled(
+            "─".repeat(div_w),
+            Style::default().fg(theme.border),
+        )))
+        .alignment(Alignment::Center),
         chunks[1],
     );
 
@@ -142,7 +167,7 @@ pub fn render_update_prompt(
                 .collect();
             frame.render_widget(
                 Paragraph::new(notes_lines).wrap(Wrap { trim: true }),
-                chunks[3],
+                chunks[2],
             );
 
             let btn = |label: &str, selected: bool, accent: ratatui::style::Color| -> Span<'_> {
@@ -172,46 +197,46 @@ pub fn render_update_prompt(
             ]);
             frame.render_widget(
                 Paragraph::new(buttons).alignment(Alignment::Center),
-                chunks[5],
+                chunks[4],
             );
 
             let hint = Line::from(vec![Span::styled(
                 "←/→ select · Enter confirm · [u] update · [l/Esc] later · [s] skip",
                 Style::default().fg(theme.muted),
             )]);
-            frame.render_widget(Paragraph::new(hint).alignment(Alignment::Center), chunks[6]);
+            frame.render_widget(Paragraph::new(hint).alignment(Alignment::Center), chunks[5]);
         }
         UpdateModalPhase::Running {
             stage_label,
+            progress_pct,
             started_at,
         } => {
-            let frame_idx =
-                ((started_at.elapsed().as_millis() / 90) as usize) % BRAILLE_SPINNER_FRAMES.len();
-            let spinner = BRAILLE_SPINNER_FRAMES[frame_idx];
+            let run_ms = started_at.elapsed().as_millis() as u64;
+            let mut stage_spans = render_preview_spinner(state.spinner_style, run_ms, theme);
+            stage_spans.push(Span::styled(
+                stage_label.clone(),
+                Style::default()
+                    .fg(theme.text_primary)
+                    .add_modifier(Modifier::BOLD),
+            ));
+
+            let bar_spans = render_tui_progress_bar(theme, *progress_pct, 32, run_ms);
+
             let progress = Paragraph::new(vec![
                 Line::raw(""),
-                Line::from(vec![
-                    Span::styled(
-                        format!("{spinner}  "),
-                        Style::default().fg(theme.info).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        stage_label.clone(),
-                        Style::default()
-                            .fg(theme.text_primary)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]),
+                Line::from(stage_spans),
+                Line::raw(""),
+                Line::from(bar_spans),
             ])
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true });
-            frame.render_widget(progress, chunks[3]);
+            frame.render_widget(progress, chunks[2]);
 
             let hint = Line::from(vec![Span::styled(
-                "Updating safely in background — minicode will restart automatically...",
+                "Updating safely — minicode will restart automatically...",
                 Style::default().fg(theme.muted),
             )]);
-            frame.render_widget(Paragraph::new(hint).alignment(Alignment::Center), chunks[6]);
+            frame.render_widget(Paragraph::new(hint).alignment(Alignment::Center), chunks[5]);
         }
         UpdateModalPhase::Failed { message } => {
             let err_p = Paragraph::new(Line::from(vec![
@@ -225,7 +250,7 @@ pub fn render_update_prompt(
             ]))
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true });
-            frame.render_widget(err_p, chunks[3]);
+            frame.render_widget(err_p, chunks[2]);
 
             let close_btn = Line::from(vec![Span::styled(
                 "  Close (Enter / Esc)  ",
@@ -236,14 +261,14 @@ pub fn render_update_prompt(
             )]);
             frame.render_widget(
                 Paragraph::new(close_btn).alignment(Alignment::Center),
-                chunks[5],
+                chunks[4],
             );
 
             let hint = Line::from(vec![Span::styled(
                 "Your previous binary & data backup remain untouched.",
                 Style::default().fg(theme.muted),
             )]);
-            frame.render_widget(Paragraph::new(hint).alignment(Alignment::Center), chunks[6]);
+            frame.render_widget(Paragraph::new(hint).alignment(Alignment::Center), chunks[5]);
         }
     }
 }
@@ -255,21 +280,24 @@ mod tests {
     use ratatui::Terminal;
 
     #[test]
-    fn test_render_update_prompt_shows_versions_and_actions() {
+    fn test_render_update_prompt_shows_brand_m_versions_and_actions() {
         let theme = Theme::default();
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).unwrap();
 
-        let state = UpdatePromptModalState::new(ReleaseInfo {
-            tag_name: "v0.7.0".to_string(),
-            version: "0.7.0".to_string(),
-            release_url: "https://github.com/aswin402/minicode/releases/tag/v0.7.0".to_string(),
-            notes_summary: "Added animated stag logo and native self-updater.".to_string(),
-            asset_name: "minicode-x86_64-unknown-linux-gnu.tar.gz".to_string(),
-            asset_download_url: "https://example.com/minicode.tar.gz".to_string(),
-            checksum_url: None,
-            published_at: "2026-12-05T00:00:00Z".to_string(),
-        });
+        let state = UpdatePromptModalState::new(
+            ReleaseInfo {
+                tag_name: "v0.7.1".to_string(),
+                version: "0.7.1".to_string(),
+                release_url: "https://github.com/aswin402/minicode/releases/tag/v0.7.1".to_string(),
+                notes_summary: "Unified animated M logo across TUI and updater.".to_string(),
+                asset_name: "minicode-x86_64-unknown-linux-gnu.tar.gz".to_string(),
+                asset_download_url: "https://example.com/minicode.tar.gz".to_string(),
+                checksum_url: None,
+                published_at: "2026-12-05T00:00:00Z".to_string(),
+            },
+            SpinnerStyle::BrailleWave,
+        );
 
         terminal
             .draw(|f| {
@@ -285,8 +313,9 @@ mod tests {
             }
             rendered.push('\n');
         }
+        assert!(rendered.contains("████▄   ▄████"));
         assert!(rendered.contains("Update Available"));
-        assert!(rendered.contains("v0.7.0"));
+        assert!(rendered.contains("v0.7.1"));
         assert!(rendered.contains("Update Now"));
         assert!(rendered.contains("Later"));
     }

@@ -23,25 +23,303 @@ use tokio::sync::mpsc;
 
 fn get_version_banner() -> &'static str {
     static BANNER: OnceLock<String> = OnceLock::new();
-    BANNER.get_or_init(|| {
-        format!(
-            "\n\x1b[38;2;162;119;255m   ___ ___                           _     \x1b[0m\n\
-             \x1b[38;2;162;119;255m  |   Y   | _   ___  _   ___  ___  _| | ___ \x1b[0m\n\
-             \x1b[38;2;246;148;255m  |.      || | |   || | |  _|| . || . || -_|\x1b[0m\n\
-             \x1b[38;2;97;255;202m  |. \\_/  ||_| |_|_||_| |___||___||___||___|\x1b[0m\n\n\
-             \x1b[1m\x1b[38;2;162;119;255m• {} v{}\x1b[0m — {}\n\
-             \x1b[38;2;130;226;255m• Repository\x1b[0m : {}\n\
-             \x1b[38;2;255;202;133m• Author    \x1b[0m : {}\n\
-             \x1b[38;2;97;255;202m• Runtime   \x1b[0m : Pure Rust (Tokio Async Engine)\n\
-             \x1b[38;2;162;119;255m• License   \x1b[0m : {}\n",
-            env!("CARGO_PKG_NAME"),
-            env!("CARGO_PKG_VERSION"),
-            env!("CARGO_PKG_DESCRIPTION"),
-            env!("CARGO_PKG_REPOSITORY"),
-            env!("CARGO_PKG_AUTHORS"),
-            env!("CARGO_PKG_LICENSE"),
-        )
-    })
+    BANNER.get_or_init(ui::brand::render_version_banner)
+}
+
+async fn run_cli_update(check: bool, rollback: bool) -> anyhow::Result<()> {
+    use ratatui::style::{Modifier, Style};
+    use ratatui::text::Span;
+    use std::io::{IsTerminal, Write as _};
+    use std::time::{Duration, Instant};
+
+    let (theme, spinner_style) = ui::brand::load_active_theme_and_spinner();
+    let total_span_w = (ui::brand::BRAND_M_WIDTH
+        + ui::brand::BRAND_LOCKUP_GAP
+        + ui::brand::BRAND_NAME.len()) as f32;
+
+    let subtitle = if rollback {
+        "Rollback Manager · Restoring previous release"
+    } else if check {
+        "Release Check · GitHub Releases"
+    } else {
+        "Safe Self-Updater · Auto-backup & SHA-256 verified"
+    };
+
+    let mut row0 = ui::brand::render_brand_title(
+        ui::brand::BRAND_M_WIDTH + ui::brand::BRAND_LOCKUP_GAP,
+        total_span_w,
+        &theme,
+        0,
+    );
+    row0.push(Span::styled(
+        format!("  v{}", minicode::update::CURRENT_VERSION),
+        Style::default().fg(theme.muted),
+    ));
+    let row1 = vec![Span::styled(
+        subtitle.to_string(),
+        Style::default().fg(theme.text_primary),
+    )];
+    let row2 = vec![Span::styled(
+        ui::brand::BRAND_SLOGAN.to_string(),
+        Style::default().fg(theme.muted),
+    )];
+
+    println!();
+    print!(
+        "{}",
+        ui::brand::render_ansi_lockup(&theme, 0, [row0, row1, row2])
+    );
+    println!(
+        "  {}",
+        ui::brand::spans_to_ansi(&[Span::styled(
+            "─".repeat(58),
+            Style::default().fg(theme.border),
+        )])
+    );
+
+    if rollback {
+        match minicode::update::rollback_latest_backup() {
+            Ok(msg) => {
+                println!(
+                    "  {}\n",
+                    ui::brand::spans_to_ansi(&[
+                        Span::styled(
+                            "✔ ",
+                            Style::default()
+                                .fg(theme.success)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(msg, Style::default().fg(theme.text_primary)),
+                    ])
+                );
+                return Ok(());
+            }
+            Err(e) => anyhow::bail!("{e}"),
+        }
+    }
+
+    let interactive_tty = std::io::stdout().is_terminal() && ui::brand::ansi_colors_enabled();
+
+    // Animate a themed check spinner on interactive terminals while querying GitHub Releases
+    let check_handle = tokio::spawn(minicode::update::check_for_update(true));
+    let release_opt = if interactive_tty {
+        let check_start = Instant::now();
+        let mut tick = tokio::time::interval(Duration::from_millis(80));
+        let mut handle = check_handle;
+        let res = loop {
+            tokio::select! {
+                r = &mut handle => break r,
+                _ = tick.tick() => {
+                    let line = ui::brand::render_ansi_update_progress_line(
+                        &theme,
+                        spinner_style,
+                        6,
+                        "Checking GitHub Releases for latest version...",
+                        check_start.elapsed().as_millis() as u64,
+                    );
+                    print!("\r\x1b[2K{line}");
+                    let _ = std::io::stdout().flush();
+                }
+            }
+        };
+        print!("\r\x1b[2K");
+        let _ = std::io::stdout().flush();
+        res.ok().flatten()
+    } else {
+        println!(
+            "  • Checking for minicode updates (current: v{})...",
+            minicode::update::CURRENT_VERSION
+        );
+        check_handle.await.ok().flatten()
+    };
+
+    let Some(release) = release_opt else {
+        println!(
+            "  {}\n",
+            ui::brand::spans_to_ansi(&[
+                Span::styled(
+                    "✔ ",
+                    Style::default()
+                        .fg(theme.success)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        "minicode v{} is already up to date.",
+                        minicode::update::CURRENT_VERSION
+                    ),
+                    Style::default().fg(theme.text_primary),
+                ),
+            ])
+        );
+        return Ok(());
+    };
+
+    println!(
+        "  {}",
+        ui::brand::spans_to_ansi(&[
+            Span::styled(
+                "✨ New release available: ",
+                Style::default()
+                    .fg(theme.brand_accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("v{}", minicode::update::CURRENT_VERSION),
+                Style::default().fg(theme.muted),
+            ),
+            Span::styled("  →  ", Style::default().fg(theme.info)),
+            Span::styled(
+                format!("v{}", release.version),
+                Style::default()
+                    .fg(theme.success)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
+    );
+    println!(
+        "  {}\n",
+        ui::brand::spans_to_ansi(&[Span::styled(
+            release.release_url.clone(),
+            Style::default().fg(theme.info),
+        )])
+    );
+
+    if check {
+        for note_line in release.notes_summary.lines() {
+            println!(
+                "  {}",
+                ui::brand::spans_to_ansi(&[
+                    Span::styled("• ", Style::default().fg(theme.brand_accent)),
+                    Span::styled(
+                        note_line.to_string(),
+                        Style::default().fg(theme.text_primary)
+                    ),
+                ])
+            );
+        }
+        println!();
+        return Ok(());
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let release_clone = release.clone();
+    let update_handle = tokio::spawn(async move {
+        minicode::update::perform_self_update(&release_clone, Some(tx)).await
+    });
+
+    let run_start = Instant::now();
+    let mut stage_pct: u8 = 8;
+    let mut stage_label = "Preparing safe backup & download...".to_string();
+
+    let res = if interactive_tty {
+        let mut tick = tokio::time::interval(Duration::from_millis(80));
+        let mut handle = update_handle;
+        let out = loop {
+            tokio::select! {
+                r = &mut handle => break r,
+                Some(ev) = rx.recv() => {
+                    if let Some((pct, label)) = ui::brand::describe_update_progress(&ev) {
+                        stage_pct = pct;
+                        stage_label = label;
+                    }
+                }
+                _ = tick.tick() => {
+                    let line = ui::brand::render_ansi_update_progress_line(
+                        &theme,
+                        spinner_style,
+                        stage_pct,
+                        &stage_label,
+                        run_start.elapsed().as_millis() as u64,
+                    );
+                    print!("\r\x1b[2K{line}");
+                    let _ = std::io::stdout().flush();
+                }
+            }
+        };
+        out
+    } else {
+        let mut handle = update_handle;
+        loop {
+            tokio::select! {
+                r = &mut handle => break r,
+                Some(ev) = rx.recv() => {
+                    if let Some((pct, label)) = ui::brand::describe_update_progress(&ev) {
+                        println!("  • [{pct:>3}%] {label}");
+                    }
+                }
+            }
+        }
+    };
+
+    let outcome = res.map_err(|e| anyhow::anyhow!("update task panicked: {e}"))?;
+    match outcome {
+        Ok((_, backup_dir, bins)) => {
+            if interactive_tty {
+                let done_bar = ui::brand::spans_to_ansi(&[
+                    Span::raw("  "),
+                    Span::styled(
+                        "✔ ",
+                        Style::default()
+                            .fg(theme.success)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]);
+                let bar = ui::brand::spans_to_ansi(&ui::brand::render_tui_progress_bar(
+                    &theme,
+                    100,
+                    24,
+                    run_start.elapsed().as_millis() as u64,
+                ));
+                println!("\r\x1b[2K{done_bar}{bar}  Complete!");
+            }
+            println!(
+                "\n  {}",
+                ui::brand::spans_to_ansi(&[
+                    Span::styled(
+                        "✔ ",
+                        Style::default()
+                            .fg(theme.success)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("Updated {} to v{}!", bins.join(", "), release.version),
+                        Style::default()
+                            .fg(theme.text_primary)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ])
+            );
+            println!(
+                "  {}",
+                ui::brand::spans_to_ansi(&[
+                    Span::styled("Backup  : ", Style::default().fg(theme.muted)),
+                    Span::styled(
+                        backup_dir.display().to_string(),
+                        Style::default().fg(theme.text_primary),
+                    ),
+                ])
+            );
+            println!(
+                "  {}\n",
+                ui::brand::spans_to_ansi(&[
+                    Span::styled("Restore : ", Style::default().fg(theme.muted)),
+                    Span::styled(
+                        "minicode update --rollback",
+                        Style::default().fg(theme.info)
+                    ),
+                ])
+            );
+            Ok(())
+        }
+        Err(e) => {
+            if interactive_tty {
+                print!("\r\x1b[2K");
+                let _ = std::io::stdout().flush();
+            }
+            anyhow::bail!("{e}")
+        }
+    }
 }
 
 #[derive(Parser, Debug)]
@@ -891,76 +1169,8 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if let Some(Commands::Update { check, rollback }) = cli.command {
-        if rollback {
-            match minicode::update::rollback_latest_backup() {
-                Ok(msg) => {
-                    println!("✔ {msg}");
-                    return Ok(());
-                }
-                Err(e) => anyhow::bail!("{e}"),
-            }
-        }
-        println!(
-            "Checking for minicode updates (current: v{})...",
-            minicode::update::CURRENT_VERSION
-        );
-        match minicode::update::check_for_update(true).await {
-            None => {
-                println!(
-                    "✔ minicode v{} is already up to date.",
-                    minicode::update::CURRENT_VERSION
-                );
-                return Ok(());
-            }
-            Some(release) => {
-                println!(
-                    "✨ New release available: v{} → v{}\n   {}\n",
-                    minicode::update::CURRENT_VERSION,
-                    release.version,
-                    release.release_url
-                );
-                if check {
-                    println!("{}", release.notes_summary);
-                    return Ok(());
-                }
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                let log_task = tokio::spawn(async move {
-                    while let Some(ev) = rx.recv().await {
-                        match ev {
-                            minicode::update::UpdateProgress::BackingUp(m)
-                            | minicode::update::UpdateProgress::Downloading(m) => {
-                                println!("  • {m}");
-                            }
-                            minicode::update::UpdateProgress::VerifyingChecksum => {
-                                println!("  • Verifying SHA-256 checksum...");
-                            }
-                            minicode::update::UpdateProgress::Extracting => {
-                                println!("  • Extracting & verifying binary...");
-                            }
-                            minicode::update::UpdateProgress::Installing => {
-                                println!("  • Installing updated binaries atomically...");
-                            }
-                            minicode::update::UpdateProgress::Complete { .. }
-                            | minicode::update::UpdateProgress::Failed(_) => {}
-                        }
-                    }
-                });
-                let res = minicode::update::perform_self_update(&release, Some(tx)).await;
-                let _ = log_task.await;
-                match res {
-                    Ok((_, backup_dir, bins)) => {
-                        println!(
-                            "✔ Updated {} to v{}!\n  Backup saved at: {}\n  (Run `minicode update --rollback` anytime to restore.)",
-                            bins.join(", "),
-                            release.version,
-                            backup_dir.display()
-                        );
-                        return Ok(());
-                    }
-                    Err(e) => anyhow::bail!("{e}"),
-                }
-            }
-        }
+        run_cli_update(check, rollback).await?;
+        return Ok(());
     }
     if let Some(Commands::Logs {
         session_id,

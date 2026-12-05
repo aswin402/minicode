@@ -458,6 +458,13 @@ impl TimelineView {
         }
     }
 
+    /// Returns true while the top geometric `M` session header is visible in the viewport so
+    /// the frame scheduler keeps the traveling theme wave alive (and drops to 0% CPU once scrolled past).
+    #[must_use]
+    pub fn is_brand_header_visible(&self) -> bool {
+        self.scroll_offset.get() < 5 && self.render_cache.borrow().cells.summary().prompt_count > 0
+    }
+
     /// Resets all timeline entries, selection state, and cached `SumTree` cells in $O(1)$ time.
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -1521,7 +1528,11 @@ impl TimelineView {
         }
     }
 
-    fn compile_header_lines(area: Rect, ctx: &TimelineContext) -> (Vec<Line<'static>>, bool) {
+    fn compile_header_lines(
+        area: Rect,
+        ctx: &TimelineContext,
+        elapsed_ms: u64,
+    ) -> (Vec<Line<'static>>, bool) {
         let theme = ctx.theme;
         let usable_width = (area.width.saturating_sub(1) as usize).max(20);
         let mut lines: Vec<Line<'static>> = Vec::with_capacity(10);
@@ -1554,42 +1565,43 @@ impl TimelineView {
             format!("{} · {}", prov_display, ctx.model)
         };
 
+        let total_span_w = (crate::ui::brand::BRAND_M_WIDTH
+            + crate::ui::brand::BRAND_LOCKUP_GAP
+            + crate::ui::brand::BRAND_NAME.len()) as f32;
+        let path_indent =
+            " ".repeat(1 + crate::ui::brand::BRAND_M_WIDTH + crate::ui::brand::BRAND_LOCKUP_GAP);
+
         lines.push(Line::from(String::new()));
+
+        let mut row0_right = crate::ui::brand::render_brand_title(
+            crate::ui::brand::BRAND_M_WIDTH + crate::ui::brand::BRAND_LOCKUP_GAP,
+            total_span_w,
+            theme,
+            elapsed_ms,
+        );
+        row0_right.push(Span::styled(
+            format!(" v{}", env!("CARGO_PKG_VERSION")),
+            Style::default().fg(theme.muted),
+        ));
+        lines.extend(crate::ui::brand::render_lockup_lines(
+            " ",
+            theme,
+            elapsed_ms,
+            [
+                row0_right,
+                vec![Span::styled(
+                    crate::ui::brand::BRAND_SLOGAN,
+                    Style::default().fg(theme.muted),
+                )],
+                vec![Span::styled(
+                    model_summary,
+                    Style::default().fg(theme.brand_accent),
+                )],
+            ],
+        ));
+
         lines.push(Line::from(vec![
-            Span::raw(" "),
-            Span::styled("████", Style::default().fg(theme.brand_accent)),
-            Span::raw("    "),
-            Span::styled("████", Style::default().fg(theme.info)),
-            Span::raw("   "),
-            Span::styled(
-                "MiniCode",
-                Style::default()
-                    .fg(theme.text_primary)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(" v{}", env!("CARGO_PKG_VERSION")),
-                Style::default().fg(theme.muted),
-            ),
-        ]));
-        lines.push(Line::from(vec![
-            Span::raw(" "),
-            Span::styled("████", Style::default().fg(theme.brand_accent)),
-            Span::raw("    "),
-            Span::styled("████", Style::default().fg(theme.info)),
-            Span::raw("   "),
-            Span::styled("Build better, with AI", Style::default().fg(theme.muted)),
-        ]));
-        lines.push(Line::from(vec![
-            Span::raw(" "),
-            Span::styled("██  ", Style::default().fg(theme.brand_accent)),
-            Span::raw("    "),
-            Span::styled("  ██", Style::default().fg(theme.info)),
-            Span::raw("   "),
-            Span::styled(model_summary, Style::default().fg(theme.brand_accent)),
-        ]));
-        lines.push(Line::from(vec![
-            Span::raw("                "),
+            Span::raw(path_indent),
             Span::styled(display_path, Style::default().fg(theme.muted)),
         ]));
         lines.push(Line::from(String::new()));
@@ -2059,7 +2071,7 @@ impl TimelineView {
         if cache.header_key != header_key {
             cache.header_key = header_key;
             if has_user_prompt {
-                let (h_lines, h_emoji) = Self::compile_header_lines(area, ctx);
+                let (h_lines, h_emoji) = Self::compile_header_lines(area, ctx, 0);
                 cache.header_lines = h_lines;
                 cache.header_has_emoji = h_emoji;
             } else {
@@ -2129,11 +2141,13 @@ impl TimelineView {
         };
 
         if start_idx < header_len {
-            let h_end = end_idx.min(header_len);
-            if cache.header_has_emoji {
+            let (live_header_lines, live_emoji) =
+                Self::compile_header_lines(area, ctx, crate::ui::brand::wave_elapsed_ms());
+            let h_end = end_idx.min(live_header_lines.len());
+            if live_emoji || cache.header_has_emoji {
                 viewport_has_emoji = true;
             }
-            for (r, h_line) in cache.header_lines[start_idx..h_end].iter().enumerate() {
+            for (r, h_line) in live_header_lines[start_idx..h_end].iter().enumerate() {
                 push_formatted_visible_row(start_idx + r, h_line);
             }
         }

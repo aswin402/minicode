@@ -447,7 +447,7 @@ impl ModalState {
             ModalState::Settings(state) => state.probing,
             ModalState::MiniPower(state) => state.is_evaluating,
             ModalState::Doctor(state) => state.has_live_animation(),
-            ModalState::UpdatePrompt(state) => state.is_running(),
+            ModalState::UpdatePrompt(_) => true,
             _ => false,
         }
     }

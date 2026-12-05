@@ -6,7 +6,7 @@
 #   irm https://raw.githubusercontent.com/aswin402/minicode/main/install.ps1 | iex
 #
 # Optional Environment Variables:
-#   $env:MINICODE_VERSION     = "v0.5.96"   # Pin a specific release tag
+#   $env:MINICODE_VERSION     = "v0.7.0"    # Pin a specific release tag
 #   $env:MINICODE_INSTALL_DIR = "C:\tools"  # Custom install directory
 #   $env:MINICODE_FROM_SOURCE = "1"         # Build from source using cargo
 #   $env:MINICODE_NO_PATH     = "1"         # Skip updating User PATH
@@ -29,14 +29,59 @@ $FromSource = ($env:MINICODE_FROM_SOURCE -eq "1")
 $NoPath = ($env:MINICODE_NO_PATH -eq "1")
 $DryRun = ($env:MINICODE_DRY_RUN -eq "1")
 
-Write-Host ""
-Write-Host "   /\_/\     ___ ___                           _" -ForegroundColor Magenta
-Write-Host "  ( o.o )   |   Y   | _   ___  _   ___  ___  _| | ___" -ForegroundColor Magenta
-Write-Host "   > ^ <    |.      || | |   || | |  _|| . || . || -_|" -ForegroundColor Magenta
-Write-Host "            |. \_/  ||_| |_|_||_| |___||___||___||___|" -ForegroundColor Magenta
-Write-Host ""
-Write-Host "  Installing minicode ($Repo) for Windows..." -ForegroundColor Cyan
-Write-Host "  ----------------------------------------------------" -ForegroundColor DarkGray
+function Write-MiniCodeBrandBanner {
+    param([string]$RepoName)
+    $esc = [char]27
+    $useAnsi = ($null -eq $env:NO_COLOR) -and ($PSVersionTable.PSVersion.Major -ge 7 -or $env:WT_SESSION)
+    $rows = @("████▄   ▄████", "████▀███▀████", "███   ▀   ███")
+    $ramp = @(
+        "${esc}[38;2;162;119;255m",
+        "${esc}[38;2;195;130;255m",
+        "${esc}[38;2;246;148;255m",
+        "${esc}[38;2;188;187;255m",
+        "${esc}[38;2;130;226;255m",
+        "${esc}[38;2;113;240;228m",
+        "${esc}[38;2;97;255;202m"
+    )
+    Write-Host ""
+    if ($useAnsi) {
+        $reset = "${esc}[0m"
+        $bold = "${esc}[1m"
+        $text = "${esc}[38;2;237;236;238m"
+        $muted = "${esc}[38;2;138;138;147m"
+        $border = "${esc}[38;2;61;55;94m"
+        $title = "MiniCode"
+        for ($r = 0; $r -lt 3; $r++) {
+            $glyph = $rows[$r]
+            $line = "  "
+            for ($c = 0; $c -lt $glyph.Length; $c++) {
+                $ch = $glyph[$c]
+                if ($ch -eq ' ') { $line += ' ' }
+                else { $line += $ramp[([int][math]::Floor($c / 2) + $r) % $ramp.Count] + $ch }
+            }
+            $line += "${reset}   "
+            if ($r -eq 0) {
+                for ($i = 0; $i -lt $title.Length; $i++) {
+                    $line += "${bold}" + $ramp[([int][math]::Floor((16 + $i) / 2)) % $ramp.Count] + $title[$i]
+                }
+                $line += $reset
+            } elseif ($r -eq 1) {
+                $line += "${text}Windows Installer ($RepoName)${reset}"
+            } else {
+                $line += "${muted}Build better, with AI${reset}"
+            }
+            Write-Host $line
+        }
+        Write-Host "  ${border}────────────────────────────────────────────────────${reset}"
+    } else {
+        Write-Host "  $($rows[0])   MiniCode" -ForegroundColor Magenta
+        Write-Host "  $($rows[1])   Windows Installer ($RepoName)" -ForegroundColor Cyan
+        Write-Host "  $($rows[2])   Build better, with AI" -ForegroundColor DarkGray
+        Write-Host "  ----------------------------------------------------" -ForegroundColor DarkGray
+    }
+}
+
+Write-MiniCodeBrandBanner -RepoName $Repo
 
 $StartTime = Get-Date
 

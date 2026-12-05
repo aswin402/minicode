@@ -209,13 +209,6 @@ pub const DEFAULT_MAP_TOKENS: usize = 1024;
 pub const GIT_BRANCH_CACHE_TTL_SECS: u64 = 5;
 /// Maximum lines of tool execution output displayed inline in timeline before folding
 pub const UI_MAX_TOOL_OUTPUT_LINES: usize = 12;
-/// ASCII banner wordmark lines rendered in welcome timeline
-pub const ASCII_WORDMARK_LINES: &[&str] = &[
-    "   ___ ___                           _     ",
-    "  |   Y   | _   ___  _   ___  ___  _| | ___ ",
-    "  |.      || | |   || | |  _|| . || . || -_|",
-    "  |. \\_/  ||_| |_|_||_| |___||___||___||___|",
-];
 
 // === Tools Configuration ===
 /// Similarity threshold for sliding-window fuzzy file patching

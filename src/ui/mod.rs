@@ -1,5 +1,6 @@
 pub mod animation;
 pub mod approval;
+pub mod brand;
 pub mod clipboard;
 pub mod configure;
 pub mod diff_viewer;
