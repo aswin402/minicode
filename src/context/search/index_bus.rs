@@ -27,15 +27,17 @@ pub enum IndexConsumer {
     Semantic,
     Hybrid,
     CodeGraph,
+    ContextTiers,
 }
 
 impl IndexConsumer {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Trigram,
         Self::Symbol,
         Self::Semantic,
         Self::Hybrid,
         Self::CodeGraph,
+        Self::ContextTiers,
     ];
 }
 
@@ -185,6 +187,7 @@ impl WorkspaceIndexBus {
         crate::context::search::semantic::SemanticIndex::invalidate_cache();
         crate::context::search::hybrid::HybridIndex::invalidate_cache();
         crate::context::graph::CodeGraph::invalidate_cache();
+        crate::context::unified::tiers::MerkleTierTree::invalidate_cache();
     }
 }
 

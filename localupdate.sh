@@ -11,7 +11,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PKG_VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' "$SCRIPT_DIR/Cargo.toml" 2>/dev/null || echo "0.7.0")"
+PKG_VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' "$SCRIPT_DIR/Cargo.toml" 2>/dev/null || echo "0.7.1")"
 
 # ── minicode Official Aura Dark Palette (from src/ui/theme.rs) ────────────────
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then

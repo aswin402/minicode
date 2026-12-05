@@ -258,6 +258,7 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "wiki_write"
         | "okf_bundle"
         | "dox_tree"
+        | "context_fs"
         | "quarantine_flaky_tests" => ToolSafetyLevel::Mutating,
 
         // MiniPower Autonomous Methodology & Verification Inspection

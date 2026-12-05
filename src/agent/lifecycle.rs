@@ -36,6 +36,21 @@ pub struct PreCompactSnapshot {
 
 /// Typed internal lifecycle events emitted autonomously by `AgentLoop`.
 pub enum LifecycleEvent<'a> {
+    /// Emitted when a new session initializes so global/memory/session indexes can warm incrementally.
+    SessionStart {
+        workspace_root: &'a Path,
+        session_id: &'a str,
+    },
+    /// Emitted when a session completes/archives so 6-category memory consolidation,
+    /// `memory_diff.jsonl`, associative relations, and session transcript indexing run autonomously.
+    SessionEnd {
+        workspace_root: &'a Path,
+        session_id: &'a str,
+        prompts: &'a [String],
+        modified_files: &'a [String],
+        decisions: &'a [String],
+        tests_verified: bool,
+    },
     /// Emitted strictly BEFORE Tier 1–3 compaction mutates or drops messages.
     PreCompact {
         workspace_root: &'a Path,
@@ -99,6 +114,7 @@ impl LifecycleBus {
         let mut bus = Self::new();
         bus.register(Arc::new(PreCompactAnchorHook));
         bus.register(Arc::new(PhaseBoundaryCompactHook));
+        bus.register(Arc::new(SessionConsolidationHook));
         bus
     }
 
@@ -265,6 +281,77 @@ impl AgentLifecycleHook for PhaseBoundaryCompactHook {
     }
 }
 
+/// Autonomously consolidates 6-category memories, appends `.minicode/context/memory_diff.jsonl`,
+/// indexes historical session transcripts, and warms global drift manifests on `SessionStart`,
+/// `PreCompact`, and `SessionEnd` — zero `/commands` or manual triggers required.
+pub struct SessionConsolidationHook;
+
+impl AgentLifecycleHook for SessionConsolidationHook {
+    fn name(&self) -> &'static str {
+        "session_consolidation"
+    }
+
+    fn on_event(&self, event: &LifecycleEvent<'_>) -> LifecycleDirective {
+        match event {
+            LifecycleEvent::SessionStart { workspace_root, .. } => {
+                let mut sess_idx = crate::context::unified::consolidation::SessionSearchIndex::load(
+                    workspace_root,
+                );
+                let _ = sess_idx.sync_from_disk(workspace_root);
+                let global =
+                    crate::context::unified::global_store::GlobalContextStore::default_global();
+                let _ = global.sync_and_detect_drift();
+            }
+            LifecycleEvent::PreCompact {
+                workspace_root,
+                session_id,
+                anchor,
+                ..
+            } => {
+                let modified: Vec<String> = anchor.files_modified.iter().cloned().collect();
+                let _ = crate::context::unified::consolidation::consolidate_session_artifacts(
+                    workspace_root,
+                    session_id,
+                    &[],
+                    &modified,
+                    &anchor.key_decisions,
+                    anchor.unresolved_errors.is_empty(),
+                );
+            }
+            LifecycleEvent::SessionEnd {
+                workspace_root,
+                session_id,
+                prompts,
+                modified_files,
+                decisions,
+                tests_verified,
+            } => {
+                if let Ok(summary) =
+                    crate::context::unified::consolidation::consolidate_session_artifacts(
+                        workspace_root,
+                        session_id,
+                        prompts,
+                        modified_files,
+                        decisions,
+                        *tests_verified,
+                    )
+                {
+                    tracing::debug!(
+                        session_id,
+                        created = summary.created,
+                        merged = summary.merged,
+                        superseded = summary.superseded,
+                        skipped = summary.skipped,
+                        "Session-end 6-category memory consolidation completed"
+                    );
+                }
+            }
+            LifecycleEvent::PostCompact { .. } | LifecycleEvent::PhaseCompleted { .. } => {}
+        }
+        LifecycleDirective::Continue
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,5 +440,38 @@ mod tests {
             soft,
             LifecycleDirective::RequestSoftCompact { .. }
         ));
+    }
+
+    #[test]
+    fn test_session_end_hook_consolidates_case_and_indexes_session() {
+        let temp = tempdir().expect("tempdir");
+        let bus = LifecycleBus::with_defaults();
+        let prompts = vec!["Fix JWT rotation race in src/auth/jwt.rs".to_string()];
+        let modified = vec!["src/auth/jwt.rs".to_string()];
+        let decisions = vec!["Use atomic RwLock key swap during rotation".to_string()];
+
+        let directive = bus.emit(&LifecycleEvent::SessionEnd {
+            workspace_root: temp.path(),
+            session_id: "sess_end_1",
+            prompts: &prompts,
+            modified_files: &modified,
+            decisions: &decisions,
+            tests_verified: true,
+        });
+        assert_eq!(directive, LifecycleDirective::Continue);
+
+        let diffs =
+            crate::context::unified::consolidation::ConsolidatedMemoryStore::load_recent_diffs(
+                temp.path(),
+                10,
+            );
+        assert!(
+            diffs.len() >= 2,
+            "expected case + decision event consolidated"
+        );
+
+        let sess_idx =
+            crate::context::unified::consolidation::SessionSearchIndex::load(temp.path());
+        assert!(sess_idx.sessions.contains_key("sess_end_1"));
     }
 }

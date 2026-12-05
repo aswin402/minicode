@@ -10,6 +10,7 @@ pub mod memory;
 pub mod search;
 pub mod skills;
 pub mod temporal_memory;
+pub mod unified;
 pub mod walker;
 pub mod workspace_profile;
 

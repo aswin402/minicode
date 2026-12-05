@@ -210,6 +210,12 @@ impl AgentLoop {
         );
         crate::context::budget::economy::MiniEconomy::set_active_session_id(&session_id);
 
+        let lifecycle_bus = crate::agent::lifecycle::LifecycleBus::with_defaults();
+        lifecycle_bus.emit(&crate::agent::lifecycle::LifecycleEvent::SessionStart {
+            workspace_root,
+            session_id: &session_id,
+        });
+
         Self {
             workspace_root: workspace_root.to_path_buf(),
             config,
@@ -220,7 +226,7 @@ impl AgentLoop {
             backup_manager: BackupManager::new(workspace_root),
             mcp_client,
             tool_pipeline: crate::tools::middleware::ToolPipeline::default(),
-            lifecycle_bus: crate::agent::lifecycle::LifecycleBus::with_defaults(),
+            lifecycle_bus,
             messages: Vec::new(),
             current_turn_id: 0,
             pending_approvals: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -3624,6 +3630,43 @@ impl AgentLoop {
                         &self.turn_mistake_tracker,
                     );
             }
+
+            // Autonomous Unified Context closing loop:
+            // 1. Hebbian co-retrieval reinforcement + Hedge post-turn utilization feedback
+            // 2. SessionEnd 6-category memory consolidation, memory_diff.jsonl, & session indexing
+            let utilized_mc_uris: Vec<String> = turn_files_modified
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{}workspace/{}",
+                        crate::context::unified::vfs::MC_SCHEME,
+                        p.trim_start_matches("./").replace('\\', "/")
+                    )
+                })
+                .collect();
+            if !utilized_mc_uris.is_empty() {
+                let mut rel_graph = crate::context::unified::relations::RelationGraphStore::load(
+                    &self.workspace_root,
+                );
+                rel_graph.reinforce_co_retrieval(&utilized_mc_uris);
+                let _ = rel_graph.save(&self.workspace_root);
+                let _ = crate::context::unified::trajectory::TrajectoryLedger::record_feedback(
+                    &self.workspace_root,
+                    None,
+                    &utilized_mc_uris,
+                );
+            }
+            let turn_prompts_slice = [user_prompt.to_string()];
+            let turn_decisions: Vec<String> = plan_goal_ep.iter().cloned().collect();
+            self.lifecycle_bus
+                .emit(&crate::agent::lifecycle::LifecycleEvent::SessionEnd {
+                    workspace_root: &self.workspace_root,
+                    session_id: &self.session_id,
+                    prompts: &turn_prompts_slice,
+                    modified_files: &turn_files_modified,
+                    decisions: &turn_decisions,
+                    tests_verified: verification_passed == Some(true),
+                });
 
             // Bounded Hermes post-turn skill reflection pass (silent, <=2 rounds, ~1K-token context)
             let already_authored_skill_or_gotcha = turn_tool_calls.iter().any(|tc| {

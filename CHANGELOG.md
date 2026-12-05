@@ -5,6 +5,32 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] — 2026-12-05
+
+### Native Unified Context Fabric (`mc://` VFS, Merkle L0/L1/L2 Tiers, Cross-Repo Global Store, PPR Relation Graph, Hedge Self-Calibrating Trajectories & Session-End 6-Category Consolidation) + Unified Animated Geometric `M` Branding (`TOTAL_TOOL_COUNT: 219`)
+
+#### 🧠 Native Unified Context Fabric (`src/context/unified/{vfs,tiers,global_store,relations,trajectory,consolidation,mod}.rs`, `context_fs`)
+- **Unified `mc://` Virtual Context Router & Rename-Durable Stable IDs (`vfs.rs`)**:
+  - Added trait-based `ContextMount` + longest-prefix segment radix trie (`ContextVfsRouter`) uniting 7 namespaces (`mc://workspace/`, `mc://wiki/`, `mc://global/`, `mc://global/web/`, `mc://memory/`, `mc://skills/`, `mc://sessions/`) with path-traversal protection and `#fragment` targeting.
+  - Added O(1) bidirectional `StableIdRegistry` (`mc://id/<12hex>`) preserving entity links across file renames and moves.
+- **Merkle-Invalidated Bottom-Up L0 / L1 / L2 Hierarchical Summarizer (`tiers.rs`, `index_bus.rs`)**:
+  - Pure-Rust extractive **TextRank** (TF-IDF cosine sentence graph + damped Power Iteration + Sørensen–Dice MMR deduplication), Tree-sitter AST outlines, and Markdown `PageIndex` trees generate **L0 (~100 tok)** and **L1 (~1.5k tok)** summaries with zero LLM calls, escalating to **L2** verbatim files or `#Symbol` / `#Heading` / `#Lstart-Lend` fragments strictly on demand.
+  - Added `IndexConsumer::ContextTiers` to `WorkspaceIndexBus` so only dirty files and ancestor directories recompute bottom-up while untouched sibling Merkle hashes stay bit-identical.
+- **Cross-Project Global Context Library, Drift Manifest & Web Recall Mount (`global_store.rs`)**:
+  - Added plain Markdown/OKF global context storage under `~/.config/minicode/context/docs/` with hash-verified `manifest.json`, automatic out-of-band drift detection + content-hash rename tracking, privacy-preserving `repo_fingerprint` affinity, and adaptive statistical z-score gating.
+  - Mounted `RecallStore` cleanly at `mc://global/web/`.
+- **Associative Cross-Store Relation Graph, Ebbinghaus Hotness & PPR (`relations.rs`, `fusion.rs`)**:
+  - Unified `petgraph::DiGraph` (`DerivedFrom`, `Supersedes`, `Solves`, `References`, Hebbian `CoRetrievedWith`) with smooth reinforcement-scaled Ebbinghaus half-life hotness and damped **Personalized PageRank** expansion wired directly into `KnowledgeFusionEngine` (`hybrid_retrieve`) and `context_fs`.
+- **Observable Retrieval Trajectories & Self-Calibrating Hedge Store Weights (`trajectory.rs`)**:
+  - Logs structured `RetrievalTrajectory` records to `.minicode/context/trajectories.jsonl` and continuously self-calibrates per-store fusion weights in `.minicode/context/store_weights.json` via online Multiplicative Weights Update (Hedge) driven by post-turn utilization feedback.
+- **Session-End 6-Category Bi-Temporal Consolidation, `memory_diff.jsonl` & Session Search (`consolidation.rs`, `lifecycle.rs`, `loop.rs`, `orchestrator.rs`)**:
+  - Added `LifecycleEvent::SessionStart` / `SessionEnd` + `SessionConsolidationHook`, 6 typed memory categories (`Profile`, `Preference`, `Entity`, `Event`, `Case`, `Pattern`), algebraic hybrid cosine + bigram + functional-cardinality resolution (`Skip`/`Merge`/`Supersede`/`Create`) with append-only `.minicode/context/memory_diff.jsonl`, and BM25F + 128-D RRF `SessionSearchIndex` over `.minicode/sessions/*.jsonl`.
+  - Wired autonomous `<unified_context_l0>` turn-start enrichment into `WorkflowRouter` and closed-loop post-turn Hebbian/Hedge feedback into `AgentLoop` (zero `/commands`, zero hardcoded weights).
+
+#### ✨ Unified Animated Geometric `M` Brand Lockup Across TUI, CLI, Updaters & Installers (`src/ui/brand.rs`)
+- Created single-source [brand.rs](src/ui/brand.rs) rendering the sculpted 3-line geometric `M` crest with continuous edge-to-edge traveling active-theme wave animation across the TUI welcome screen (`src/ui/welcome.rs`), live-animated post-welcome timeline header (`src/ui/view.rs`), startup update modal (`src/ui/modals/update_prompt.rs`), themed `minicode --version`, and live animated `minicode update` (`src/main.rs`).
+- Unified `localupdate.sh` (with dynamic `Cargo.toml` version detection and live-animated cargo-pretty `M` crest), `install.sh` (`LC_ALL=C`-safe gradient lockup + live download bar), `install.ps1` (24-bit ANSI Aura gradient), and `website/index.html`, removing all legacy ASCII banners.
+
 ## [0.7.0] — 2026-12-05
 
 ### Native Self-Updater with Backups & Rollback, Animated Winged Stag Branding, 45 Live-Verified MiniKit Stacks, 6 Autonomous Orchestrator Upgrades & Full `NVIDIA/SkillEvaluator` Parity

@@ -579,6 +579,17 @@ impl WorkflowRouter {
             sections.push(ev_block);
         }
 
+        // 9. Unified mc:// Cross-Repo Global Context, 6-Category Memories, Indexed Past Sessions & PPR Links (L0 only, z-score gated)
+        if let Some(unified_l0) =
+            crate::context::unified::UnifiedContextEngine::build_autonomous_orchestrator_block(
+                workspace_root,
+                prompt,
+                420,
+            )
+        {
+            sections.push(unified_l0);
+        }
+
         if sections.is_empty() {
             (None, newly_inlined)
         } else {

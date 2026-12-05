@@ -134,6 +134,90 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                 "required": ["id"]
             }),
         },
+        ToolSchema {
+            name: "context_fs".to_string(),
+            description: "Unified mc:// virtual context filesystem uniting workspace Merkle L0/L1/L2 tiers (mc://workspace/), project wiki/brain (mc://wiki/), cross-project global context library (mc://global/ & mc://global/web/), 6-category consolidated memories (mc://memory/), skills (mc://skills/), indexed past sessions (mc://sessions/), and rename-durable stable IDs (mc://id/<12hex>). Also supports associative PPR linking, memory consolidation, manifest drift sync, and retrieval trajectory inspection.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "read", "search", "write_global", "link", "consolidate", "trace", "drift"],
+                        "description": "Operation: 'list' (list mc:// namespace/dir with L0 abstracts), 'read' (progressive L0/L1/L2 read with optional #Heading/#Symbol fragment), 'search' (Hedge-weighted + PPR cross-store search), 'write_global' (persist reusable cross-repo doc to ~/.config/minicode/context/), 'link' (create typed associative edge between mc:// URIs), 'consolidate' (store/dedup/supersede 6-category memory with memory_diff.jsonl audit), 'trace' (inspect retrieval trajectories, Hedge store weights, and recent memory diffs), or 'drift' (sync global manifest and detect out-of-band edits/renames)."
+                    },
+                    "uri": {
+                        "type": "string",
+                        "description": "For 'list'/'read'/'search': canonical mc:// URI (e.g. 'mc://', 'mc://workspace/src', 'mc://global/adrs/auth.md#TokenFlow', 'mc://id/<12hex>')."
+                    },
+                    "tier": {
+                        "type": "string",
+                        "enum": ["l0", "l1", "l2"],
+                        "description": "For 'read': progressive detail tier — 'l0' (~100 tok abstract), 'l1' (~1.5k tok outline/signatures), or 'l2' (full source or #fragment slice)."
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "For 'search': natural-language or technical search query."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum results / trace entries to return (default: 6)."
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "description": "For 'search': maximum L0 token budget (default: 800)."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "For 'write_global': relative path under ~/.config/minicode/context/docs/ (e.g. 'architecture/retry_policy.md')."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "For 'write_global': markdown / OKF document body."
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For 'write_global': optional semantic tags."
+                    },
+                    "from_uri": {
+                        "type": "string",
+                        "description": "For 'link': source mc:// URI."
+                    },
+                    "to_uri": {
+                        "type": "string",
+                        "description": "For 'link': target mc:// URI."
+                    },
+                    "relation": {
+                        "type": "string",
+                        "enum": ["derived_from", "supersedes", "solves", "references"],
+                        "description": "For 'link': typed associative relation kind."
+                    },
+                    "category": {
+                        "type": "string",
+                        "enum": ["profile", "preference", "entity", "event", "case", "pattern"],
+                        "description": "For 'consolidate': structured 6-category memory type."
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": "For 'consolidate': entity/component/topic subject."
+                    },
+                    "predicate": {
+                        "type": "string",
+                        "description": "For 'consolidate': relationship or attribute predicate."
+                    },
+                    "statement": {
+                        "type": "string",
+                        "description": "For 'consolidate': concise factual statement or lesson."
+                    },
+                    "evidence_uris": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For 'consolidate': supporting mc:// URIs."
+                    }
+                },
+                "required": ["action"]
+            }),
+        },
     ]
 }
 
@@ -403,6 +487,305 @@ pub async fn dispatch(
                 }
             }
         }.await),
+        "context_fs" => Some(dispatch_context_fs(args, workspace_root)),
         _ => None,
+    }
+}
+
+fn dispatch_context_fs(args: &serde_json::Value, workspace_root: &Path) -> Result<String> {
+    use crate::context::unified::consolidation::{
+        ConsolidatedMemoryStore, MemoryCandidate, MemoryCategory,
+    };
+    use crate::context::unified::global_store::{repo_fingerprint, GlobalContextStore};
+    use crate::context::unified::relations::{RelationGraphStore, RelationKind};
+    use crate::context::unified::trajectory::TrajectoryLedger;
+    use crate::context::unified::vfs::{ContextTier, StableIdRegistry};
+    use crate::context::unified::UnifiedContextEngine;
+    use std::fmt::Write as _;
+
+    let action = param::require_str(args, "action", "context_fs")?;
+    let global_store = GlobalContextStore::default_global();
+
+    match action {
+        "list" => {
+            let uri = param::opt_str(args, "uri").unwrap_or("mc://");
+            let mut router = UnifiedContextEngine::build_router(workspace_root, global_store);
+            let entries = router.list(uri).map_err(|e| ToolError::InvalidArguments {
+                name: "context_fs".to_string(),
+                reason: e.to_string(),
+            })?;
+            let _ = router
+                .registry()
+                .save(&StableIdRegistry::workspace_registry_path(workspace_root));
+
+            if entries.is_empty() {
+                return Ok(format!("No entries under `{uri}`."));
+            }
+            let mut out = format!("# Listing `{uri}` ({} entries)\n", entries.len());
+            for entry in entries.iter().take(60) {
+                let id_tag = entry
+                    .stable_id
+                    .as_ref()
+                    .map(|id| format!(" | id: `{}`", id.as_str()))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "- `{}` (~{} tok{}) — {}",
+                    entry.uri, entry.estimated_tokens, id_tag, entry.l0_abstract
+                );
+            }
+            Ok(out)
+        }
+        "read" => {
+            let uri = param::require_str(args, "uri", "context_fs")?;
+            let tier = param::opt_str(args, "tier")
+                .and_then(ContextTier::parse)
+                .unwrap_or(ContextTier::L1);
+            let mut router = UnifiedContextEngine::build_router(workspace_root, global_store);
+            let read_opt = router
+                .read(uri, tier)
+                .map_err(|e| ToolError::InvalidArguments {
+                    name: "context_fs".to_string(),
+                    reason: e.to_string(),
+                })?;
+            let _ = router
+                .registry()
+                .save(&StableIdRegistry::workspace_registry_path(workspace_root));
+
+            let Some(res) = read_opt else {
+                return Err(ToolError::InvalidArguments {
+                    name: "context_fs".to_string(),
+                    reason: format!("No content found at `{uri}`."),
+                }
+                .into());
+            };
+
+            let mut rels = RelationGraphStore::load(workspace_root);
+            rels.record_access(&res.uri);
+            let _ = rels.save(workspace_root);
+            let _ = TrajectoryLedger::record_feedback(
+                workspace_root,
+                None,
+                std::slice::from_ref(&res.uri),
+            );
+
+            let id_note = res
+                .stable_id
+                .as_ref()
+                .map(|id| format!(" | stable: `{}`", id.as_mc_uri()))
+                .unwrap_or_default();
+            let next_hint = if res.has_deeper_tier {
+                " | deeper tier available"
+            } else {
+                ""
+            };
+            Ok(format!(
+                "# `{}` [tier: {}{}{} | ~{} tok]\n\n{}",
+                res.uri,
+                res.tier.as_str().to_uppercase(),
+                id_note,
+                next_hint,
+                res.estimated_tokens,
+                res.content
+            ))
+        }
+        "search" => {
+            let query = param::require_str(args, "query", "context_fs")?;
+            let scope = param::opt_str(args, "uri");
+            let limit = param::opt_usize(args, "limit", 6).clamp(1, 25);
+            let token_budget = param::opt_usize(args, "token_budget", 800).clamp(120, 8000);
+            let outcome = UnifiedContextEngine::retrieve_with_trajectory(
+                workspace_root,
+                global_store,
+                query,
+                scope,
+                limit,
+                token_budget,
+            );
+            let mut out = format!(
+                "# Unified Context Search (`{}` | {}ms | ~{} tok)\n",
+                outcome.trajectory.trace_id,
+                outcome.trajectory.duration_ms,
+                outcome.trajectory.total_tokens_injected
+            );
+            if outcome.hits.is_empty() {
+                out.push_str(
+                    "No matching context entries found across mounted `mc://` namespaces.\n",
+                );
+            } else {
+                for (i, (hit, score)) in outcome.hits.iter().enumerate() {
+                    let id_str = hit
+                        .stable_id
+                        .as_ref()
+                        .map(|s| format!(" [`{}`]", s.as_str()))
+                        .unwrap_or_default();
+                    let _ = writeln!(
+                        out,
+                        "{}. `{}`{} (store: {}, score: {:.3}) — {}",
+                        i + 1,
+                        hit.uri,
+                        id_str,
+                        hit.store,
+                        score,
+                        hit.l0_abstract
+                    );
+                }
+            }
+            if !outcome.ppr_neighbors.is_empty() {
+                out.push_str("\n## Associative PPR Neighbors\n");
+                for ppr in &outcome.ppr_neighbors {
+                    let _ = writeln!(
+                        out,
+                        "- `{}` (via `{}` ← `{}`, ppr={:.3}, hotness={:.2})",
+                        ppr.uri,
+                        ppr.via_kind.as_str(),
+                        ppr.seed_uri,
+                        ppr.ppr_score,
+                        ppr.hotness
+                    );
+                }
+            }
+            Ok(out)
+        }
+        "write_global" => {
+            let rel_path = param::require_str(args, "path", "context_fs")?;
+            let content = param::require_str(args, "content", "context_fs")?;
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let fp = repo_fingerprint(workspace_root);
+            let entry = global_store
+                .upsert_doc(rel_path, content, &tags, Some(&fp))
+                .map_err(|e| ToolError::InvalidArguments {
+                    name: "context_fs".to_string(),
+                    reason: e.to_string(),
+                })?;
+            Ok(format!(
+                "✔ Persisted global context `{}` (stable ID: `{}` | hash: `{}` | ~{} tok)\nL0: {}",
+                entry.uri,
+                entry.stable_id.as_mc_uri(),
+                entry.content_hash,
+                entry.raw_tokens,
+                entry.l0_abstract
+            ))
+        }
+        "link" => {
+            let from_uri = param::require_str(args, "from_uri", "context_fs")?;
+            let to_uri = param::require_str(args, "to_uri", "context_fs")?;
+            let rel_raw = param::opt_str(args, "relation").unwrap_or("references");
+            let kind = RelationKind::parse(rel_raw).ok_or_else(|| ToolError::InvalidArguments {
+                name: "context_fs".to_string(),
+                reason: format!("Unknown relation kind '{rel_raw}'"),
+            })?;
+            let mut store = RelationGraphStore::load(workspace_root);
+            store.add_link(from_uri, to_uri, kind);
+            store
+                .save(workspace_root)
+                .map_err(|e| ToolError::InvalidArguments {
+                    name: "context_fs".to_string(),
+                    reason: e.to_string(),
+                })?;
+            Ok(format!(
+                "✔ Linked `{from_uri}` --[{}]--> `{to_uri}` in `.minicode/context/relations.json`.",
+                kind.as_str()
+            ))
+        }
+        "consolidate" => {
+            let cat_raw = param::require_str(args, "category", "context_fs")?;
+            let category =
+                MemoryCategory::parse(cat_raw).ok_or_else(|| ToolError::InvalidArguments {
+                    name: "context_fs".to_string(),
+                    reason: format!("Unknown memory category '{cat_raw}'"),
+                })?;
+            let subject = param::require_str(args, "subject", "context_fs")?;
+            let predicate = param::require_str(args, "predicate", "context_fs")?;
+            let statement = param::require_str(args, "statement", "context_fs")?;
+            let evidence_uris: Vec<String> = args
+                .get("evidence_uris")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let mut store = ConsolidatedMemoryStore::load(workspace_root);
+            let (summary, diffs) = store
+                .consolidate_batch(
+                    workspace_root,
+                    &[MemoryCandidate {
+                        category,
+                        subject: subject.to_string(),
+                        predicate: predicate.to_string(),
+                        statement: statement.to_string(),
+                        source_session_id: "active".to_string(),
+                        evidence_uris,
+                        confidence: 0.88,
+                    }],
+                )
+                .map_err(|e| ToolError::InvalidArguments {
+                    name: "context_fs".to_string(),
+                    reason: e.to_string(),
+                })?;
+            let action_label = diffs
+                .first()
+                .map(|d| format!("{:?} ({})", d.action, d.memory_id))
+                .unwrap_or_else(|| "noop".to_string());
+            Ok(format!(
+                "✔ Consolidated `{}` memory -> {} (created={}, merged={}, superseded={}, skipped={}; logged to `.minicode/context/memory_diff.jsonl`).",
+                category.folder_name(),
+                action_label,
+                summary.created,
+                summary.merged,
+                summary.superseded,
+                summary.skipped
+            ))
+        }
+        "trace" => {
+            let limit = param::opt_usize(args, "limit", 5).clamp(1, 25);
+            let mut out = TrajectoryLedger::format_trace_report(workspace_root, limit);
+            let diffs = ConsolidatedMemoryStore::load_recent_diffs(workspace_root, limit);
+            if !diffs.is_empty() {
+                out.push_str("## Recent Memory Consolidation Diffs (`memory_diff.jsonl`)\n");
+                for d in diffs.iter().rev() {
+                    let _ = writeln!(
+                        out,
+                        "- `{}` [{:?} · {}] `{}` (sim={:.2}): {}",
+                        d.diff_id,
+                        d.action,
+                        d.category.folder_name(),
+                        d.memory_id,
+                        d.similarity_score,
+                        d.after_statement
+                    );
+                }
+            }
+            Ok(out)
+        }
+        "drift" => {
+            let (manifest, drift) = global_store.sync_and_detect_drift();
+            Ok(format!(
+                "# Global Context Drift Check (`{}` — {} total docs)\n- Added: {}\n- Modified: {}\n- Moved (stable ID preserved): {}\n- Removed: {}\n- Unchanged: {}",
+                global_store.root_dir().display(),
+                manifest.docs.len(),
+                drift.added.len(),
+                drift.modified.len(),
+                drift.moved.len(),
+                drift.removed.len(),
+                drift.unchanged
+            ))
+        }
+        other => Err(ToolError::InvalidArguments {
+            name: "context_fs".to_string(),
+            reason: format!("Unsupported context_fs action '{other}'"),
+        }
+        .into()),
     }
 }

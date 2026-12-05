@@ -68,6 +68,8 @@ pub struct FusedKnowledgeBundle {
     pub call_graph_context: Vec<FusedCallGraphNode>,
     pub wiki_insights: Vec<FusedWikiHit>,
     pub episodic_memories: Vec<FusedEpisodeHit>,
+    #[serde(default)]
+    pub associative_links: Vec<crate::context::unified::relations::PprExpansionHit>,
     pub total_candidates_evaluated: usize,
     pub retrieval_duration_ms: u64,
 }
@@ -157,6 +159,35 @@ impl KnowledgeFusionEngine {
             }
         }
 
+        // 5. Cross-Store Associative Relation Expansion (Personalized PageRank + Ebbinghaus Hotness)
+        let mut ppr_seeds: Vec<(String, f64)> = primary_code_matches
+            .iter()
+            .take(5)
+            .map(|hit| {
+                (
+                    format!(
+                        "{}workspace/{}",
+                        crate::context::unified::vfs::MC_SCHEME,
+                        hit.file_path.trim_start_matches("./").replace('\\', "/")
+                    ),
+                    hit.fused_score.max(0.05),
+                )
+            })
+            .collect();
+        for w in wiki_insights.iter().take(2) {
+            ppr_seeds.push((
+                format!(
+                    "{}wiki/{}",
+                    crate::context::unified::vfs::MC_SCHEME,
+                    w.topic
+                ),
+                (w.relevance_score as f64).max(0.05),
+            ));
+        }
+        let associative_links =
+            crate::context::unified::relations::RelationGraphStore::load(workspace_root)
+                .expand_ppr(&ppr_seeds, 4, chrono::Utc::now().timestamp());
+
         let retrieval_duration_ms = start.elapsed().as_millis() as u64;
 
         Ok(FusedKnowledgeBundle {
@@ -165,6 +196,7 @@ impl KnowledgeFusionEngine {
             call_graph_context,
             wiki_insights,
             episodic_memories,
+            associative_links,
             total_candidates_evaluated,
             retrieval_duration_ms,
         })
@@ -516,6 +548,22 @@ pub fn format_fused_bundle(bundle: &FusedKnowledgeBundle) -> String {
         out.push('\n');
     }
 
+    // 5. Cross-Store Associative PPR Links (ADRs, Cases, Global Context, Sessions)
+    if !bundle.associative_links.is_empty() {
+        out.push_str("#### 🔗 Associative Cross-Store Links (PPR + Ebbinghaus Hotness)\n");
+        for link in &bundle.associative_links {
+            out.push_str(&format!(
+                "• `{}` (via `{}` ← `{}` | PPR: {:.3} | Hotness: {:.2})\n",
+                link.uri,
+                link.via_kind.as_str(),
+                link.seed_uri,
+                link.ppr_score,
+                link.hotness
+            ));
+        }
+        out.push('\n');
+    }
+
     out
 }
 
@@ -531,6 +579,7 @@ mod tests {
             call_graph_context: Vec::new(),
             wiki_insights: Vec::new(),
             episodic_memories: Vec::new(),
+            associative_links: Vec::new(),
             total_candidates_evaluated: 0,
             retrieval_duration_ms: 12,
         };
@@ -574,6 +623,7 @@ mod tests {
                 relevance_score: 0.79,
                 code_references: vec!["src/session/transaction.rs".to_string()],
             }],
+            associative_links: Vec::new(),
             total_candidates_evaluated: 15,
             retrieval_duration_ms: 25,
         };
