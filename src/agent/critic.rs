@@ -1,8 +1,13 @@
+use crate::agent::provider::{CompletionOptions, Provider};
+use crate::agent::types::Message;
+use crate::context::graph::analytics::GraphAnalytics;
+use crate::context::graph::CodeGraph;
 use crate::error::Result;
 use crate::lsp::diagnostics::FastCompilerChecker;
 use crate::sandbox::redact::SecretRedactor;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Duration;
 
 /// Severity level of a Critic finding
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,9 +312,310 @@ impl CriticValidator {
     }
 }
 
+/// Pure structural blast-radius profile derived from diff geometry + cached CodeGraph topology
+/// (zero hardcoded keyword lists, zero regexes).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ChangeRiskProfile {
+    pub code_files_count: usize,
+    pub changed_lines: usize,
+    pub impacted_communities: Vec<String>,
+    pub impacted_flows: Vec<String>,
+    pub structural_score: f64,
+}
+
+impl ChangeRiskProfile {
+    /// Minimum changed lines required before spawning a fresh-context semantic review.
+    const MIN_CHANGED_LINES: usize = 20;
+    /// Continuous structural blast-radius trigger threshold.
+    const TRIGGER_THRESHOLD: f64 = 2.0;
+
+    /// Computes a structural risk profile from modified file paths, git unified diff, and any
+    /// cached CodeGraph snapshot in `workspace_root`.
+    #[must_use]
+    pub fn assess(workspace_root: &Path, modified_files: &[String], git_diff: &str) -> Self {
+        let code_files: Vec<String> = modified_files
+            .iter()
+            .filter(|f| !Self::is_non_code_artifact(f))
+            .cloned()
+            .collect();
+        let code_files_count = code_files.len();
+
+        let changed_lines = git_diff
+            .lines()
+            .filter(|line| {
+                (line.starts_with('+') && !line.starts_with("+++"))
+                    || (line.starts_with('-') && !line.starts_with("---"))
+            })
+            .count();
+
+        let (impacted_communities, impacted_flows) = if !code_files.is_empty() {
+            let mut graph = CodeGraph::new();
+            if graph.load_cached(workspace_root) {
+                let summary = GraphAnalytics::summarize_diff_communities_and_flows(
+                    &graph,
+                    workspace_root,
+                    &code_files,
+                );
+                let comms = summary
+                    .impacted_communities
+                    .into_iter()
+                    .map(|(label, touched, total)| format!("{label} ({touched}/{total} files)"))
+                    .collect();
+                (comms, summary.impacted_flows)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let structural_score = (code_files_count as f64 / 3.0)
+            + (changed_lines as f64 / 120.0)
+            + (impacted_communities.len() as f64 * 0.75)
+            + (impacted_flows.len() as f64 * 0.60);
+
+        Self {
+            code_files_count,
+            changed_lines,
+            impacted_communities,
+            impacted_flows,
+            structural_score,
+        }
+    }
+
+    fn is_non_code_artifact(rel_path: &str) -> bool {
+        let lower = rel_path.to_ascii_lowercase();
+        lower.ends_with(".lock")
+            || lower.ends_with(".md")
+            || lower.ends_with(".txt")
+            || lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".svg")
+            || lower.ends_with(".wasm")
+            || lower.starts_with(".minicode/")
+            || lower.starts_with("minikit_docs/")
+    }
+
+    /// Returns `true` when the edit's structural scope justifies an independent zero-history review.
+    #[must_use]
+    pub fn should_trigger_fresh_review(&self) -> bool {
+        self.code_files_count > 0
+            && self.changed_lines >= Self::MIN_CHANGED_LINES
+            && self.structural_score >= Self::TRIGGER_THRESHOLD
+    }
+}
+
+/// Structured verdict produced by [`FreshContextCritic`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreshCriticVerdict {
+    Approve,
+    RequestChanges,
+}
+
+/// A concrete blocking bug or regression identified by the zero-history critic.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FreshCriticIssue {
+    pub file: String,
+    #[serde(default)]
+    pub line: Option<usize>,
+    #[serde(default = "default_blocking_severity")]
+    pub severity: String,
+    pub bug: String,
+    pub fix: String,
+}
+
+fn default_blocking_severity() -> String {
+    "critical".to_string()
+}
+
+/// Strict JSON review contract returned by [`FreshContextCritic`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FreshCriticReview {
+    pub verdict: FreshCriticVerdict,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub blocking_issues: Vec<FreshCriticIssue>,
+    #[serde(default)]
+    pub advisories: Vec<String>,
+}
+
+impl FreshCriticReview {
+    #[must_use]
+    pub fn is_blocking(&self) -> bool {
+        self.verdict == FreshCriticVerdict::RequestChanges && !self.blocking_issues.is_empty()
+    }
+
+    /// Parses a JSON review payload even when wrapped in a markdown code block (zero regex).
+    #[must_use]
+    pub fn parse_json(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if let Ok(parsed) = serde_json::from_str::<Self>(trimmed) {
+            return Some(parsed);
+        }
+        let start = trimmed.find('{')?;
+        let end = trimmed.rfind('}')?;
+        if end <= start {
+            return None;
+        }
+        serde_json::from_str::<Self>(&trimmed[start..=end]).ok()
+    }
+
+    /// Formats concrete blocking defects into a concise remediation prompt for the author agent.
+    #[must_use]
+    pub fn format_remediation_prompt(&self, risk: &ChangeRiskProfile) -> String {
+        let mut out = format!(
+            "### Fresh-Context Independent Critic Review — Changes Requested\n\
+             Structural blast score: {:.2} ({} code file(s), {} changed lines).\n",
+            risk.structural_score, risk.code_files_count, risk.changed_lines
+        );
+        if !self.summary.trim().is_empty() {
+            out.push_str(&format!("Summary: {}\n\n", self.summary.trim()));
+        }
+        out.push_str("#### Blocking Defects Found (Zero-History Review):\n");
+        for (idx, issue) in self.blocking_issues.iter().enumerate() {
+            let loc = match issue.line {
+                Some(l) => format!("`{}:{}`", issue.file, l),
+                None => format!("`{}`", issue.file),
+            };
+            out.push_str(&format!(
+                "{}. **[{}]** {} — {}\n   _Required fix:_ {}\n",
+                idx + 1,
+                issue.severity.to_ascii_uppercase(),
+                loc,
+                issue.bug,
+                issue.fix
+            ));
+        }
+        out.push_str(
+            "\nResolve ONLY these concrete blocking defects, re-run verification, and report the concise fix delta.",
+        );
+        out
+    }
+}
+
+/// Autonomous zero-history independent code reviewer eliminating author confirmation bias.
+pub struct FreshContextCritic;
+
+impl FreshContextCritic {
+    const MAX_DIFF_CHARS: usize = 12_000;
+    const REVIEW_TIMEOUT_SECS: u64 = 25;
+
+    /// Captures a bounded, secret-redacted `git diff --unified=3` for `modified_files`.
+    pub async fn capture_redacted_diff(workspace_root: &Path, modified_files: &[String]) -> String {
+        if modified_files.is_empty() {
+            return String::new();
+        }
+        let mut cmd = tokio::process::Command::new("git");
+        cmd.args(["diff", "--unified=3", "--"])
+            .args(modified_files)
+            .current_dir(workspace_root);
+        let Ok(output) = cmd.output().await else {
+            return String::new();
+        };
+        if !output.status.success() {
+            return String::new();
+        }
+        let raw = String::from_utf8_lossy(&output.stdout);
+        let redacted = SecretRedactor::global().redact(&raw);
+        if redacted.chars().count() > Self::MAX_DIFF_CHARS {
+            let mut truncated: String = redacted.chars().take(Self::MAX_DIFF_CHARS).collect();
+            truncated.push_str("\n... [diff truncated for bounded fresh-context review]");
+            truncated
+        } else {
+            redacted
+        }
+    }
+
+    /// Executes a single-shot, zero-history, read-only semantic review over `{goal, CodeGraph
+    /// blast radius, redacted diff}` and returns `Ok(Some(review))` on valid JSON output.
+    /// Fails open (`Ok(None)`) on transport timeout or malformed output so passing verified turns
+    /// are never deadlocked by transient provider issues.
+    pub async fn review(
+        provider: &dyn Provider,
+        model: &str,
+        user_goal: &str,
+        modified_files: &[String],
+        risk: &ChangeRiskProfile,
+        redacted_diff: &str,
+    ) -> Option<FreshCriticReview> {
+        if redacted_diff.trim().is_empty() {
+            return None;
+        }
+
+        let communities_str = if risk.impacted_communities.is_empty() {
+            "none cached".to_string()
+        } else {
+            risk.impacted_communities.join(", ")
+        };
+        let flows_str = if risk.impacted_flows.is_empty() {
+            "none cached".to_string()
+        } else {
+            risk.impacted_flows.join("; ")
+        };
+
+        let system_prompt = "You are an independent, zero-history staff code reviewer. \
+            You have NO anchoring to the author's reasoning. Inspect ONLY the diff, goal, and \
+            impacted graph flows for real logic bugs, unhandled edge cases, broken invariants, \
+            security vulnerabilities, or silent regressions. NEVER flag style nitpicks, \
+            formatting, naming preferences, or speculative refactors. \
+            Respond with STRICT JSON matching: \
+            {\"verdict\":\"approve\"|\"request_changes\",\"summary\":\"...\",\
+            \"blocking_issues\":[{\"file\":\"...\",\"line\":12,\"severity\":\"critical\"|\"high\",\
+            \"bug\":\"...\",\"fix\":\"...\"}],\"advisories\":[\"...\"]}. \
+            Use \"request_changes\" ONLY when at least one concrete blocking bug exists.";
+
+        let review_brief = format!(
+            "## User Goal\n{}\n\n\
+             ## Modified Files ({})\n{}\n\n\
+             ## CodeGraph Blast Radius (score: {:.2})\n\
+             - Communities: {}\n\
+             - Execution Flows: {}\n\n\
+             ## Unified Diff\n```diff\n{}\n```",
+            crate::utils::strings::truncate_ellipsis(user_goal.trim(), 800),
+            modified_files.len(),
+            modified_files.join(", "),
+            risk.structural_score,
+            communities_str,
+            flows_str,
+            redacted_diff
+        );
+
+        let opts = CompletionOptions {
+            model: model.to_string(),
+            temperature: 0.0,
+            max_tokens: 900,
+            system_instruction: Some(system_prompt.to_string()),
+            thinking_budget: None,
+            reasoning_effort: None,
+            prompt_cache_key: None,
+            stream: false,
+        };
+
+        let msgs = [Message::user(review_brief)];
+        let fut = provider.completion(&msgs, &[], &opts);
+        match tokio::time::timeout(Duration::from_secs(Self::REVIEW_TIMEOUT_SECS), fut).await {
+            Ok(Ok(raw)) => FreshCriticReview::parse_json(&raw),
+            Ok(Err(e)) => {
+                tracing::debug!(error = %e, "Fresh-context critic provider call failed (fail-open)");
+                None
+            }
+            Err(_) => {
+                tracing::debug!(
+                    "Fresh-context critic timed out after {}s (fail-open)",
+                    Self::REVIEW_TIMEOUT_SECS
+                );
+                None
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::mock_provider::MockProvider;
     use tempfile::tempdir;
 
     #[tokio::test]
@@ -341,5 +647,67 @@ mod tests {
         let formatted = report.format_for_agent();
         assert!(formatted.contains("Critic Verification"));
         assert!(formatted.contains("Zero defects detected"));
+    }
+
+    #[test]
+    fn test_change_risk_profile_gates_small_vs_substantial_diffs() {
+        let dir = tempdir().unwrap();
+        // Tiny 3-line tweak should NOT trigger fresh-context review
+        let small = ChangeRiskProfile::assess(
+            dir.path(),
+            &["src/lib.rs".to_string()],
+            "+++ b/src/lib.rs\n+let x = 1;\n-let x = 0;\n",
+        );
+        assert!(!small.should_trigger_fresh_review());
+
+        // Substantial multi-file edit (3 code files + 130 changed lines) triggers automatically
+        let big_diff: String = (0..130)
+            .map(|i| format!("+let line_{i} = {i};\n"))
+            .collect();
+        let substantial = ChangeRiskProfile::assess(
+            dir.path(),
+            &[
+                "src/a.rs".to_string(),
+                "src/b.rs".to_string(),
+                "src/c.rs".to_string(),
+            ],
+            &big_diff,
+        );
+        assert!(substantial.should_trigger_fresh_review());
+        assert!(substantial.structural_score >= 2.0);
+    }
+
+    #[tokio::test]
+    async fn test_fresh_context_critic_parses_blocking_review_with_mock_provider() {
+        let mock = MockProvider::new("mock", "mock-model");
+        mock.push_response(
+            &[
+                "```json\n{\"verdict\":\"request_changes\",\"summary\":\"Null deref in handler\",\"blocking_issues\":[{\"file\":\"src/auth.rs\",\"line\":42,\"severity\":\"critical\",\"bug\":\"Unchecked token expiry allows expired JWTs\",\"fix\":\"Reject tokens where exp < now\"}],\"advisories\":[]}\n```",
+            ],
+            Vec::new(),
+        );
+        let risk = ChangeRiskProfile {
+            code_files_count: 3,
+            changed_lines: 140,
+            impacted_communities: vec!["auth (2/4 files)".to_string()],
+            impacted_flows: vec!["`login -> verify_jwt` (`src/auth.rs`)".to_string()],
+            structural_score: 3.5,
+        };
+        let review = FreshContextCritic::review(
+            &mock,
+            "mock-model",
+            "Implement JWT session verification",
+            &["src/auth.rs".to_string()],
+            &risk,
+            "+pub fn verify(tok: &str) -> bool { true }\n",
+        )
+        .await
+        .expect("should parse structured review");
+
+        assert!(review.is_blocking());
+        assert_eq!(review.blocking_issues.len(), 1);
+        let prompt = review.format_remediation_prompt(&risk);
+        assert!(prompt.contains("src/auth.rs:42"));
+        assert!(prompt.contains("expired JWTs"));
     }
 }

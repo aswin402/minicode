@@ -10,34 +10,114 @@ pub mod skills;
 pub mod stacks;
 pub mod sync;
 pub mod types;
+pub mod versions;
 
-use crate::error::Result;
-#[allow(unused_imports)]
-pub use blocks::{ArchitectureBlock, MiniKitBlocksManager, OnpkgBlocksManager};
-#[allow(unused_imports)]
-pub use client::{MiniKitClient, OnpkgClient};
-#[allow(unused_imports)]
-pub use doctor::{MiniKitDoctor, OnpkgDoctor};
-#[allow(unused_imports)]
-pub use remote::{MiniKitRemoteManager, RemoteStackSpec};
-#[allow(unused_imports)]
-pub use scaffolder::{MiniKitScaffolder, OnpkgScaffolder};
-#[allow(unused_imports)]
-pub use skills::{MiniKitSkillsManager, OnpkgSkillsManager, SkillMetadata};
-#[allow(unused_imports)]
-pub use stacks::{Stack, StackFile, StackHook};
-use std::path::{Path, PathBuf};
-#[allow(unused_imports)]
-pub use sync::{MiniKitSyncEngine, OnpkgSyncEngine};
-#[allow(unused_imports)]
-pub use types::{MiniKitSkillInfo, MiniKitStackInfo, OnpkgSkillInfo, OnpkgStackInfo};
+pub use blocks::{ArchitectureBlock, MiniKitBlocksManager};
+pub use client::MiniKitClient;
+pub use doctor::MiniKitDoctor;
+pub use scaffolder::MiniKitScaffolder;
+pub use skills::MiniKitSkillsManager;
+pub use stacks::Stack;
+pub use sync::MiniKitSyncEngine;
+pub use types::{MiniKitSkillInfo, MiniKitStackInfo};
 
-/// Resolves the active project manifest path, checking minikit.json, minicode.json, and onpkg.json in order.
+use crate::error::{Result, ToolError};
+use std::path::{Component, Path, PathBuf};
+
+/// Validates a template/block relative file path against path traversal, absolute paths,
+/// and symlink escapes outside `base_dir`.
+pub fn validate_template_rel_path(
+    base_dir: &Path,
+    rel_path: &str,
+    tool_name: &str,
+) -> Result<PathBuf> {
+    let trimmed = rel_path.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(ToolError::InvalidArguments {
+            name: tool_name.to_string(),
+            reason: "Template file path cannot be empty or contain NUL bytes".to_string(),
+        }
+        .into());
+    }
+    let rel = Path::new(&trimmed);
+    if rel.is_absolute() || trimmed.starts_with('/') {
+        return Err(ToolError::InvalidArguments {
+            name: tool_name.to_string(),
+            reason: format!(
+                "Template file path '{}' must be workspace-relative (absolute paths are rejected)",
+                rel_path
+            ),
+        }
+        .into());
+    }
+    for comp in rel.components() {
+        match comp {
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(ToolError::InvalidArguments {
+                    name: tool_name.to_string(),
+                    reason: format!(
+                        "Template file path '{}' contains disallowed traversal component",
+                        rel_path
+                    ),
+                }
+                .into());
+            }
+            Component::Normal(_) | Component::CurDir => {}
+        }
+    }
+    let joined = base_dir.join(rel);
+    if base_dir.exists() {
+        crate::sandbox::path::validate_path_in_workspace(base_dir, &joined)
+    } else {
+        // When `base_dir` does not exist yet (e.g. dry-run or new subdirectory before `create_dir_all`),
+        // `rel` has already been verified to contain only `Normal`/`CurDir` components with no `..`,
+        // no root/prefix, and no NUL bytes. Walk up to the nearest existing ancestor to reject symlinks.
+        let mut cursor = base_dir;
+        while !cursor.exists() {
+            match cursor.parent() {
+                Some(p) if !p.as_os_str().is_empty() => cursor = p,
+                _ => break,
+            }
+        }
+        if cursor.exists() {
+            crate::sandbox::path::validate_path_in_workspace(cursor, &joined)
+        } else {
+            Ok(joined)
+        }
+    }
+}
+
+/// Validates a stack or block identifier to prevent path traversal (`..`, `/`, `\`) or CLI flag injection.
+pub fn validate_safe_identifier(name: &str, kind: &str, tool_name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.starts_with('-')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(ToolError::InvalidArguments {
+            name: tool_name.to_string(),
+            reason: format!(
+                "Invalid {} name '{}': only alphanumeric, '-', '_', and '.' are allowed (no leading '-', '/', or '..')",
+                kind, name
+            ),
+        }
+        .into());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Resolves the active project manifest path, checking minikit.json and minicode.json in order.
 pub fn resolve_manifest_path(workspace: &Path) -> Option<PathBuf> {
     for name in &[
         crate::constants::MINIKIT_MANIFEST_FILE,
         crate::constants::MINICODE_MANIFEST_FILE,
-        crate::constants::ONPKG_MANIFEST_FILE,
     ] {
         let p = workspace.join(name);
         if p.exists() {
@@ -53,17 +133,9 @@ pub fn default_manifest_path(workspace: &Path) -> PathBuf {
         .unwrap_or_else(|| workspace.join(crate::constants::MINIKIT_MANIFEST_FILE))
 }
 
-/// Resolves the active documentation directory, checking minikit_docs/ and onpkg_docs/ in order.
+/// Resolves the active documentation directory (`minikit_docs/`).
 pub fn resolve_docs_dir(workspace: &Path) -> PathBuf {
-    let minikit_docs = workspace.join(crate::constants::MINIKIT_DOCS_DIR);
-    if minikit_docs.exists() {
-        return minikit_docs;
-    }
-    let onpkg_docs = workspace.join(crate::constants::ONPKG_DOCS_DIR);
-    if onpkg_docs.exists() {
-        return onpkg_docs;
-    }
-    minikit_docs
+    workspace.join(crate::constants::MINIKIT_DOCS_DIR)
 }
 
 /// Canonical core workflow specification files.
@@ -78,7 +150,7 @@ pub const CORE_DOC_FILES: &[&str] = &[
     "todo.md",
 ];
 
-/// Resolves the core documentation directory (e.g. `minikit_docs/core/` or `onpkg_docs/core/`).
+/// Resolves the core documentation directory (`minikit_docs/core/`).
 pub fn resolve_core_docs_dir(workspace: &Path) -> PathBuf {
     resolve_docs_dir(workspace).join("core")
 }
@@ -201,6 +273,14 @@ pub const RUNTIME_DESCRIPTORS: &[RuntimeDescriptor] = &[
         marker_files: &["package.json"],
         aliases: &["node", "npm"],
     },
+    RuntimeDescriptor {
+        runtime_id: "static",
+        package_manager: "none",
+        registry_id: "none",
+        default_category: "frontend",
+        marker_files: &[],
+        aliases: &["static", "html"],
+    },
 ];
 
 /// Finds a `RuntimeDescriptor` matching a runtime, package manager, or registry alias.
@@ -220,9 +300,6 @@ pub fn detect_workspace_runtime_descriptor(workspace: &Path) -> Option<&'static 
 
 /// Full-featured native operations for MiniKit stack scaffolding, skill management, and project sync.
 pub struct MiniKitService;
-
-#[allow(dead_code)]
-pub type OnpkgService = MiniKitService;
 
 impl MiniKitService {
     fn stack_category(stack: &Stack) -> &'static str {
@@ -338,9 +415,16 @@ impl MiniKitService {
             ));
         }
 
-        // If minikit/onpkg CLI is installed, check if custom user stacks exist
+        // If external minikit CLI is installed, check if custom user stacks exist
         if MiniKitClient::is_installed() {
-            if let Ok(out) = MiniKitClient::exec(&["stack", "list", "--json"], workspace_root) {
+            let ws = workspace_root.to_path_buf();
+            let cli_out = tokio::task::spawn_blocking(move || {
+                MiniKitClient::exec(&["stack", "list", "--json"], &ws)
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+            if let Some(out) = cli_out {
                 if let Ok(cli_stacks) = serde_json::from_str::<Vec<MiniKitStackInfo>>(&out) {
                     let custom_stacks: Vec<&MiniKitStackInfo> = cli_stacks
                         .iter()
@@ -419,13 +503,21 @@ impl MiniKitService {
 
         // Fallback to CLI if stack is a custom external template
         if MiniKitClient::is_installed() {
-            let out = MiniKitClient::exec(&["stack", "show", stack_name], workspace_root)?;
+            let ws = workspace_root.to_path_buf();
+            let name_owned = stack_name.to_string();
+            let out = tokio::task::spawn_blocking(move || {
+                MiniKitClient::exec(&["stack", "show", &name_owned], &ws)
+            })
+            .await
+            .map_err(|e| {
+                ToolError::ExecutionFailed(format!("kit_stack_show CLI task failed: {}", e))
+            })??;
             return Ok(out);
         }
 
         Err(Self::stack_not_found_err(
             workspace_root,
-            "minikit_stack_show",
+            "kit_stack_show",
             stack_name,
         ))
     }
@@ -437,31 +529,74 @@ impl MiniKitService {
         target_dir: Option<&str>,
         no_install: bool,
     ) -> Result<String> {
+        Self::add_stack_with_options(
+            workspace_root,
+            stack_name,
+            target_dir,
+            no_install,
+            false,
+            false,
+        )
+        .await
+    }
+
+    /// Scaffolds a MiniKit stack template with explicit `force` and `dry_run` controls.
+    pub async fn add_stack_with_options(
+        workspace_root: &Path,
+        stack_name: &str,
+        target_dir: Option<&str>,
+        no_install: bool,
+        force: bool,
+        dry_run: bool,
+    ) -> Result<String> {
         // If it's a remote specifier (e.g. gh:owner/repo), scaffold directly via remote engine
         if MiniKitScaffolder::is_remote_spec(stack_name) {
-            return MiniKitScaffolder::scaffold(workspace_root, stack_name, target_dir, no_install)
-                .await;
+            return MiniKitScaffolder::scaffold_with_options(
+                workspace_root,
+                stack_name,
+                target_dir,
+                no_install,
+                force,
+                dry_run,
+            )
+            .await;
         }
 
         // First try native embedded scaffolder
         if MiniKitScaffolder::find_stack_in_workspace(workspace_root, stack_name).is_some() {
-            return MiniKitScaffolder::scaffold(workspace_root, stack_name, target_dir, no_install)
-                .await;
+            return MiniKitScaffolder::scaffold_with_options(
+                workspace_root,
+                stack_name,
+                target_dir,
+                no_install,
+                force,
+                dry_run,
+            )
+            .await;
         }
 
         // Fallback to CLI if it's a custom external stack
         if MiniKitClient::is_installed() {
-            let mut args = vec!["stack", "add", stack_name];
-            if let Some(dir) = target_dir {
-                if !dir.trim().is_empty() {
+            let ws = workspace_root.to_path_buf();
+            let stack_owned = stack_name.to_string();
+            let dir_owned = target_dir
+                .map(|d| d.trim().to_string())
+                .filter(|d| !d.is_empty());
+            let out = tokio::task::spawn_blocking(move || {
+                let mut args: Vec<&str> = vec!["stack", "add", &stack_owned];
+                if let Some(ref dir) = dir_owned {
                     args.push("--dir");
                     args.push(dir);
                 }
-            }
-            if no_install {
-                args.push("--no-install");
-            }
-            let out = MiniKitClient::exec(&args, workspace_root)?;
+                if no_install {
+                    args.push("--no-install");
+                }
+                MiniKitClient::exec(&args, &ws)
+            })
+            .await
+            .map_err(|e| {
+                ToolError::ExecutionFailed(format!("kit_stack_add CLI task failed: {}", e))
+            })??;
             return Ok(format!(
                 "✔ Successfully scaffolded stack `{}` via CLI:\n\n{}",
                 stack_name, out
@@ -470,9 +605,16 @@ impl MiniKitService {
 
         Err(Self::stack_not_found_err(
             workspace_root,
-            "minikit_stack_add",
+            "kit_stack_add",
             stack_name,
         ))
+    }
+
+    /// Audits project dependencies concurrently against live package registries (npm/PyPI/crates.io/pub.dev/Go).
+    pub async fn outdated_packages(workspace_root: &Path) -> Result<String> {
+        let registry = pkg::PkgRegistry::new();
+        let report = registry.audit_outdated(workspace_root).await?;
+        Ok(pkg::PkgRegistry::format_outdated_markdown(&report))
     }
 
     /// Lists all installed or available minikit agent skills.
@@ -513,7 +655,7 @@ impl MiniKitService {
         Ok(res.format_report())
     }
 
-    /// Synchronizes project dependencies, minikit.json / onpkg.json manifest, AGENTS.md, and docs.
+    /// Synchronizes project dependencies, minikit.json manifest, .minicode/minicode.md, and docs.
     pub async fn sync_project(workspace_root: &Path) -> Result<String> {
         MiniKitSyncEngine::sync(workspace_root)
     }

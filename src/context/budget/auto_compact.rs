@@ -39,36 +39,14 @@ impl Default for CompactionConfig {
     }
 }
 
-/// Declarative lookup table of skill-loading/inspecting tools (`skill://<name>` URI tracking).
-const SKILL_READ_OR_LOAD_TOOLS: &[&str] = &[
-    "vault_show",
-    "vault_skill_show",
-    "skill_show",
-    "skill_view",
-    "kit_skill_show",
-    "onpkg_skill_show",
-    "inspect_skill",
-    "vault_load",
-    "vault_skill_load",
-    "skill_load",
-    "kit_skill_install",
-    "onpkg_skill_install",
-];
-
-const SKILL_UNLOAD_TOOLS: &[&str] = &[
-    "vault_unload",
-    "vault_delete",
-    "kit_skill_remove",
-    "onpkg_skill_remove",
-];
-
 #[inline]
 fn is_skill_payload_tool(tool_name: Option<&str>) -> bool {
-    tool_name.is_some_and(|n| {
-        SKILL_READ_OR_LOAD_TOOLS
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(n))
-    })
+    tool_name.is_some_and(|n| crate::tools::concurrency::tool_capabilities(n).is_skill_loader())
+}
+
+#[inline]
+fn is_skill_unload_tool(tool_name: &str) -> bool {
+    crate::tools::concurrency::tool_capabilities(tool_name).is_skill_unloader()
 }
 
 fn extract_skill_uri_from_args(args: &serde_json::Value) -> Option<String> {
@@ -607,10 +585,7 @@ impl AutoCompactor {
             }
             return;
         }
-        if SKILL_UNLOAD_TOOLS
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(tool_name))
-        {
+        if is_skill_unload_tool(tool_name) {
             if let Some(raw_name) = ["name", "skill_name"]
                 .into_iter()
                 .find_map(|k| args.get(k).and_then(|v| v.as_str()))
@@ -1150,6 +1125,78 @@ impl AutoCompactor {
                 }
             }
         }
+    }
+
+    /// Returns the active [`CompactionConfig`] governing compaction thresholds.
+    #[must_use]
+    pub fn compaction_config(&self) -> CompactionConfig {
+        self.compaction_config
+    }
+
+    /// Computes the active Tier-1 token threshold (respecting practical ceiling when no custom limit is set).
+    #[must_use]
+    pub fn effective_tier1_threshold(&self) -> usize {
+        let limit = self.model_token_limit();
+        let raw_tier1 = (limit as f64 * self.compaction_config.tier1_ratio) as usize;
+        if self.custom_limit.is_none() {
+            raw_tier1.min(crate::constants::COMPACT_PRACTICAL_TIER1_CEILING_TOKENS)
+        } else {
+            raw_tier1
+        }
+    }
+
+    /// Read-only inspection of current prompt token count, active limit, and utilization ratio (`0.0..`).
+    #[must_use]
+    pub fn peek_utilization(&self, messages: &[Message]) -> (usize, usize, f64) {
+        let tokens = self.compressor.count_messages_tokens(messages);
+        let limit = self.model_token_limit().max(1);
+        let ratio = tokens as f64 / limit as f64;
+        (tokens, limit, ratio)
+    }
+
+    /// Gentle, KV-cache-preserving soft compaction executed opportunistically at verified phase
+    /// boundaries (`LifecycleEvent::PhaseCompleted`). Strictly mutates only `messages[wm..cutoff]`,
+    /// never invalidating cached prompt prefixes below `kv_watermark_idx`.
+    pub fn compact_phase_boundary(
+        &mut self,
+        messages: &mut [Message],
+        kv_watermark_idx: usize,
+    ) -> Option<CompactionMetrics> {
+        let wm = kv_watermark_idx.min(messages.len());
+        if messages.len() <= COMPACT_PRESERVE_RECENT_MESSAGES + 1 {
+            return None;
+        }
+        let initial_tokens = self.compressor.count_messages_tokens(messages);
+
+        Self::strip_older_reasoning_from(messages, wm);
+        Self::strip_older_workspace_context_from(messages, wm);
+        let _ = crate::context::budget::micro_compact::MicroCompactor::compact_messages_from(
+            messages, 2, wm,
+        );
+
+        let mut cutoff = messages
+            .len()
+            .saturating_sub(COMPACT_PRESERVE_RECENT_MESSAGES.max(1));
+        while cutoff > 0 && messages[cutoff].role == Role::Tool {
+            cutoff -= 1;
+        }
+        if wm < cutoff {
+            for msg in &mut messages[wm..cutoff] {
+                if msg.role == Role::Tool
+                    && !(is_skill_payload_tool(msg.tool_name.as_deref())
+                        && msg.content.len() <= 8_000)
+                {
+                    msg.content = ContextCompressor::mask_observation(
+                        &msg.content,
+                        crate::constants::COMPRESSOR_MASK_LINES,
+                    );
+                }
+            }
+        }
+
+        let after_tokens = self.compressor.count_messages_tokens(messages);
+        (after_tokens < initial_tokens)
+            .then(|| Self::build_metrics(1, 0, initial_tokens, after_tokens))
     }
 
     /// Context-Aware Prompt Cache (CAPC) compaction entrypoint.

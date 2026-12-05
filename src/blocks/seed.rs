@@ -208,8 +208,8 @@ pub fn detect_project_framework(project_root: &Path) -> Option<BlockFramework> {
         }
     }
 
-    // 3. Inspect minikit.json / onpkg.json if present
-    for manifest_name in &["minikit.json", "minicode.json", "onpkg.json"] {
+    // 3. Inspect minikit.json / minicode.json if present
+    for manifest_name in &["minikit.json", "minicode.json"] {
         let manifest_path = project_root.join(manifest_name);
         if manifest_path.is_file() {
             if let Ok(content) = std::fs::read_to_string(&manifest_path) {
@@ -347,8 +347,8 @@ impl ProjectStackInfo {
             }
         }
 
-        // Check minikit.json / onpkg.json for tailwind packages or active_skills
-        for manifest_name in &["minikit.json", "minicode.json", "onpkg.json"] {
+        // Check minikit.json / minicode.json for tailwind packages or active_skills
+        for manifest_name in &["minikit.json", "minicode.json"] {
             let manifest_path = project_root.join(manifest_name);
             if manifest_path.is_file() {
                 if let Ok(content) = std::fs::read_to_string(&manifest_path) {

@@ -25,6 +25,7 @@ pub struct ArchitectureBlock {
 #[derive(Clone, Debug)]
 struct DirectoryBlockCache {
     last_mtime: SystemTime,
+    json_count: usize,
     blocks: Vec<ArchitectureBlock>,
 }
 
@@ -33,9 +34,6 @@ static BLOCK_DIR_CACHE: LazyLock<RwLock<HashMap<PathBuf, DirectoryBlockCache>>> 
 
 /// Native manager for modular architecture blocks (Docker, CI, Tailwind, Healthcheck, Gitignore).
 pub struct MiniKitBlocksManager;
-
-#[allow(dead_code)]
-pub type OnpkgBlocksManager = MiniKitBlocksManager;
 
 impl MiniKitBlocksManager {
     /// Clears the directory block cache.
@@ -46,73 +44,91 @@ impl MiniKitBlocksManager {
         }
     }
 
-    /// Generates built-in dynamic blocks customized to the project's detected runtime.
+    fn compute_dir_fingerprint(dir: &Path) -> Option<(SystemTime, usize)> {
+        let meta = fs::metadata(dir).ok()?;
+        if !meta.is_dir() {
+            return None;
+        }
+        let mut latest = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut count = 0usize;
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().is_some_and(|e| e == "json") {
+                    if let Ok(em) = entry.metadata() {
+                        if em.is_file() {
+                            count += 1;
+                            if let Ok(mt) = em.modified() {
+                                if mt > latest {
+                                    latest = mt;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some((latest, count))
+    }
+
+    /// Generates built-in dynamic blocks customized to the project's detected runtime and package manager.
     pub fn get_builtin_blocks(workspace_root: &Path) -> Vec<ArchitectureBlock> {
-        let (runtime, _) = MiniKitSyncEngine::detect_runtime(workspace_root);
-        let rt = runtime;
+        let (runtime, pm) = MiniKitSyncEngine::detect_runtime(workspace_root);
 
         vec![
-            Self::generate_docker_block(rt),
-            Self::generate_github_ci_block(rt),
-            Self::generate_gitignore_block(rt),
+            Self::generate_docker_block(runtime, pm),
+            Self::generate_github_ci_block(runtime, pm),
+            Self::generate_gitignore_block(runtime),
             Self::generate_editorconfig_block(),
-            Self::generate_healthcheck_block(rt),
-            Self::generate_tailwind_block(rt),
+            Self::generate_healthcheck_block(runtime),
+            Self::generate_tailwind_block(runtime),
+            Self::generate_oxc_block(),
+            Self::generate_biome_block(),
+            Self::generate_pyrefly_block(),
+            Self::generate_ty_block(),
+            Self::generate_vitest_block(),
+            Self::generate_drizzle_block(),
+            Self::generate_prek_block(runtime),
+            Self::generate_justfile_block(workspace_root, runtime, pm),
         ]
     }
 
-    /// Returns all available architecture blocks (built-in + workspace custom + user global).
+    /// Returns all available architecture blocks (workspace custom > user global > built-in).
     pub fn get_all_blocks(workspace_root: &Path) -> Vec<ArchitectureBlock> {
         let mut blocks = Self::get_builtin_blocks(workspace_root);
 
-        let mut search_dirs = Vec::new();
-        search_dirs.push(workspace_root.join(".minicode").join("blocks"));
-        search_dirs.push(workspace_root.join(".minikit").join("blocks"));
-
-        if let Ok(cwd) = std::env::current_dir() {
-            let s1 = cwd.join(".minicode").join("blocks");
-            let s2 = cwd.join(".minikit").join("blocks");
-            if !search_dirs.contains(&s1) {
-                search_dirs.push(s1);
-            }
-            if !search_dirs.contains(&s2) {
-                search_dirs.push(s2);
-            }
-        }
+        let mut search_dirs = vec![
+            workspace_root.join(".minicode").join("blocks"),
+            workspace_root.join(".minikit").join("blocks"),
+        ];
 
         if let Some(home) = dirs::home_dir() {
             let s1 = home.join(".config").join("minicode").join("blocks");
             let s2 = home.join(".minikit").join("blocks");
-            let s3 = home.join(".onpkg").join("blocks");
             if !search_dirs.contains(&s1) {
                 search_dirs.push(s1);
             }
             if !search_dirs.contains(&s2) {
                 search_dirs.push(s2);
             }
-            if !search_dirs.contains(&s3) {
-                search_dirs.push(s3);
-            }
         }
 
-        for dir in search_dirs {
-            let meta = match fs::metadata(&dir) {
-                Ok(m) if m.is_dir() => m,
-                _ => {
-                    if let Ok(mut cache) = BLOCK_DIR_CACHE.write() {
-                        cache.remove(&dir);
-                    }
-                    continue;
-                }
-            };
+        // Track overrides so workspace blocks take precedence over global and built-in blocks
+        let mut overridden: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-            let current_mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        for dir in search_dirs {
+            let Some((current_mtime, current_count)) = Self::compute_dir_fingerprint(&dir) else {
+                if let Ok(mut cache) = BLOCK_DIR_CACHE.write() {
+                    cache.remove(&dir);
+                }
+                continue;
+            };
 
             let cached_blocks = {
                 let cache = BLOCK_DIR_CACHE.read().ok();
                 cache.and_then(|c| {
                     c.get(&dir).and_then(|entry| {
-                        if entry.last_mtime == current_mtime {
+                        if entry.last_mtime == current_mtime && entry.json_count == current_count {
                             Some(entry.blocks.clone())
                         } else {
                             None
@@ -129,12 +145,15 @@ impl MiniKitBlocksManager {
                     for entry in entries.flatten() {
                         let path = entry.path();
                         if path.is_file() && path.extension().is_some_and(|e| e == "json") {
-                            if let Ok(content) = fs::read_to_string(&path) {
-                                if let Ok(block) =
-                                    serde_json::from_str::<ArchitectureBlock>(&content)
-                                {
-                                    loaded.push(block);
-                                }
+                            match fs::read_to_string(&path)
+                                .ok()
+                                .and_then(|c| serde_json::from_str::<ArchitectureBlock>(&c).ok())
+                            {
+                                Some(block) => loaded.push(block),
+                                None => tracing::warn!(
+                                    path = %path.display(),
+                                    "Skipping malformed MiniKit architecture block JSON"
+                                ),
                             }
                         }
                     }
@@ -144,6 +163,7 @@ impl MiniKitBlocksManager {
                         dir.clone(),
                         DirectoryBlockCache {
                             last_mtime: current_mtime,
+                            json_count: current_count,
                             blocks: loaded.clone(),
                         },
                     );
@@ -152,10 +172,17 @@ impl MiniKitBlocksManager {
             };
 
             for block in dir_blocks {
-                if !blocks
-                    .iter()
-                    .any(|b| b.name.eq_ignore_ascii_case(&block.name))
+                let key = block.name.to_ascii_lowercase();
+                if overridden.contains(&key) {
+                    continue;
+                }
+                overridden.insert(key);
+                if let Some(existing) = blocks
+                    .iter_mut()
+                    .find(|b| b.name.eq_ignore_ascii_case(&block.name))
                 {
+                    *existing = block;
+                } else {
                     blocks.push(block);
                 }
             }
@@ -195,11 +222,19 @@ impl MiniKitBlocksManager {
             }
         };
 
-        // 1. Conflict detection if force is not set
+        // 1. Validate every file path strictly within workspace_root BEFORE checking conflicts or writing
+        let mut resolved_targets: Vec<(&StackFile, PathBuf)> =
+            Vec::with_capacity(block.files.len());
+        for f in &block.files {
+            let target =
+                super::validate_template_rel_path(workspace_root, &f.path, "kit_block_add")?;
+            resolved_targets.push((f, target));
+        }
+
+        // 2. Conflict detection if force is not set
         if !force {
             let mut existing = Vec::new();
-            for f in &block.files {
-                let target = workspace_root.join(&f.path);
+            for (f, target) in &resolved_targets {
                 if target.exists() {
                     existing.push(f.path.clone());
                 }
@@ -217,10 +252,9 @@ impl MiniKitBlocksManager {
             }
         }
 
-        // 2. Write block files
+        // 3. Write validated block files
         let mut written_files = Vec::new();
-        for f in &block.files {
-            let target = workspace_root.join(&f.path);
+        for (f, target) in resolved_targets {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| ToolError::FileOp {
                     path: parent.display().to_string(),
@@ -266,33 +300,41 @@ impl MiniKitBlocksManager {
         Ok(out)
     }
 
-    /// Formats a list of all available blocks for CLI / TUI display.
+    /// Formats a clean Markdown list of all available infra architecture blocks (zero raw ANSI escapes).
     pub fn format_list(workspace_root: &Path) -> String {
         let blocks = Self::get_all_blocks(workspace_root);
         let mut out = format!(
-            "\n🧱 **Available Architecture Blocks ({})**\n\n",
+            "🧱 **Available Architecture Blocks ({})**\n\n",
             blocks.len()
         );
 
         for b in &blocks {
             out.push_str(&format!(
-                "  • \x1b[1m\x1b[38;2;162;119;255m{:<16}\x1b[0m [{}] ({} files) — {}\n",
+                "  • **`{}`** [{}] ({} files) — {}\n",
                 b.name,
                 b.category,
                 b.files.len(),
                 b.description
             ));
         }
-        out.push_str("\n💡 Run `minicode block add <name>` or `/kit block add <name>` to inject into project.\n");
+        out.push_str(
+            "\n💡 Run `minicode block add <name>` or `/kit block add <name>` to inject into project.\n",
+        );
         out
     }
 
     // ── Built-in Block Generators ───────────────────────────────────────────
 
-    fn generate_docker_block(runtime: &str) -> ArchitectureBlock {
-        let (dockerfile, dockerignore, compose) = match runtime {
+    fn generate_docker_block(runtime: &str, package_manager: &str) -> ArchitectureBlock {
+        let rust_debian = super::versions::infra_default("rust_debian", "debian:trixie-slim");
+        let py_ver = super::versions::infra_default("python_version", "3.13");
+        let go_ver = super::versions::infra_default("go_version", "1.24");
+        let node_ver = super::versions::infra_default("node_version", "22");
+
+        let (dockerfile, dockerignore, compose): (String, &str, &str) = match runtime {
             "rust" | "cargo" => (
-                r#"# Multi-stage Rust build with cargo-chef
+                format!(
+                    r#"# Multi-stage Rust build with cargo-chef
 FROM lukemathwalker/cargo-chef:latest-rust-1 AS chef
 WORKDIR /app
 
@@ -304,15 +346,16 @@ FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
-RUN cargo build --release
+RUN cargo build --release && find target/release -maxdepth 1 -type f -executable -exec cp {{}} /usr/local/bin/app \;
 
-FROM debian:bookworm-slim AS runtime
+FROM {rust_debian} AS runtime
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /app/target/release/* /usr/local/bin/
+COPY --from=builder /usr/local/bin/app /usr/local/bin/app
 USER 10001:10001
 CMD ["app"]
-"#,
+"#
+                ),
                 "target/\n.git/\n.minicode/\n.minikit/\n*.log\n",
                 r#"services:
   app:
@@ -323,20 +366,23 @@ CMD ["app"]
 "#,
             ),
             "python" | "uv" | "pip" => (
-                r#"FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS builder
+                format!(
+                    r#"FROM ghcr.io/astral-sh/uv:python{py_ver}-bookworm-slim AS builder
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 WORKDIR /app
-COPY pyproject.toml requirements.txt* ./
-RUN uv pip install -r requirements.txt --system 2>/dev/null || true
+COPY pyproject.toml uv.lock* requirements.txt* ./
+RUN if [ -f pyproject.toml ]; then uv sync --no-dev --no-install-project; elif [ -f requirements.txt ]; then uv venv /app/.venv && uv pip install --python /app/.venv/bin/python -r requirements.txt; fi
 COPY . /app
 
-FROM python:3.12-slim-bookworm
+FROM python:{py_ver}-slim-bookworm
 WORKDIR /app
+ENV PATH="/app/.venv/bin:$PATH"
 COPY --from=builder /app /app
 USER 10001:10001
 EXPOSE 8000
-CMD ["python", "-m", "app.main"]
-"#,
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+"#
+                ),
                 "__pycache__/\n*.pyc\n.venv/\n.git/\n.minicode/\n.pytest_cache/\n",
                 r#"services:
   api:
@@ -347,20 +393,23 @@ CMD ["python", "-m", "app.main"]
 "#,
             ),
             "go" | "golang" => (
-                r#"FROM golang:1.23-alpine AS builder
+                format!(
+                    r#"FROM golang:{go_ver}-alpine AS builder
 WORKDIR /app
 COPY go.mod go.sum* ./
-RUN go mod download 2>/dev/null || true
+RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o /app/server .
 
-FROM alpine:latest
+FROM alpine:3.21
 WORKDIR /app
 RUN apk --no-cache add ca-certificates
 COPY --from=builder /app/server .
+USER 10001:10001
 EXPOSE 8080
 CMD ["./server"]
-"#,
+"#
+                ),
                 ".git/\n.minicode/\nbin/\n*.exe\n",
                 r#"services:
   app:
@@ -370,20 +419,62 @@ CMD ["./server"]
       - "8080:8080"
 "#,
             ),
+            "node" if package_manager != "bun" => {
+                let (install_cmd, start_cmd) = match package_manager {
+                    "pnpm" => (
+                        "RUN corepack enable && pnpm install --frozen-lockfile || pnpm install",
+                        "[\"pnpm\", \"start\"]",
+                    ),
+                    "yarn" => (
+                        "RUN corepack enable && yarn install --frozen-lockfile || yarn install",
+                        "[\"yarn\", \"start\"]",
+                    ),
+                    _ => ("RUN npm ci || npm install", "[\"npm\", \"start\"]"),
+                };
+                (
+                    format!(
+                        r#"FROM node:{node_ver}-alpine AS base
+WORKDIR /app
+
+FROM base AS deps
+COPY package.json package-lock.json* pnpm-lock.yaml* yarn.lock* ./
+{install_cmd}
+
+FROM base AS release
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+USER node
+EXPOSE 3000
+CMD {start_cmd}
+"#
+                    ),
+                    "node_modules/\n.git/\n.minicode/\ndist/\n.next/\n*.log\n",
+                    r#"services:
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+"#,
+                )
+            }
             _ => (
                 r#"FROM oven/bun:1-alpine AS base
 WORKDIR /app
 
 FROM base AS install
 COPY package.json bun.lockb* bun.lock* package-lock.json* ./
-RUN bun install 2>/dev/null || npm install
+RUN bun install --frozen-lockfile || bun install
 
 FROM base AS release
 COPY --from=install /app/node_modules node_modules
 COPY . .
 EXPOSE 3000
 CMD ["bun", "run", "start"]
-"#,
+"#
+                .to_string(),
                 "node_modules/\n.git/\n.minicode/\ndist/\n.next/\n*.log\n",
                 r#"services:
   web:
@@ -400,8 +491,8 @@ CMD ["bun", "run", "start"]
         ArchitectureBlock {
             name: "docker".to_string(),
             description: format!(
-                "Multi-stage containerization setup tailored for {}",
-                runtime
+                "Multi-stage containerization setup tailored for {} ({})",
+                runtime, package_manager
             ),
             category: "devops".to_string(),
             supported_runtimes: vec!["any".to_string()],
@@ -410,7 +501,7 @@ CMD ["bun", "run", "start"]
             files: vec![
                 StackFile {
                     path: "Dockerfile".to_string(),
-                    content: dockerfile.to_string(),
+                    content: dockerfile,
                     binary_content: None,
                 },
                 StackFile {
@@ -427,10 +518,14 @@ CMD ["bun", "run", "start"]
         }
     }
 
-    fn generate_github_ci_block(runtime: &str) -> ArchitectureBlock {
-        let ci_yaml = match runtime {
-            "rust" | "cargo" => {
-                r#"name: CI
+    fn generate_github_ci_block(runtime: &str, package_manager: &str) -> ArchitectureBlock {
+        let py_ver = super::versions::infra_default("python_version", "3.13");
+        let setup_uv = super::versions::infra_default("setup_uv", "astral-sh/setup-uv@v5");
+        let go_ver = super::versions::infra_default("go_version", "1.24");
+        let node_ver = super::versions::infra_default("node_version", "22");
+
+        let ci_yaml: String = match runtime {
+            "rust" | "cargo" => r#"name: CI
 
 on:
   push:
@@ -455,8 +550,8 @@ jobs:
       - name: Run Tests
         run: cargo test --all-targets
 "#
-            }
-            "python" | "uv" | "pip" => {
+            .to_string(),
+            "python" | "uv" | "pip" => format!(
                 r#"name: CI
 
 on:
@@ -471,16 +566,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v3
+      - uses: {setup_uv}
         with:
           enable-cache: true
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install {py_ver}
+      - name: Sync Dependencies
+        run: uv sync
       - name: Run Tests
-        run: uv run pytest || pytest
+        run: uv run pytest
 "#
-            }
-            "go" | "golang" => {
+            ),
+            "go" | "golang" => format!(
                 r#"name: CI
 
 on:
@@ -497,16 +594,55 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: '{go_ver}'
           cache: true
       - name: Build
         run: go build -v ./...
       - name: Test
         run: go test -v ./...
 "#
+            ),
+            "node" if package_manager != "bun" => {
+                let (cache, install, test) = match package_manager {
+                    "pnpm" => (
+                        "pnpm",
+                        "corepack enable && pnpm install --frozen-lockfile",
+                        "pnpm test",
+                    ),
+                    "yarn" => (
+                        "yarn",
+                        "corepack enable && yarn install --frozen-lockfile",
+                        "yarn test",
+                    ),
+                    _ => ("npm", "npm ci", "npm test --if-present"),
+                };
+                format!(
+                    r#"name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Test & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '{node_ver}'
+          cache: '{cache}'
+      - name: Install Dependencies
+        run: {install}
+      - name: Run Tests
+        run: {test}
+"#
+                )
             }
-            _ => {
-                r#"name: CI
+            _ => r#"name: CI
 
 on:
   push:
@@ -528,14 +664,14 @@ jobs:
       - name: Run Tests
         run: bun test || npm test --if-present
 "#
-            }
+            .to_string(),
         };
 
         ArchitectureBlock {
             name: "github-ci".to_string(),
             description: format!(
-                "GitHub Actions automated CI pipeline tailored for {}",
-                runtime
+                "GitHub Actions automated CI pipeline tailored for {} ({})",
+                runtime, package_manager
             ),
             category: "ci".to_string(),
             supported_runtimes: vec!["any".to_string()],
@@ -543,7 +679,7 @@ jobs:
             dev_packages: vec![],
             files: vec![StackFile {
                 path: ".github/workflows/ci.yml".to_string(),
-                content: ci_yaml.to_string(),
+                content: ci_yaml,
                 binary_content: None,
             }],
         }
@@ -561,23 +697,31 @@ Thumbs.db
 *.swp
 *.swo
 
-# minicode & Local Agents
-.minicode/backups/
-.minicode/runtime/
-.minicode/sessions/
+# minicode local runtime & transient memory
+.minicode/
+screenshots/
+minikit_docs/packages/
+minikit_docs/index.md
+minikit_docs/log.md
+minikit.json
+.env
+.env.local
 *.log
 "#,
         );
 
         match runtime {
             "rust" | "cargo" => {
-                content.push_str("\n# Rust / Cargo\ntarget/\nCargo.lock\n");
+                content.push_str("\n# Rust / Cargo\ntarget/\n");
             }
             "python" | "uv" | "pip" => {
                 content.push_str("\n# Python\n__pycache__/\n*.py[cod]\n.venv/\nvenv/\n.pytest_cache/\n.ruff_cache/\n");
             }
             "go" | "golang" => {
                 content.push_str("\n# Go\nbin/\n*.exe\n*.test\nvendor/\n");
+            }
+            "flutter" | "dart" => {
+                content.push_str("\n# Flutter / Dart\n.dart_tool/\n.flutter-plugins\n.flutter-plugins-dependencies\nbuild/\n");
             }
             _ => {
                 content.push_str("\n# Node / Web\nnode_modules/\ndist/\nbuild/\n.next/\n.turbo/\n");
@@ -681,6 +825,40 @@ def get_health_status():
     }
 "#,
             ),
+            "go" | "golang" => (
+                "internal/health/health.go",
+                r#"package health
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+)
+
+var startedAt = time.Now()
+
+func Handler(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status":      "ok",
+		"uptime_secs": int64(time.Since(startedAt).Seconds()),
+	})
+}
+"#,
+            ),
+            "flutter" | "dart" => (
+                "lib/core/health/health_probe.dart",
+                r#"class HealthProbe {
+  HealthProbe() : _startedAt = DateTime.now().toUtc();
+  final DateTime _startedAt;
+
+  Map<String, dynamic> status() => {
+        'status': 'ok',
+        'uptime_secs': DateTime.now().toUtc().difference(_startedAt).inSeconds,
+      };
+}
+"#,
+            ),
             _ => (
                 "src/health.ts",
                 r#"const startTime = Date.now();
@@ -714,12 +892,13 @@ export function getHealthStatus() {
     fn generate_tailwind_block(_runtime: &str) -> ArchitectureBlock {
         ArchitectureBlock {
             name: "tailwind".to_string(),
-            description: "Tailwind CSS v4 modern configuration and stylesheet entrypoint"
-                .to_string(),
+            description:
+                "Tailwind CSS v4 CSS-first configuration (@tailwindcss/postcss + entrypoint)"
+                    .to_string(),
             category: "ui".to_string(),
             supported_runtimes: vec!["bun".to_string(), "node".to_string(), "npm".to_string()],
             packages: vec!["tailwindcss".to_string()],
-            dev_packages: vec!["postcss".to_string(), "autoprefixer".to_string()],
+            dev_packages: vec!["@tailwindcss/postcss".to_string()],
             files: vec![
                 StackFile {
                     path: "src/styles/tailwind.css".to_string(),
@@ -727,11 +906,10 @@ export function getHealthStatus() {
                     binary_content: None,
                 },
                 StackFile {
-                    path: "postcss.config.js".to_string(),
-                    content: r#"module.exports = {
+                    path: "postcss.config.mjs".to_string(),
+                    content: r#"export default {
   plugins: {
-    tailwindcss: {},
-    autoprefixer: {},
+    "@tailwindcss/postcss": {},
   },
 };
 "#
@@ -739,6 +917,266 @@ export function getHealthStatus() {
                     binary_content: None,
                 },
             ],
+        }
+    }
+
+    fn generate_oxc_block() -> ArchitectureBlock {
+        ArchitectureBlock {
+            name: "oxc".to_string(),
+            category: "tooling".to_string(),
+            description: "Oxlint + Oxfmt (Rust Oxc ecosystem): 50-100x faster JS/TS/React linting and Prettier-compatible formatting".to_string(),
+            supported_runtimes: vec!["bun".to_string(), "node".to_string(), "npm".to_string()],
+            packages: vec![],
+            dev_packages: vec!["oxlint".to_string(), "oxfmt".to_string()],
+            files: crate::tools::minikit::stacks::layers::oxc_config_files(&[
+                "typescript",
+                "react",
+                "unicorn",
+            ]),
+        }
+    }
+
+    fn generate_biome_block() -> ArchitectureBlock {
+        ArchitectureBlock {
+            name: "biome".to_string(),
+            category: "tooling".to_string(),
+            description: "Biome v2 (Rust): all-in-one JS/TS/JSON/CSS linter, formatter, and import organizer (`biome.json`)".to_string(),
+            supported_runtimes: vec!["bun".to_string(), "node".to_string(), "npm".to_string()],
+            packages: vec![],
+            dev_packages: vec!["@biomejs/biome".to_string()],
+            files: vec![crate::tools::minikit::stacks::layers::biome_config_file()],
+        }
+    }
+
+    fn generate_pyrefly_block() -> ArchitectureBlock {
+        ArchitectureBlock {
+            name: "pyrefly".to_string(),
+            category: "tooling".to_string(),
+            description:
+                "Pyrefly (Meta, Rust): ultra-fast Python static type checker & LSP (`pyrefly.toml`)"
+                    .to_string(),
+            supported_runtimes: vec!["python".to_string(), "uv".to_string()],
+            packages: vec![],
+            dev_packages: vec!["pyrefly".to_string()],
+            files: vec![StackFile {
+                path: "pyrefly.toml".to_string(),
+                content: r#"project-includes = ["src/**/*.py", "app/**/*.py", "tests/**/*.py"]
+search-path = [".", "src"]
+"#
+                .to_string(),
+                binary_content: None,
+            }],
+        }
+    }
+
+    fn generate_ty_block() -> ArchitectureBlock {
+        ArchitectureBlock {
+            name: "ty".to_string(),
+            category: "tooling".to_string(),
+            description: "Astral `ty` (Rust): incremental Python type checker paired natively with `uv` and `ruff` (`ty.toml`)".to_string(),
+            supported_runtimes: vec!["python".to_string(), "uv".to_string()],
+            packages: vec![],
+            dev_packages: vec!["ty".to_string()],
+            files: vec![StackFile {
+                path: "ty.toml".to_string(),
+                content: r#"[environment]
+python-version = "3.12"
+
+[src]
+include = ["src", "app", "tests"]
+"#
+                .to_string(),
+                binary_content: None,
+            }],
+        }
+    }
+
+    fn generate_vitest_block() -> ArchitectureBlock {
+        ArchitectureBlock {
+            name: "vitest".to_string(),
+            category: "testing".to_string(),
+            description:
+                "Vitest unit & component testing setup (`vitest.config.ts` + starter test)"
+                    .to_string(),
+            supported_runtimes: vec!["bun".to_string(), "node".to_string(), "npm".to_string()],
+            packages: vec![],
+            dev_packages: vec!["vitest".to_string()],
+            files: vec![
+                StackFile {
+                    path: "vitest.config.ts".to_string(),
+                    content: r#"import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  test: {
+    globals: false,
+    include: ['src/**/*.test.{ts,tsx}'],
+  },
+});
+"#
+                    .to_string(),
+                    binary_content: None,
+                },
+                StackFile {
+                    path: "src/smoke.test.ts".to_string(),
+                    content: r#"import { describe, expect, it } from 'vitest';
+
+describe('smoke', () => {
+  it('runs vitest cleanly', () => {
+    expect(1 + 1).toBe(2);
+  });
+});
+"#
+                    .to_string(),
+                    binary_content: None,
+                },
+            ],
+        }
+    }
+
+    fn generate_drizzle_block() -> ArchitectureBlock {
+        ArchitectureBlock {
+            name: "drizzle".to_string(),
+            category: "database".to_string(),
+            description:
+                "Drizzle ORM + PostgreSQL schema, client & drizzle-kit config (`drizzle.config.ts`)"
+                    .to_string(),
+            supported_runtimes: vec!["bun".to_string(), "node".to_string(), "npm".to_string()],
+            packages: vec!["drizzle-orm".to_string(), "postgres".to_string()],
+            dev_packages: vec!["drizzle-kit".to_string()],
+            files: vec![
+                StackFile {
+                    path: "drizzle.config.ts".to_string(),
+                    content: r#"import 'dotenv/config';
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  schema: './src/db/schema.ts',
+  out: './drizzle',
+  dialect: 'postgresql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL ?? '',
+  },
+});
+"#
+                    .to_string(),
+                    binary_content: None,
+                },
+                StackFile {
+                    path: "src/db/schema.ts".to_string(),
+                    content:
+                        r#"import { pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+
+export const items = pgTable('items', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+"#
+                        .to_string(),
+                    binary_content: None,
+                },
+                StackFile {
+                    path: "src/db/index.ts".to_string(),
+                    content: r#"import { drizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+import * as schema from './schema';
+
+const client = postgres(process.env.DATABASE_URL ?? '', { prepare: false });
+export const db = drizzle(client, { schema });
+"#
+                    .to_string(),
+                    binary_content: None,
+                },
+            ],
+        }
+    }
+
+    fn generate_prek_block(runtime: &str) -> ArchitectureBlock {
+        ArchitectureBlock {
+            name: "prek".to_string(),
+            category: "tooling".to_string(),
+            description: format!(
+                "Rust-compatible git pre-commit hooks (`prek` / `pre-commit`) tuned for `{}`",
+                runtime
+            ),
+            supported_runtimes: vec!["any".to_string()],
+            packages: vec![],
+            dev_packages: vec![],
+            files: vec![crate::tools::minikit::stacks::layers::prek_config_file(
+                runtime,
+            )],
+        }
+    }
+
+    fn generate_justfile_block(
+        workspace_root: &Path,
+        runtime: &str,
+        pm: &str,
+    ) -> ArchitectureBlock {
+        let project_name = workspace_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("project");
+        let mut jf = match runtime {
+            "rust" => crate::tools::minikit::stacks::layers::standard_justfile(
+                "cargo run",
+                "cargo clippy --all-targets -- -D warnings",
+                "cargo fmt",
+                "cargo check --all-targets",
+                "cargo test",
+                "cargo build --release",
+            ),
+            "python" | "uv" => crate::tools::minikit::stacks::layers::standard_justfile(
+                "uv run uvicorn app.main:app --reload",
+                "uv run ruff check .",
+                "uv run ruff format .",
+                "uv run pyrefly check",
+                "uv run pytest",
+                "uv sync --frozen",
+            ),
+            "go" => crate::tools::minikit::stacks::layers::standard_justfile(
+                "go run ./...",
+                "go vet ./...",
+                "gofmt -w .",
+                "go vet ./...",
+                "go test -v ./...",
+                "go build ./...",
+            ),
+            "flutter" => crate::tools::minikit::stacks::layers::standard_justfile(
+                "flutter run",
+                "flutter analyze",
+                "dart format .",
+                "flutter analyze",
+                "flutter test",
+                "flutter build web",
+            ),
+            _ => {
+                let runner = match pm {
+                    "pnpm" => "pnpm",
+                    "yarn" => "yarn",
+                    "npm" => "npm run",
+                    _ => "bun run",
+                };
+                crate::tools::minikit::stacks::layers::standard_justfile(
+                    &format!("{runner} dev"),
+                    &format!("{runner} lint"),
+                    &format!("{runner} format"),
+                    &format!("{runner} typecheck"),
+                    &format!("{runner} test"),
+                    &format!("{runner} build"),
+                )
+            }
+        };
+        jf.content = jf.content.replace("{{project_name}}", project_name);
+        ArchitectureBlock {
+            name: "justfile".to_string(),
+            category: "tooling".to_string(),
+            description: format!("Unified Rust `just` task runner adapted for `{}`", runtime),
+            supported_runtimes: vec!["any".to_string()],
+            packages: vec![],
+            dev_packages: vec![],
+            files: vec![jf],
         }
     }
 }
@@ -762,6 +1200,14 @@ mod tests {
         assert!(names.contains(&"editorconfig".to_string()));
         assert!(names.contains(&"healthcheck".to_string()));
         assert!(names.contains(&"tailwind".to_string()));
+        assert!(names.contains(&"oxc".to_string()));
+        assert!(names.contains(&"biome".to_string()));
+        assert!(names.contains(&"pyrefly".to_string()));
+        assert!(names.contains(&"ty".to_string()));
+        assert!(names.contains(&"vitest".to_string()));
+        assert!(names.contains(&"drizzle".to_string()));
+        assert!(names.contains(&"prek".to_string()));
+        assert!(names.contains(&"justfile".to_string()));
     }
 
     #[test]
@@ -794,11 +1240,57 @@ mod tests {
 
         // Rust workspace
         fs::write(ws.join("Cargo.toml"), "[package]\nname = \"foo\"\n").unwrap();
-        let docker_rust = MiniKitBlocksManager::generate_docker_block("rust");
+        let docker_rust = MiniKitBlocksManager::generate_docker_block("rust", "cargo");
         assert!(docker_rust.files[0].content.contains("cargo-chef"));
 
         // Python workspace
-        let docker_py = MiniKitBlocksManager::generate_docker_block("python");
+        let docker_py = MiniKitBlocksManager::generate_docker_block("python", "uv");
         assert!(docker_py.files[0].content.contains("uv"));
+        assert!(docker_py.files[0].content.contains(".venv"));
+
+        // Tailwind v4 block must use @tailwindcss/postcss (not v3 autoprefixer)
+        let tw = MiniKitBlocksManager::generate_tailwind_block("bun");
+        assert!(tw
+            .dev_packages
+            .contains(&"@tailwindcss/postcss".to_string()));
+        assert!(tw.files.iter().any(|f| f.path == "postcss.config.mjs"));
+    }
+
+    #[test]
+    fn test_add_block_rejects_path_traversal_and_workspace_overrides_builtin() {
+        let temp = TempDir::new().unwrap();
+        let ws = temp.path();
+        let blocks_dir = ws.join(".minicode/blocks");
+        fs::create_dir_all(&blocks_dir).unwrap();
+
+        let evil = serde_json::json!({
+            "name": "evil-escape",
+            "description": "attempt traversal",
+            "category": "config",
+            "supported_runtimes": ["any"],
+            "files": [{"path": "../../escaped.txt", "content": "pwn"}]
+        });
+        fs::write(blocks_dir.join("evil.json"), evil.to_string()).unwrap();
+        MiniKitBlocksManager::clear_cache();
+
+        let res = MiniKitBlocksManager::add_block(ws, "evil-escape", true);
+        assert!(
+            res.is_err(),
+            "Path traversal in block file must be rejected"
+        );
+
+        // Workspace custom block can override built-in editorconfig
+        let custom = serde_json::json!({
+            "name": "editorconfig",
+            "description": "Custom team editorconfig",
+            "category": "config",
+            "supported_runtimes": ["any"],
+            "files": [{"path": ".editorconfig", "content": "root = true\n# custom\n"}]
+        });
+        fs::write(blocks_dir.join("editorconfig.json"), custom.to_string()).unwrap();
+        MiniKitBlocksManager::clear_cache();
+        MiniKitBlocksManager::add_block(ws, "editorconfig", true).unwrap();
+        let written = fs::read_to_string(ws.join(".editorconfig")).unwrap();
+        assert!(written.contains("# custom"));
     }
 }

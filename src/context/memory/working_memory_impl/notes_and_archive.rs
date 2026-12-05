@@ -198,6 +198,7 @@ impl WorkingMemory {
             &self.workspace_root,
         ));
         self.clear_verification_evidence();
+        let _ = fs::remove_file(self.baseline_files_path());
         let _ = fs::remove_file(
             self.workspace_root
                 .join(crate::constants::DEFAULT_INTENT_PERSISTENCE_FILE),

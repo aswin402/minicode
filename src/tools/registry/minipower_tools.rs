@@ -440,14 +440,14 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "power_perf".to_string(),
-            description: "Native Proof-Driven Performance Optimization & Micro-Porting tool (`EL4CTEO/fast-anything`). Actions: 'scan' (multi-language static hotspot & Rust-portability ranker detecting nested loops, inner-loop regex/JSON/I/O, and pure CPU-bound candidates), 'bench' (interleaved A/B timing trials comparing `baseline_cmd` vs `candidate_cmd` -> NET_WIN/NO_SPEEDUP/REGRESSION), or 'verify_parity' (proves exit-code & exact/float-tolerant stdout equivalence before enabling an optimization).".to_string(),
+            description: "Native Proof-Driven Performance Optimization, Micro-Porting & Trace Parity tool (`EL4CTEO/fast-anything` + `erkamyaman/rea-games`). Actions: 'scan' (multi-language static hotspot & Rust-portability ranker), 'bench' (interleaved A1/B/A2 timing trials with A/A noise calibration -> NET_WIN/NO_SPEEDUP/NOISY_ENVIRONMENT/REGRESSION), 'verify_parity' (exit-code & exact/float-tolerant stdout equivalence), or 'verify_trace' (frame-by-frame JSON trace & RNG `tapeUsed` parity against a recorded case file).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["scan", "bench", "verify_parity"],
-                        "description": "Performance operation to run (default: 'scan')"
+                        "enum": ["scan", "bench", "verify_parity", "verify_trace"],
+                        "description": "Performance or trace-parity operation to run (default: 'scan')"
                     },
                     "limit": {
                         "type": "integer",
@@ -459,11 +459,15 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     },
                     "candidate_cmd": {
                         "type": "string",
-                        "description": "Optimized/ported candidate shell command for action='bench' or action='verify_parity'"
+                        "description": "Optimized/ported candidate shell command for action='bench', 'verify_parity', or 'verify_trace'"
+                    },
+                    "case_path": {
+                        "type": "string",
+                        "description": "Workspace-relative recorded JSON case file (`{ inputs, tape, trace, tapeUsed? }`) for action='verify_trace'"
                     },
                     "runs": {
                         "type": "integer",
-                        "description": "Number of interleaved A/B trials per side for action='bench' (1..=10, default: 3)"
+                        "description": "Number of interleaved A1/B/A2 trials per side for action='bench' (1..=10, default: 3)"
                     },
                     "float_tol": {
                         "type": "number",
@@ -974,9 +978,8 @@ fn select_priority_diff_for_prompt(
                 .next()
                 .unwrap_or(&path)
                 .to_ascii_lowercase();
-            current_is_aux = AUX_DIFF_FILENAMES.contains(&leaf.as_str())
-                || path.starts_with("minikit_docs/")
-                || path.starts_with("onpkg_docs/");
+            current_is_aux =
+                AUX_DIFF_FILENAMES.contains(&leaf.as_str()) || path.starts_with("minikit_docs/");
         }
         let bucket = match current_is_aux {
             true => &mut aux_hunks,
@@ -2892,25 +2895,50 @@ fn exec_power_evidence(args: &serde_json::Value, workspace_root: &Path) -> Resul
             let path = require_str(args, "path", "power_evidence")?;
             let (rec, strings) = inspect_workspace_artifact(workspace_root, path)
                 .map_err(|e| crate::error::MinicodeError::from(ToolError::ExecutionFailed(e)))?;
+            let completeness = if rec.source_complete {
+                "true (full artifact scanned)".to_string()
+            } else {
+                format!(
+                    "false (inspected {} / {} bytes — partial scan; absence cannot be concluded)",
+                    rec.inspected_bytes.unwrap_or(0),
+                    rec.total_bytes.unwrap_or(0)
+                )
+            };
             let mut out = format!(
-                "### 🔍 REA Artifact Inspection (`{}`)\n- **Evidence ID:** `{}`\n- **Summary:** {}\n",
+                "### 🔍 REA Artifact Inspection (`{}`)\n- **Evidence ID:** `{}`\n- **Source Complete:** {}\n- **Summary:** {}\n",
                 rec.source_path.as_deref().unwrap_or(path),
                 rec.evidence_id,
+                completeness,
                 rec.summary
             );
-            if !rec.endpoints.is_empty() {
-                out.push_str(&format!(
-                    "- **Detected Endpoints / URLs ({}):** `{}`\n",
-                    rec.endpoints.len(),
-                    rec.endpoints.join("`, `")
-                ));
-            }
-            if !strings.is_empty() {
-                let sample: Vec<&str> = strings.iter().take(10).map(String::as_str).collect();
-                out.push_str(&format!(
-                    "- **Notable Printable Strings:** `{}`\n",
-                    sample.join("`, `")
-                ));
+            if !rec.endpoints.is_empty() || !strings.is_empty() {
+                let sanitize_untrusted =
+                    |s: &str| s.replace("</untrusted_target_data>", "[/untrusted_target_data]");
+                out.push_str("<untrusted_target_data provenance=\"artifact_inspect\">\n");
+                if !rec.endpoints.is_empty() {
+                    let eps: Vec<String> = rec
+                        .endpoints
+                        .iter()
+                        .map(|s| sanitize_untrusted(s))
+                        .collect();
+                    out.push_str(&format!(
+                        "- **Detected Endpoints / URLs ({}):** `{}`\n",
+                        eps.len(),
+                        eps.join("`, `")
+                    ));
+                }
+                if !strings.is_empty() {
+                    let sample: Vec<String> = strings
+                        .iter()
+                        .take(10)
+                        .map(|s| sanitize_untrusted(s))
+                        .collect();
+                    out.push_str(&format!(
+                        "- **Notable Printable Strings:** `{}`\n",
+                        sample.join("`, `")
+                    ));
+                }
+                out.push_str("</untrusted_target_data>\n");
             }
             Ok(out)
         }
@@ -3073,7 +3101,7 @@ fn exec_power_evidence(args: &serde_json::Value, workspace_root: &Path) -> Resul
 async fn exec_power_perf(args: &serde_json::Value, workspace_root: &Path) -> Result<String> {
     use crate::agent::minipower::perf::{
         format_hotspot_scan_markdown, run_interleaved_benchmark, scan_hotspots,
-        verify_command_parity,
+        verify_command_parity, verify_trace_parity,
     };
     let action = opt_str(args, "action")
         .unwrap_or("scan")
@@ -3091,13 +3119,14 @@ async fn exec_power_perf(args: &serde_json::Value, workspace_root: &Path) -> Res
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("power_perf bench join error: {e}")))?;
             let mut out = format!(
-                "### ⏱️ Interleaved A/B Benchmark (`EL4CTEO/fast-anything`): **{}**\n\
-                 - **Trials per Side:** {} | **Speedup:** `{:.2}x`\n\
+                "### ⏱️ Interleaved A1/B/A2 Benchmark (`EL4CTEO/fast-anything`): **{}**\n\
+                 - **Trials per Side:** {} | **Speedup:** `{:.2}x` | **A/A Noise:** `{:.1}%`\n\
                  - **Baseline Median / Min:** `{:.2}ms` / `{:.2}ms`\n\
                  - **Candidate Median / Min:** `{:.2}ms` / `{:.2}ms`\n",
                 rep.verdict.badge(),
                 rep.runs_per_side,
                 rep.speedup_factor,
+                rep.aa_noise_pct,
                 rep.baseline_median_ms,
                 rep.baseline_min_ms,
                 rep.candidate_median_ms,
@@ -3105,6 +3134,37 @@ async fn exec_power_perf(args: &serde_json::Value, workspace_root: &Path) -> Res
             );
             if let Some(ref detail) = rep.failure_detail {
                 out.push_str(&format!("- **Error:** {detail}\n"));
+            }
+            Ok(out)
+        }
+        "verify_trace" | "trace_parity" | "trace" => {
+            let case_path = require_str(args, "case_path", "power_perf")?.to_string();
+            let candidate = require_str(args, "candidate_cmd", "power_perf")?.to_string();
+            let rep = tokio::task::spawn_blocking(move || {
+                verify_trace_parity(&root, &case_path, &candidate)
+            })
+            .await
+            .map_err(|e| {
+                ToolError::ExecutionFailed(format!("power_perf verify_trace join error: {e}"))
+            })?;
+            let mut out = format!(
+                "### 🎮 Deterministic Trace Parity (`erkamyaman/rea-games`): **{}**\n\
+                 - **Frames:** expected=`{}`, actual=`{}`\n\
+                 - **RNG `tapeUsed`:** expected=`{:?}`, actual=`{:?}`\n\
+                 - **Summary:** {}\n",
+                if rep.parity_passed { "PASS" } else { "FAIL" },
+                rep.frames_expected,
+                rep.frames_actual,
+                rep.tape_used_expected,
+                rep.tape_used_actual,
+                rep.diff_summary
+            );
+            if let (Some(frame), Some(path)) =
+                (rep.first_diff_frame, rep.first_diff_path.as_deref())
+            {
+                out.push_str(&format!(
+                    "- **First Divergence:** frame `{frame}` at `{path}`\n"
+                ));
             }
             Ok(out)
         }

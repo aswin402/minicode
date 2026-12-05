@@ -31,7 +31,7 @@ impl VaultStore {
         crate::vault::ranking::matches_stack_set_inclusion(skill, stack_tokens)
     }
 
-    /// Synchronizes workspace-applicable skills into `minikit.json` / `onpkg.json` (`active_skills`)
+    /// Synchronizes workspace-applicable skills into `minikit.json` (`active_skills`)
     /// using differential set algebra:
     /// $$U = (M_{\text{prev}} \setminus A_{\text{prev}}) \cup D_{\text{installed}}, \qquad M_{\text{now}} = (U \cup A_{\text{now}}) \setminus \text{Deleted}$$
     /// Preserves all user-pinned skills (regardless of category) while automatically pruning stale
@@ -69,7 +69,6 @@ impl VaultStore {
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 !clean.starts_with("minikit_docs/")
-                    && !clean.starts_with("onpkg_docs/")
                     && !clean.starts_with(".minicode/")
                     && !clean.starts_with(".git/")
                     && !matches!(ext.as_str(), "md" | "mdx" | "markdown" | "txt" | "lock")
@@ -130,7 +129,7 @@ impl VaultStore {
             desired.insert(s.clone());
         }
 
-        let has_manifest = ["minikit.json", "onpkg.json"]
+        let has_manifest = ["minikit.json", "minicode.json"]
             .into_iter()
             .any(|name| self.workspace_root.join(name).exists());
         if has_manifest

@@ -20,8 +20,3 @@ pub struct MiniKitSkillInfo {
     pub version: String,
     pub description: String,
 }
-
-#[allow(dead_code)]
-pub type OnpkgStackInfo = MiniKitStackInfo;
-#[allow(dead_code)]
-pub type OnpkgSkillInfo = MiniKitSkillInfo;

@@ -18,7 +18,6 @@ const CANONICAL_RULE_FILES: &[&str] = &[
     "RULES.md",
     ".rules.md",
     "minikit_docs/core/spec.md",
-    "onpkg_docs/core/spec.md",
     ".dox",
     ".dox.md",
     ".minicode/dox.md",

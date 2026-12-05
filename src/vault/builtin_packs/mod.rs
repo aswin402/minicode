@@ -3,6 +3,7 @@
 //! Keeps [`crate::vault::builtin`] lean and maintainable while surfacing all curated
 //! multi-repository skill packs through a single declarative slice table.
 
+pub mod anything_suite;
 pub mod composio;
 pub mod core_superpowers;
 pub mod diagrams_icons;
@@ -39,4 +40,5 @@ pub const ALL_PACK_SKILLS: &[&[BuiltinSkillDef]] = &[
     rust_craft::RUST_CRAFT_PACK_SKILLS,
     web_craft::WEB_CRAFT_PACK_SKILLS,
     jakub_interfaces::JAKUB_INTERFACES_PACK_SKILLS,
+    anything_suite::ANYTHING_SUITE_PACK_SKILLS,
 ];

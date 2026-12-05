@@ -148,7 +148,7 @@ pub fn helper() -> bool {
 #[test]
 fn test_okf_v02_document_and_manager() {
     let dir = tempdir().expect("create tempdir");
-    let docs_dir = dir.path().join("onpkg_docs");
+    let docs_dir = dir.path().join("minikit_docs");
     fs::create_dir_all(&docs_dir).expect("create docs_dir");
 
     // 1. Create OKF document with frontmatter

@@ -5217,3 +5217,111 @@ fn test_minitest8_macro_completion_guard_milestone_work_clearing_and_sdd_cleanup
 
     fs::remove_dir_all(temp_dir).ok();
 }
+
+#[test]
+fn test_minitest7_s2_brownfield_baseline_blocks_cascade_and_preserves_active_goal() {
+    let temp_dir =
+        std::env::temp_dir().join(format!("minicode_wm_minitest7_s2_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(temp_dir.join("src/components")).unwrap();
+    fs::create_dir_all(temp_dir.join("minikit_docs/core")).unwrap();
+
+    // Simulate a brownfield repository with pre-existing components from yesterday's completed session
+    fs::write(
+        temp_dir.join("src/components/Philosophy.tsx"),
+        "export function Philosophy() { return <section>v1</section>; }\n",
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.join("src/components/Architecture.tsx"),
+        "export function Architecture() { return <section>v1</section>; }\n",
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.join("src/components/SwarmGraph.tsx"),
+        "export function SwarmGraph() { return <section>v1</section>; }\n",
+    )
+    .unwrap();
+    // Stale yesterday's todo.md heading
+    fs::write(
+        temp_dir.join("minikit_docs/core/todo.md"),
+        "# Project Roadmap — minicode premium landing page\n\n- [x] Old task\n",
+    )
+    .unwrap();
+
+    let wm = WorkingMemory::new(&temp_dir);
+    let steps = vec![
+        "Motion foundation: create src/lib/motion.ts and enhance src/index.css".to_string(),
+        "Animate Philosophy section: upgrade src/components/Philosophy.tsx".to_string(),
+        "Animate Architecture section: upgrade src/components/Architecture.tsx".to_string(),
+        "Animate SwarmGraph section: upgrade src/components/SwarmGraph.tsx".to_string(),
+        "Verify build, lint, and browser visual QA".to_string(),
+    ];
+    wm.init_two_tier_plan_with_substeps(
+        "minicode landing — motion overhaul",
+        &steps,
+        &[Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+        None,
+        None,
+    )
+    .unwrap();
+
+    // Baseline snapshot must exist after plan init
+    assert!(wm.baseline_files_path().exists());
+
+    // N1: Creating `src/lib/motion.ts` (Step 1) MUST NOT auto-complete unmodified pre-plan Steps 2, 3, 4!
+    fs::create_dir_all(temp_dir.join("src/lib")).unwrap();
+    fs::write(
+        temp_dir.join("src/lib/motion.ts"),
+        "export const EASE_OUT = [0.22, 1, 0.36, 1] as const;\n",
+    )
+    .unwrap();
+    let promoted = wm.reconcile_preceding_tasks_on_step_transition(&[
+        "src/lib/motion.ts".to_string(),
+        "src/components/Philosophy.tsx".to_string(),
+    ]);
+    assert!(
+        promoted <= 1,
+        "Unmodified pre-plan files must not cascade-complete future steps (promoted={promoted})"
+    );
+    let summary_after_s1 = wm.read_active_plan_summary().unwrap();
+    assert!(
+        summary_after_s1.completed_tasks <= 1,
+        "Expected at most Step 1 completed, got {}/{}",
+        summary_after_s1.completed_tasks,
+        summary_after_s1.total_tasks
+    );
+
+    // Even after editing Philosophy.tsx (Step 2) and advancing, unmodified Architecture/SwarmGraph MUST stay pending!
+    fs::write(
+        temp_dir.join("src/components/Philosophy.tsx"),
+        "export function Philosophy() { return <section data-motion='v2'>v2</section>; }\n",
+    )
+    .unwrap();
+    wm.update_progress("active", "completed").unwrap();
+    let before_arch = wm.read_active_plan_summary().unwrap().completed_tasks;
+    assert!(
+        before_arch < 3,
+        "Unmodified pre-plan Architecture/SwarmGraph must still be incomplete (got {before_arch})"
+    );
+
+    // N4: `sync_direct_task_plan_from_todo` must preserve `progress.md`'s Active Goal rather than
+    // reverting to yesterday's stale `todo.md` heading ("minicode premium landing page").
+    let task_plan_md = fs::read_to_string(temp_dir.join(".minicode/plan/task_plan.md")).unwrap();
+    assert!(
+        task_plan_md.contains("minicode landing — motion overhaul"),
+        "task_plan.md must retain active session goal, got:\n{task_plan_md}"
+    );
+    assert!(
+        !task_plan_md.contains("minicode premium landing page"),
+        "task_plan.md must NOT revert to stale todo.md heading"
+    );
+
+    // Archive must also clean up baseline_files.json
+    let _ = wm.archive_plan().unwrap();
+    assert!(
+        !wm.baseline_files_path().exists(),
+        "archive_plan must remove baseline_files.json"
+    );
+
+    fs::remove_dir_all(temp_dir).ok();
+}

@@ -1,5 +1,6 @@
 #![allow(clippy::all, unused)]
 
+use crate::tools::minikit::stacks::layers;
 use crate::tools::minikit::stacks::{Stack, StackFile};
 
 pub fn mern() -> Stack {
@@ -28,12 +29,13 @@ pub fn mern() -> Stack {
             "@types/react".into(),
             "@types/react-dom".into(),
             "tsx".into(),
-            "nodemon".into(),
             "vite".into(),
             "@vitejs/plugin-react".into(),
             "tailwindcss".into(),
-            "postcss".into(),
-            "autoprefixer".into(),
+            "@tailwindcss/vite".into(),
+            "concurrently".into(),
+            "oxlint".into(),
+            "oxfmt".into(),
         ],
         transitive_packages: vec![],
         files: vec![
@@ -41,31 +43,32 @@ pub fn mern() -> Stack {
             StackFile {
                 path: "backend/package.json".into(),
                 content: r##"{
-  "name": "mern-backend",
+  "name": "{{project_slug}}-backend",
   "version": "1.0.0",
   "scripts": {
-    "dev": "tsx --watch src/app.ts",
-    "start": "tsx src/app.ts"
+    "dev": "tsx watch src/app.ts",
+    "start": "tsx src/app.ts",
+    "build": "tsc"
   },
   "dependencies": {
-    "express": "",
-    "cors": "",
-    "mongoose": "",
-    "dotenv": "",
-    "bcryptjs": "",
-    "jsonwebtoken": ""
+    "express": "{{pkg:express:^5}}",
+    "cors": "{{pkg:cors}}",
+    "mongoose": "{{pkg:mongoose}}",
+    "dotenv": "{{pkg:dotenv}}",
+    "bcryptjs": "{{pkg:bcryptjs}}",
+    "jsonwebtoken": "{{pkg:jsonwebtoken}}"
   },
   "devDependencies": {
-    "typescript": "",
-    "@types/node": "",
-    "@types/express": "",
-    "@types/cors": "",
-    "@types/bcryptjs": "",
-    "@types/jsonwebtoken": "",
-    "tsx": "",
-    "nodemon": ""
+    "typescript": "{{pkg:typescript:^5}}",
+    "@types/node": "{{pkg:@types/node}}",
+    "@types/express": "{{pkg:@types/express:^5}}",
+    "@types/cors": "{{pkg:@types/cors}}",
+    "@types/bcryptjs": "{{pkg:@types/bcryptjs}}",
+    "@types/jsonwebtoken": "{{pkg:@types/jsonwebtoken}}",
+    "tsx": "{{pkg:tsx}}"
   }
-}"##.into(),
+}
+"##.into(),
                 binary_content: None,
             },
             StackFile {
@@ -92,25 +95,35 @@ pub fn mern() -> Stack {
                 content: r##"import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import mongoose from 'mongoose';
 import userRoutes from './routes/userRoutes';
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/{{project_ident}}';
 
 app.use(cors());
 app.use(express.json());
 
 app.use('/api/users', userRoutes);
 
-app.get('/', (req, res) => {
-  res.json({ message: 'MERN Backend API' });
+app.get('/', (_req, res) => {
+  res.json({ message: '{{project_name}} Backend API' });
 });
 
-app.listen(PORT, () => {
-  console.log(`🚀 Server running on port ${PORT}`);
-});
+mongoose
+  .connect(MONGODB_URI)
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`Server running on http://localhost:${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error('MongoDB connection failed:', err);
+    process.exit(1);
+  });
 
 export default app;"##.into(),
                 binary_content: None,
@@ -151,26 +164,83 @@ export default router;"##.into(),
             },
             StackFile {
                 path: "backend/.env".into(),
-                content: format!(
-                    "MONGODB_URI=mongodb://localhost:27017/mern\nPORT=5000\nJWT_SECRET={}",
-                    uuid::Uuid::new_v4()
-                ).into(), binary_content: None,
+                content: "MONGODB_URI=mongodb://admin:{{db_password}}@localhost:27017/{{project_ident}}?authSource=admin\nPORT=5000\nJWT_SECRET={{jwt_secret}}\n".into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "backend/.env.example".into(),
+                content: "MONGODB_URI=mongodb://admin:CHANGE_ME@localhost:27017/{{project_ident}}?authSource=admin\nPORT=5000\nJWT_SECRET=CHANGE_ME\n".into(),
+                binary_content: None,
             },
 
-            // Frontend (same as react_vite_full)
+            // Frontend
+            StackFile {
+                path: "frontend/package.json".into(),
+                content: r##"{
+  "name": "{{project_slug}}-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "{{pkg:react:^19}}",
+    "react-dom": "{{pkg:react-dom:^19}}",
+    "tailwindcss": "{{pkg:tailwindcss:^4}}",
+    "@tailwindcss/vite": "{{pkg:@tailwindcss/vite:^4}}"
+  },
+  "devDependencies": {
+    "@types/react": "{{pkg:@types/react:^19}}",
+    "@types/react-dom": "{{pkg:@types/react-dom:^19}}",
+    "@vitejs/plugin-react": "{{pkg:@vitejs/plugin-react}}",
+    "typescript": "{{pkg:typescript:^5}}",
+    "vite": "{{pkg:vite}}"
+  }
+}
+"##.into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "frontend/tsconfig.json".into(),
+                content: r##"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}
+"##.into(),
+                binary_content: None,
+            },
             StackFile {
                 path: "frontend/vite.config.ts".into(),
                 content: r##"import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   server: {
     proxy: {
       '/api': 'http://localhost:5000'
     }
   }
-})"##.into(),
+})
+"##.into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "frontend/src/index.css".into(),
+                content: "@import \"tailwindcss\";\n".into(),
                 binary_content: None,
             },
             StackFile {
@@ -232,7 +302,7 @@ export default function App() {
                 path: "frontend/src/main.tsx".into(),
                 content: r##"import React from 'react'
 import ReactDOM from 'react-dom/client'
-import App from './App.tsx'
+import App from './App'
 import './index.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
@@ -242,48 +312,46 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 )"##.into(),
                 binary_content: None,
             },
-            StackFile {
-                path: "frontend/tailwind.config.js".into(),
-                content: r##"/** @type {import('tailwindcss').Config} */
-export default {
-  content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
-  theme: { extend: {} },
-  plugins: [],
-}"##.into(),
-                binary_content: None,
-            },
-
             // Root files
             StackFile {
                 path: "package.json".into(),
                 content: r##"{
-  "name": "mern-monorepo",
+  "name": "{{project_slug}}",
+  "private": true,
   "workspaces": ["backend", "frontend"],
   "scripts": {
-    "dev:backend": "cd backend && bun dev",
-    "dev:frontend": "cd frontend && bun dev",
-    "dev": "concurrently \"bun dev:backend\" \"bun dev:frontend\""
+    "dev:backend": "cd backend && bun run dev",
+    "dev:frontend": "cd frontend && bun run dev",
+    "dev": "concurrently \"bun run dev:backend\" \"bun run dev:frontend\"",
+    "build": "cd backend && bun run build && cd ../frontend && bun run build",
+    "lint": "oxlint",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check"
   },
   "devDependencies": {
-    "concurrently": ""
+    "concurrently": "{{pkg:concurrently}}",
+    "oxlint": "{{pkg:oxlint}}",
+    "oxfmt": "{{pkg:oxfmt}}"
   }
-}"##.into(),
+}
+"##.into(),
                 binary_content: None,
             },
             StackFile {
                 path: "docker-compose.yml".into(),
-                content: r##"version: '3.8'
-services:
+                content: r##"services:
   mongo:
     image: mongo:7
     ports:
       - '27017:27017'
     environment:
       MONGO_INITDB_ROOT_USERNAME: admin
-      MONGO_INITDB_ROOT_PASSWORD: password
+      MONGO_INITDB_ROOT_PASSWORD: '{{db_password}}'
 "##.into(),
                 binary_content: None,
             },
+            layers::oxc_config_files(&["typescript", "react", "unicorn"])[0].clone(),
+            layers::oxc_config_files(&["typescript", "react", "unicorn"])[1].clone(),
         ],
     }
 }

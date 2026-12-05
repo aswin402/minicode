@@ -50,6 +50,12 @@ pub struct SubagentReport {
     pub return_prompt: Option<String>,
     #[serde(default)]
     pub report_status: super::types::WorkerReportStatus,
+    /// Structured missing symbol names requested by a worker returning `NEEDS_CONTEXT`.
+    #[serde(default)]
+    pub missing_symbols: Vec<String>,
+    /// Structured missing file paths requested by a worker returning `NEEDS_CONTEXT`.
+    #[serde(default)]
+    pub missing_files: Vec<String>,
 }
 
 impl SubagentReport {
@@ -205,6 +211,31 @@ impl SubagentReport {
             relay_handle
         ));
 
+        if !self.missing_symbols.is_empty() || !self.missing_files.is_empty() {
+            out.push_str("#### 🔍 Unresolved Context Requested\n");
+            if !self.missing_symbols.is_empty() {
+                out.push_str(&format!(
+                    "- **Missing Symbols**: {}\n",
+                    self.missing_symbols
+                        .iter()
+                        .map(|s| format!("`{s}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            if !self.missing_files.is_empty() {
+                out.push_str(&format!(
+                    "- **Missing Files**: {}\n",
+                    self.missing_files
+                        .iter()
+                        .map(|f| format!("`{f}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            out.push('\n');
+        }
+
         out.push_str("<orchestrator_return_directive>\n");
         if let Some(action_hint) = self
             .report_status
@@ -342,6 +373,7 @@ impl SubagentSynthesisReducer {
 
         let report_status =
             super::types::WorkerReportStatus::parse_from_summary(ctx.final_summary, ctx.success);
+        let (missing_symbols, missing_files) = Self::extract_missing_context(ctx.final_summary);
 
         SubagentReport {
             subagent_id: ctx.subagent_id.to_string(),
@@ -364,7 +396,67 @@ impl SubagentSynthesisReducer {
             result_alias: ctx.result_alias,
             return_prompt: ctx.return_prompt,
             report_status,
+            missing_symbols,
+            missing_files,
         }
+    }
+
+    /// Zero-regex parser extracting explicitly requested `<missing_symbols>` / `<missing_files>`
+    /// tags or `MISSING_SYMBOLS:` / `MISSING_FILES:` lines emitted by a worker reporting `NEEDS_CONTEXT`.
+    #[must_use]
+    pub fn extract_missing_context(summary: &str) -> (Vec<String>, Vec<String>) {
+        fn parse_csv_items(raw: &str, out: &mut Vec<String>) {
+            for part in raw.split([',', ';', '\n']) {
+                let cleaned = part
+                    .trim()
+                    .trim_matches(['`', '"', '\'', '[', ']', '(', ')', '-', '*', '•', ' ']);
+                if cleaned.len() >= 2 && cleaned.len() <= 160 && !out.iter().any(|x| x == cleaned) {
+                    out.push(cleaned.to_string());
+                }
+            }
+        }
+
+        fn extract_xml_tag(text: &str, tag: &str, out: &mut Vec<String>) {
+            let lower = text.to_ascii_lowercase();
+            let open = format!("<{tag}>");
+            let close = format!("</{tag}>");
+            let mut offset = 0usize;
+            while let Some(rel_start) = lower[offset..].find(&open) {
+                let content_start = offset + rel_start + open.len();
+                let Some(rel_end) = lower[content_start..].find(&close) else {
+                    break;
+                };
+                let slice = &text[content_start..content_start + rel_end];
+                parse_csv_items(slice, out);
+                offset = content_start + rel_end + close.len();
+            }
+        }
+
+        let mut symbols = Vec::new();
+        let mut files = Vec::new();
+
+        extract_xml_tag(summary, "missing_symbols", &mut symbols);
+        extract_xml_tag(summary, "missing_files", &mut files);
+
+        for line in summary.lines() {
+            let trimmed = line
+                .trim()
+                .trim_start_matches(['#', '*', '-', '•', '>', '`', ' ']);
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("missing_symbols:") || lower.starts_with("missing symbols:") {
+                if let Some((_, rest)) = trimmed.split_once(':') {
+                    parse_csv_items(rest, &mut symbols);
+                }
+            } else if lower.starts_with("missing_files:") || lower.starts_with("missing files:") {
+                if let Some((_, rest)) = trimmed.split_once(':') {
+                    parse_csv_items(rest, &mut files);
+                }
+            }
+        }
+
+        symbols.truncate(8);
+        files.truncate(6);
+        (symbols, files)
     }
 
     /// Extracts a numeric exit code from structured tool output if present, falling back to `0`/`1`.

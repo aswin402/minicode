@@ -8,7 +8,7 @@ use crate::ui::theme::Theme;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 pub fn render_stack_select(
@@ -42,6 +42,7 @@ pub fn render_stack_select(
         .constraints([
             Constraint::Length(crate::constants::MODAL_SEARCH_INPUT_HEIGHT), // Filter search input
             Constraint::Min(6),                                              // 2-column main area
+            Constraint::Length(1),                                           // Footer key hints
         ])
         .split(inner_area);
 
@@ -204,6 +205,44 @@ pub fn render_stack_select(
         )));
     }
 
-    let preview_p = Paragraph::new(preview_lines).block(preview_block);
+    let preview_p = Paragraph::new(preview_lines)
+        .block(preview_block)
+        .wrap(Wrap { trim: false });
     frame.render_widget(preview_p, h_chunks[1]);
+
+    let footer = Paragraph::new(Line::from(vec![
+        Span::styled(
+            " ↑/↓",
+            Style::default()
+                .fg(theme.brand_accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" Navigate · ", Style::default().fg(theme.muted)),
+        Span::styled(
+            "Type",
+            Style::default()
+                .fg(theme.brand_accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" Filter · ", Style::default().fg(theme.muted)),
+        Span::styled(
+            "Enter",
+            Style::default()
+                .fg(theme.success)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            " Scaffold into workspace · ",
+            Style::default().fg(theme.muted),
+        ),
+        Span::styled(
+            "Esc",
+            Style::default()
+                .fg(theme.warning)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" Close", Style::default().fg(theme.muted)),
+    ]))
+    .alignment(Alignment::Center);
+    frame.render_widget(footer, v_chunks[2]);
 }

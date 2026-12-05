@@ -208,10 +208,6 @@ impl WorkingMemory {
         if legacy_todo.exists() {
             return legacy_todo;
         }
-        let onpkg_todo = self.workspace_root.join("onpkg_docs").join("todo.md");
-        if onpkg_todo.exists() {
-            return onpkg_todo;
-        }
         minikit_todo
     }
 
@@ -518,6 +514,7 @@ impl WorkingMemory {
         // Initialize NOTES.md template if missing
         let _ = self.ensure_notes_template();
         self.clear_verification_evidence();
+        self.snapshot_pre_plan_baseline_files();
 
         // If Step 1 already carries nested tactical sub-steps, activate Tier-2 `subplan` mode now
         if let Some(first_subs) = step_substeps.first().filter(|s| !s.is_empty()) {
@@ -654,6 +651,124 @@ impl WorkingMemory {
         None
     }
 
+    /// Reads the current active plan goal from `.minicode/plan/progress.md` (`- Active Goal: ...`).
+    pub fn read_active_progress_goal(&self) -> Option<String> {
+        let prog = fs::read_to_string(self.progress_path()).ok()?;
+        for line in prog.lines().take(10) {
+            if let Some(rest) = line.trim().strip_prefix("- Active Goal:") {
+                let clean = rest.trim();
+                if !clean.is_empty() {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    /// Path to `.minicode/plan/baseline_files.json`, which records `(byte_len, fnv1a_hash)` of
+    /// pre-existing brownfield source files at plan initialization so untouched pre-plan files
+    /// never cascade-complete newly created plan steps before the agent actually edits them.
+    pub(crate) fn baseline_files_path(&self) -> PathBuf {
+        self.plan_dir().join("baseline_files.json")
+    }
+
+    /// Computes a fast deterministic 64-bit FNV-1a hash of `bytes`.
+    pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash
+    }
+
+    /// Snapshots existing non-manifest source/UI files at plan initialization so brownfield
+    /// auto-reconciliation only completes steps whose deliverables were created or modified
+    /// *after* the plan began.
+    pub(crate) fn snapshot_pre_plan_baseline_files(&self) {
+        let mut baseline = std::collections::BTreeMap::<String, (u64, u64)>::new();
+        let walker = ignore::WalkBuilder::new(&self.workspace_root)
+            .max_depth(Some(6))
+            .hidden(true)
+            .build();
+        for entry in walker.flatten() {
+            let path = entry.path();
+            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(&self.workspace_root) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if rel_str.starts_with(".minicode/") || rel_str.starts_with("minikit_docs/") {
+                continue;
+            }
+            let base = Path::new(&rel_str)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            if matches!(
+                base,
+                "package.json"
+                    | "Cargo.toml"
+                    | "pyproject.toml"
+                    | "go.mod"
+                    | "minikit.json"
+                    | "tsconfig.json"
+                    | "tsconfig.app.json"
+                    | "tsconfig.node.json"
+            ) {
+                continue;
+            }
+            let ext = Path::new(&rel_str)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(
+                ext.as_str(),
+                "ts" | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "mjs"
+                    | "cjs"
+                    | "css"
+                    | "scss"
+                    | "html"
+                    | "htm"
+                    | "vue"
+                    | "svelte"
+                    | "rs"
+                    | "py"
+                    | "go"
+                    | "java"
+                    | "kt"
+                    | "rb"
+                    | "php"
+                    | "c"
+                    | "cpp"
+                    | "h"
+                    | "hpp"
+                    | "cs"
+                    | "swift"
+                    | "dart"
+            ) {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(path) {
+                if !bytes.is_empty() {
+                    baseline.insert(rel_str, (bytes.len() as u64, Self::fnv1a_64(&bytes)));
+                }
+            }
+        }
+        let path = self.baseline_files_path();
+        if baseline.is_empty() {
+            let _ = fs::remove_file(path);
+        } else if let Ok(json) = serde_json::to_string(&baseline) {
+            let _ = fs::write(path, json);
+        }
+    }
+
     /// Synchronizes `.minicode/plan/task_plan.md` back to `> Mode: direct` from the canonical
     /// `todo.md` milestone tasks once a tactical `Mode: subplan` finishes and the next active
     /// macro step has no nested sub-steps (or all macro steps have completed).
@@ -670,7 +785,8 @@ impl WorkingMemory {
             return;
         }
         let root_title = self
-            .read_roadmap_root_title()
+            .read_active_progress_goal()
+            .or_else(|| self.read_roadmap_root_title())
             .unwrap_or_else(|| m.title.clone());
         let timestamp = self
             .read_roadmap_todo()

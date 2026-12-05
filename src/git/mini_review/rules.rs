@@ -259,7 +259,6 @@ impl ReviewRuleEngine {
             ".git/",
             ".minicode/",
             "minikit_docs/packages/",
-            "onpkg_docs/packages/",
             "__pycache__/",
             ".venv/",
             "venv/",

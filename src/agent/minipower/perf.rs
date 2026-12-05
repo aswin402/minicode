@@ -11,8 +11,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 /// Ranked performance hotspot candidate discovered during static scanning.
@@ -42,6 +43,7 @@ pub struct HotspotScanReport {
 pub enum BenchmarkVerdict {
     NetWin,
     NoSpeedup,
+    NoisyEnvironment,
     Regression,
     CommandFailed,
 }
@@ -52,13 +54,14 @@ impl BenchmarkVerdict {
         match self {
             Self::NetWin => "NET_WIN",
             Self::NoSpeedup => "NO_SPEEDUP",
+            Self::NoisyEnvironment => "NOISY_ENVIRONMENT",
             Self::Regression => "REGRESSION",
             Self::CommandFailed => "COMMAND_FAILED",
         }
     }
 }
 
-/// Complete interleaved A/B benchmark proof report.
+/// Complete interleaved A/B benchmark proof report (with A/A noise control).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterleavedBenchReport {
     pub verdict: BenchmarkVerdict,
@@ -68,7 +71,22 @@ pub struct InterleavedBenchReport {
     pub baseline_min_ms: f64,
     pub candidate_min_ms: f64,
     pub speedup_factor: f64,
+    #[serde(default)]
+    pub aa_noise_pct: f64,
     pub failure_detail: Option<String>,
+}
+
+/// Deterministic frame-by-frame simulation trace parity report (`erkamyaman/rea-games`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceParityReport {
+    pub parity_passed: bool,
+    pub frames_expected: usize,
+    pub frames_actual: usize,
+    pub tape_used_expected: Option<usize>,
+    pub tape_used_actual: Option<usize>,
+    pub first_diff_frame: Option<usize>,
+    pub first_diff_path: Option<String>,
+    pub diff_summary: String,
 }
 
 /// Output parity verification result between baseline and candidate implementations.
@@ -366,7 +384,8 @@ fn run_shell_timed(
     Ok((elapsed_ms, code, stdout, stderr))
 }
 
-/// Runs interleaved `A, B, A, B` benchmark trials and enforces a proof-based speedup verdict.
+/// Runs interleaved `A1, B, A2` benchmark trials with built-in A/A noise calibration and
+/// enforces a proof-based speedup verdict (`EL4CTEO/fast-anything`).
 #[must_use]
 pub fn run_interleaved_benchmark(
     workspace_root: &Path,
@@ -375,21 +394,23 @@ pub fn run_interleaved_benchmark(
     runs: usize,
 ) -> InterleavedBenchReport {
     let trials = runs.clamp(1, 10);
-    let mut base_times = Vec::with_capacity(trials);
+    let mut base_a1_times = Vec::with_capacity(trials);
+    let mut base_a2_times = Vec::with_capacity(trials);
     let mut cand_times = Vec::with_capacity(trials);
 
     for run_idx in 0..trials {
-        let (a_first, b_first) = if run_idx % 2 == 0 {
-            (baseline_cmd, candidate_cmd)
+        let (first, second, third) = if run_idx % 2 == 0 {
+            (baseline_cmd, candidate_cmd, baseline_cmd)
         } else {
-            (candidate_cmd, baseline_cmd)
+            (candidate_cmd, baseline_cmd, baseline_cmd)
         };
         match (
-            run_shell_timed(workspace_root, a_first),
-            run_shell_timed(workspace_root, b_first),
+            run_shell_timed(workspace_root, first),
+            run_shell_timed(workspace_root, second),
+            run_shell_timed(workspace_root, third),
         ) {
-            (Ok((ta, ca, _, ea)), Ok((tb, cb, _, eb))) => {
-                if ca != 0 || cb != 0 {
+            (Ok((t1, c1, _, e1)), Ok((t2, c2, _, e2)), Ok((t3, c3, _, e3))) => {
+                if c1 != 0 || c2 != 0 || c3 != 0 {
                     return InterleavedBenchReport {
                         verdict: BenchmarkVerdict::CommandFailed,
                         runs_per_side: run_idx,
@@ -398,23 +419,27 @@ pub fn run_interleaved_benchmark(
                         baseline_min_ms: 0.0,
                         candidate_min_ms: 0.0,
                         speedup_factor: 0.0,
+                        aa_noise_pct: 0.0,
                         failure_detail: Some(format!(
-                            "Non-zero exit during trial {}: first exit={ca} ({}), second exit={cb} ({})",
+                            "Non-zero exit during trial {}: exits=({c1}, {c2}, {c3}) ({} | {} | {})",
                             run_idx + 1,
-                            ea.trim(),
-                            eb.trim()
+                            e1.trim(),
+                            e2.trim(),
+                            e3.trim()
                         )),
                     };
                 }
                 if run_idx % 2 == 0 {
-                    base_times.push(ta);
-                    cand_times.push(tb);
+                    base_a1_times.push(t1);
+                    cand_times.push(t2);
+                    base_a2_times.push(t3);
                 } else {
-                    cand_times.push(ta);
-                    base_times.push(tb);
+                    cand_times.push(t1);
+                    base_a1_times.push(t2);
+                    base_a2_times.push(t3);
                 }
             }
-            (Err(e), _) | (_, Err(e)) => {
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                 return InterleavedBenchReport {
                     verdict: BenchmarkVerdict::CommandFailed,
                     runs_per_side: run_idx,
@@ -423,24 +448,41 @@ pub fn run_interleaved_benchmark(
                     baseline_min_ms: 0.0,
                     candidate_min_ms: 0.0,
                     speedup_factor: 0.0,
+                    aa_noise_pct: 0.0,
                     failure_detail: Some(e),
                 };
             }
         }
     }
 
-    let baseline_min_ms = base_times.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut all_base_times = Vec::with_capacity(base_a1_times.len() + base_a2_times.len());
+    all_base_times.extend_from_slice(&base_a1_times);
+    all_base_times.extend_from_slice(&base_a2_times);
+
+    let baseline_min_ms = all_base_times.iter().copied().fold(f64::INFINITY, f64::min);
     let candidate_min_ms = cand_times.iter().copied().fold(f64::INFINITY, f64::min);
-    let baseline_median_ms = median_f64(&mut base_times);
+    let a1_median_ms = median_f64(&mut base_a1_times);
+    let a2_median_ms = median_f64(&mut base_a2_times);
+    let baseline_median_ms = median_f64(&mut all_base_times);
     let candidate_median_ms = median_f64(&mut cand_times);
     let speedup_factor = if candidate_median_ms > 0.0001 {
         baseline_median_ms / candidate_median_ms
     } else {
         1.0
     };
+    let aa_noise_pct = if baseline_median_ms > 0.0001 {
+        ((a1_median_ms - a2_median_ms).abs() / baseline_median_ms) * 100.0
+    } else {
+        0.0
+    };
 
+    let claimed_gain_pct = (speedup_factor - 1.0) * 100.0;
     let verdict = if speedup_factor >= 1.05 {
-        BenchmarkVerdict::NetWin
+        if trials >= 2 && aa_noise_pct >= 5.0 && aa_noise_pct > claimed_gain_pct * 0.75 {
+            BenchmarkVerdict::NoisyEnvironment
+        } else {
+            BenchmarkVerdict::NetWin
+        }
     } else if speedup_factor >= 0.95 {
         BenchmarkVerdict::NoSpeedup
     } else {
@@ -455,6 +497,7 @@ pub fn run_interleaved_benchmark(
         baseline_min_ms,
         candidate_min_ms,
         speedup_factor,
+        aa_noise_pct,
         failure_detail: None,
     }
 }
@@ -541,6 +584,321 @@ pub fn verify_command_parity(
     }
 }
 
+fn find_first_json_diff(
+    expected: &serde_json::Value,
+    actual: &serde_json::Value,
+    path: &str,
+) -> Option<(String, String)> {
+    use serde_json::Value;
+    if expected == actual {
+        return None;
+    }
+    match (expected, actual) {
+        (Value::Object(em), Value::Object(am)) => {
+            let mut keys: Vec<&String> = em.keys().chain(am.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            for k in keys {
+                let child_path = format!("{path}.{k}");
+                match (em.get(k), am.get(k)) {
+                    (Some(ev), Some(av)) => {
+                        if let Some(diff) = find_first_json_diff(ev, av, &child_path) {
+                            return Some(diff);
+                        }
+                    }
+                    (Some(ev), None) => {
+                        return Some((
+                            child_path,
+                            format!("missing field in candidate (expected `{ev}`)"),
+                        ));
+                    }
+                    (None, Some(av)) => {
+                        return Some((
+                            child_path,
+                            format!("unexpected extra field in candidate (`{av}`)"),
+                        ));
+                    }
+                    (None, None) => {}
+                }
+            }
+            None
+        }
+        (Value::Array(ea), Value::Array(aa)) => {
+            let shared = ea.len().min(aa.len());
+            for i in 0..shared {
+                let child_path = format!("{path}[{i}]");
+                if let Some(diff) = find_first_json_diff(&ea[i], &aa[i], &child_path) {
+                    return Some(diff);
+                }
+            }
+            if ea.len() != aa.len() {
+                return Some((
+                    path.to_string(),
+                    format!(
+                        "array length mismatch: expected {}, actual {}",
+                        ea.len(),
+                        aa.len()
+                    ),
+                ));
+            }
+            None
+        }
+        _ => Some((
+            path.to_string(),
+            format!("expected `{expected}`, actual `{actual}`"),
+        )),
+    }
+}
+
+/// Verifies frame-by-frame deterministic trace and RNG tape-cursor parity against a recorded
+/// JSON case file (`{ inputs, tape, trace, tapeUsed? }`) per `erkamyaman/rea-games`.
+#[must_use]
+pub fn verify_trace_parity(
+    workspace_root: &Path,
+    case_path: &str,
+    candidate_cmd: &str,
+) -> TraceParityReport {
+    let clean_rel = case_path.trim().trim_start_matches("./").replace('\\', "/");
+    if clean_rel.is_empty() || clean_rel.contains("..") || Path::new(&clean_rel).is_absolute() {
+        return TraceParityReport {
+            parity_passed: false,
+            frames_expected: 0,
+            frames_actual: 0,
+            tape_used_expected: None,
+            tape_used_actual: None,
+            first_diff_frame: None,
+            first_diff_path: None,
+            diff_summary: "Case path must be a safe workspace-relative path.".to_string(),
+        };
+    }
+
+    let full_case = workspace_root.join(&clean_rel);
+    let raw_case = match fs::read_to_string(&full_case) {
+        Ok(s) => s,
+        Err(e) => {
+            return TraceParityReport {
+                parity_passed: false,
+                frames_expected: 0,
+                frames_actual: 0,
+                tape_used_expected: None,
+                tape_used_actual: None,
+                first_diff_frame: None,
+                first_diff_path: None,
+                diff_summary: format!("Failed to read case `{clean_rel}`: {e}"),
+            };
+        }
+    };
+
+    let expected_json: serde_json::Value = match serde_json::from_str(&raw_case) {
+        Ok(v) => v,
+        Err(e) => {
+            return TraceParityReport {
+                parity_passed: false,
+                frames_expected: 0,
+                frames_actual: 0,
+                tape_used_expected: None,
+                tape_used_actual: None,
+                first_diff_frame: None,
+                first_diff_path: None,
+                diff_summary: format!("Invalid JSON in case `{clean_rel}`: {e}"),
+            };
+        }
+    };
+
+    let Some(expected_trace) = expected_json.get("trace").and_then(|v| v.as_array()) else {
+        return TraceParityReport {
+            parity_passed: false,
+            frames_expected: 0,
+            frames_actual: 0,
+            tape_used_expected: None,
+            tape_used_actual: None,
+            first_diff_frame: None,
+            first_diff_path: None,
+            diff_summary: "Case JSON must include a `trace` array of expected frame objects."
+                .to_string(),
+        };
+    };
+
+    let tape_used_expected = expected_json
+        .get("tapeUsed")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .or_else(|| {
+            expected_json
+                .get("tape")
+                .and_then(|v| v.as_array())
+                .map(Vec::len)
+        });
+
+    let mut child = match Command::new("sh")
+        .arg("-c")
+        .arg(candidate_cmd)
+        .current_dir(workspace_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return TraceParityReport {
+                parity_passed: false,
+                frames_expected: expected_trace.len(),
+                frames_actual: 0,
+                tape_used_expected,
+                tape_used_actual: None,
+                first_diff_frame: None,
+                first_diff_path: None,
+                diff_summary: format!("Failed to spawn candidate command: {e}"),
+            };
+        }
+    };
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(raw_case.as_bytes());
+    }
+    let output = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => {
+            return TraceParityReport {
+                parity_passed: false,
+                frames_expected: expected_trace.len(),
+                frames_actual: 0,
+                tape_used_expected,
+                tape_used_actual: None,
+                first_diff_frame: None,
+                first_diff_path: None,
+                diff_summary: format!("Candidate runner failed: {e}"),
+            };
+        }
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return TraceParityReport {
+            parity_passed: false,
+            frames_expected: expected_trace.len(),
+            frames_actual: 0,
+            tape_used_expected,
+            tape_used_actual: None,
+            first_diff_frame: None,
+            first_diff_path: None,
+            diff_summary: format!(
+                "Candidate exited with code {}: {}",
+                output.status.code().unwrap_or(-1),
+                stderr.trim()
+            ),
+        };
+    }
+
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
+    let actual_json: serde_json::Value = match serde_json::from_str(stdout_str.trim()) {
+        Ok(v) => v,
+        Err(e) => {
+            return TraceParityReport {
+                parity_passed: false,
+                frames_expected: expected_trace.len(),
+                frames_actual: 0,
+                tape_used_expected,
+                tape_used_actual: None,
+                first_diff_frame: None,
+                first_diff_path: None,
+                diff_summary: format!("Candidate stdout is not valid JSON: {e}"),
+            };
+        }
+    };
+
+    let Some(actual_trace) = actual_json.get("trace").and_then(|v| v.as_array()) else {
+        return TraceParityReport {
+            parity_passed: false,
+            frames_expected: expected_trace.len(),
+            frames_actual: 0,
+            tape_used_expected,
+            tape_used_actual: None,
+            first_diff_frame: None,
+            first_diff_path: None,
+            diff_summary: "Candidate JSON output must contain a `trace` array.".to_string(),
+        };
+    };
+
+    let tape_used_actual = actual_json
+        .get("tapeUsed")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize);
+
+    let shared_frames = expected_trace.len().min(actual_trace.len());
+    for frame_idx in 0..shared_frames {
+        let prefix = format!("frame[{frame_idx}]");
+        if let Some((diff_path, detail)) = find_first_json_diff(
+            &expected_trace[frame_idx],
+            &actual_trace[frame_idx],
+            &prefix,
+        ) {
+            return TraceParityReport {
+                parity_passed: false,
+                frames_expected: expected_trace.len(),
+                frames_actual: actual_trace.len(),
+                tape_used_expected,
+                tape_used_actual,
+                first_diff_frame: Some(frame_idx),
+                first_diff_path: Some(diff_path.clone()),
+                diff_summary: format!("First divergence at `{diff_path}`: {detail}"),
+            };
+        }
+    }
+
+    if expected_trace.len() != actual_trace.len() {
+        return TraceParityReport {
+            parity_passed: false,
+            frames_expected: expected_trace.len(),
+            frames_actual: actual_trace.len(),
+            tape_used_expected,
+            tape_used_actual,
+            first_diff_frame: Some(shared_frames),
+            first_diff_path: Some(format!("frame[{shared_frames}]")),
+            diff_summary: format!(
+                "Trace frame count mismatch: expected {}, actual {}.",
+                expected_trace.len(),
+                actual_trace.len()
+            ),
+        };
+    }
+
+    if let (Some(exp_tape), Some(act_tape)) = (tape_used_expected, tape_used_actual) {
+        if exp_tape != act_tape {
+            return TraceParityReport {
+                parity_passed: false,
+                frames_expected: expected_trace.len(),
+                frames_actual: actual_trace.len(),
+                tape_used_expected,
+                tape_used_actual,
+                first_diff_frame: None,
+                first_diff_path: Some("tapeUsed".to_string()),
+                diff_summary: format!(
+                    "RNG tape cursor mismatch (`tapeUsed`): expected {exp_tape}, actual {act_tape} (call-order divergence)."
+                ),
+            };
+        }
+    }
+
+    TraceParityReport {
+        parity_passed: true,
+        frames_expected: expected_trace.len(),
+        frames_actual: actual_trace.len(),
+        tape_used_expected,
+        tape_used_actual,
+        first_diff_frame: None,
+        first_diff_path: None,
+        diff_summary: format!(
+            "Exact trace parity across all {} frames{}.",
+            expected_trace.len(),
+            tape_used_actual
+                .map(|n| format!(" (tapeUsed={n})"))
+                .unwrap_or_default()
+        ),
+    }
+}
+
 /// Formats hotspot scan results as markdown.
 #[must_use]
 pub fn format_hotspot_scan_markdown(report: &HotspotScanReport) -> String {
@@ -604,5 +962,55 @@ mod tests {
         let bench = run_interleaved_benchmark(dir.path(), "true", "true", 2);
         assert_ne!(bench.verdict, BenchmarkVerdict::CommandFailed);
         assert_eq!(bench.runs_per_side, 2);
+        assert!(bench.aa_noise_pct >= 0.0);
+    }
+
+    #[test]
+    fn test_verify_trace_parity_detects_exact_match_field_diff_and_tape_mismatch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let case_json = serde_json::json!({
+            "inputs": [{"frame": 0, "jump": true}, {"frame": 1, "jump": false}],
+            "tape": [0.25, 0.75],
+            "tapeUsed": 2,
+            "trace": [
+                {"frame": 0, "player": {"x": 10, "y": 20}, "score": 0},
+                {"frame": 1, "player": {"x": 14, "y": 18}, "score": 5}
+            ]
+        });
+        fs::write(
+            dir.path().join("case_jump.json"),
+            serde_json::to_string_pretty(&case_json).expect("json"),
+        )
+        .expect("write case");
+
+        // 1. Exact echo of stdin case JSON passes frame-by-frame & tapeUsed parity
+        let pass = verify_trace_parity(dir.path(), "case_jump.json", "cat");
+        assert!(pass.parity_passed, "expected pass: {:?}", pass);
+        assert_eq!(pass.frames_expected, 2);
+        assert_eq!(pass.frames_actual, 2);
+        assert_eq!(pass.tape_used_actual, Some(2));
+        assert!(pass.first_diff_frame.is_none());
+
+        // 2. Divergent frame field reports exact frame index and JSON path
+        let bad_frame = verify_trace_parity(
+            dir.path(),
+            "case_jump.json",
+            r#"printf '{"tapeUsed":2,"trace":[{"frame":0,"player":{"x":10,"y":20},"score":0},{"frame":1,"player":{"x":99,"y":18},"score":5}]}'"#,
+        );
+        assert!(!bad_frame.parity_passed);
+        assert_eq!(bad_frame.first_diff_frame, Some(1));
+        assert_eq!(
+            bad_frame.first_diff_path.as_deref(),
+            Some("frame[1].player.x")
+        );
+
+        // 3. Divergent RNG tapeUsed reports call-order mismatch even when frames match
+        let bad_tape = verify_trace_parity(
+            dir.path(),
+            "case_jump.json",
+            r#"printf '{"tapeUsed":3,"trace":[{"frame":0,"player":{"x":10,"y":20},"score":0},{"frame":1,"player":{"x":14,"y":18},"score":5}]}'"#,
+        );
+        assert!(!bad_tape.parity_passed);
+        assert_eq!(bad_tape.first_diff_path.as_deref(), Some("tapeUsed"));
     }
 }

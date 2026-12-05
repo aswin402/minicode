@@ -63,7 +63,6 @@ impl GitReviewer {
                 || rel_str.starts_with(".next/")
                 || rel_str.starts_with(".minicode/")
                 || rel_str.starts_with("minikit_docs/")
-                || rel_str.starts_with("onpkg_docs/")
                 || rel_str.starts_with("screenshots/")
                 || rel_str.starts_with(".git/")
             {

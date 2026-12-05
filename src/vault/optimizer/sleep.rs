@@ -1027,6 +1027,7 @@ mod sleep_guard_tests {
             verified_fix: "Updated src/components/sections/SwarmDag.tsx:14".to_string(),
             created_at: "2026-12-03T00:00:00Z".to_string(),
             occurrence_count: 2,
+            ..Default::default()
         };
         assert!(
             gotcha_cites_foreign_workspace_paths(ws.path(), &foreign),
@@ -1041,6 +1042,7 @@ mod sleep_guard_tests {
             verified_fix: "Moved state update into event callback".to_string(),
             created_at: "2026-12-03T00:00:00Z".to_string(),
             occurrence_count: 2,
+            ..Default::default()
         };
         assert!(!gotcha_cites_foreign_workspace_paths(ws.path(), &local));
 
@@ -1052,6 +1054,7 @@ mod sleep_guard_tests {
             verified_fix: "Compute derived state during render or in an event handler".to_string(),
             created_at: "2026-12-03T00:00:00Z".to_string(),
             occurrence_count: 2,
+            ..Default::default()
         };
         assert!(!gotcha_cites_foreign_workspace_paths(ws.path(), &generic));
     }

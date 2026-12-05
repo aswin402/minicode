@@ -25,6 +25,7 @@ pub mod swarm_deck;
 pub mod theme_select;
 pub mod todo;
 pub mod undo_checkpoint;
+pub mod update_prompt;
 pub mod vault;
 pub mod workspace_analysis;
 
@@ -394,6 +395,7 @@ pub enum ModalState {
         workspace_name: String,
         selected_yes: bool,
     },
+    UpdatePrompt(update_prompt::UpdatePromptModalState),
     ArchitectureAudit {
         report: Box<crate::context::governance::ArchitectureReport>,
         active_tab: usize,
@@ -445,6 +447,7 @@ impl ModalState {
             ModalState::Settings(state) => state.probing,
             ModalState::MiniPower(state) => state.is_evaluating,
             ModalState::Doctor(state) => state.has_live_animation(),
+            ModalState::UpdatePrompt(state) => state.is_running(),
             _ => false,
         }
     }
@@ -1031,8 +1034,10 @@ impl ModalState {
         }
     }
 
-    pub fn new_stack_select() -> Self {
-        let stacks = crate::tools::minikit::scaffolder::MiniKitScaffolder::get_all_stacks();
+    pub fn new_stack_select(workspace_root: &std::path::Path) -> Self {
+        let stacks = crate::tools::minikit::scaffolder::MiniKitScaffolder::get_all_stacks_for(
+            Some(workspace_root),
+        );
         let count = stacks.len();
         ModalState::StackSelect {
             stacks,
@@ -1126,6 +1131,7 @@ impl ModalState {
         } = self
         {
             let f = filter.trim().to_lowercase();
+            let f_compact: String = f.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
             *filtered_indices = stacks
                 .iter()
                 .enumerate()
@@ -1137,6 +1143,13 @@ impl ModalState {
                             || Self::contains_ci(&s.runtime, &f)
                             || Self::contains_ci(&s.description, &f)
                             || s.packages.iter().any(|p| Self::contains_ci(p, &f))
+                            || (!f_compact.is_empty()
+                                && s.description
+                                    .chars()
+                                    .filter(|c| c.is_ascii_alphanumeric())
+                                    .collect::<String>()
+                                    .to_ascii_lowercase()
+                                    .contains(&f_compact))
                     }
                 })
                 .map(|(i, _)| i)
@@ -1303,6 +1316,7 @@ impl ModalState {
                 | ModalState::Approval(_)
                 | ModalState::Inquiry(_)
                 | ModalState::ExitConfirm { .. }
+                | ModalState::UpdatePrompt(_)
                 | ModalState::ConfigApproval { .. }
                 | ModalState::ProviderSetupRequired { .. }
         )
@@ -1338,6 +1352,7 @@ impl ModalState {
             ModalState::Approval(_)
             | ModalState::Inquiry(_)
             | ModalState::ExitConfirm { .. }
+            | ModalState::UpdatePrompt(_)
             | ModalState::ConfigApproval { .. }
             | ModalState::ProviderSetupRequired { .. } => "Dialog",
         }
@@ -1427,6 +1442,7 @@ impl ModalState {
             | ModalState::Approval(_)
             | ModalState::Inquiry(_)
             | ModalState::ExitConfirm { .. }
+            | ModalState::UpdatePrompt(_)
             | ModalState::ConfigApproval { .. }
             | ModalState::ProviderSetupRequired { .. } => None,
         }
@@ -1737,6 +1753,9 @@ impl ModalState {
                     workspace_name,
                     *selected_yes,
                 );
+            }
+            ModalState::UpdatePrompt(state) => {
+                update_prompt::render_update_prompt(frame, area, theme, state);
             }
             ModalState::ArchitectureAudit {
                 report,

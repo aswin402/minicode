@@ -172,6 +172,8 @@ pub struct ExportReport {
     pub skills_exported: usize,
     pub resources_copied: usize,
     pub skipped_quarantined: Vec<String>,
+    #[serde(default)]
+    pub hygiene_warnings: Vec<String>,
     pub written_paths: Vec<PathBuf>,
 }
 
@@ -191,6 +193,12 @@ impl ExportReport {
                 "• **Blocked by Skillspector Quarantine:** `{}`\n",
                 self.skipped_quarantined.join("`, `")
             ));
+        }
+        if !self.hygiene_warnings.is_empty() {
+            out.push_str("• **SkillEvaluator Hygiene Warnings (PII/Script AST):**\n");
+            for w in self.hygiene_warnings.iter().take(10) {
+                out.push_str(&format!("  - {}\n", w));
+            }
         }
         for p in self.written_paths.iter().take(20) {
             out.push_str(&format!("  - `{}`\n", p.display()));
@@ -264,6 +272,17 @@ pub fn export_skills(
         if quarantined_names.contains(&skill.name.to_ascii_lowercase()) {
             report.skipped_quarantined.push(skill.name.clone());
             continue;
+        }
+        let skill_dir = skill.path.as_ref().and_then(|p| p.parent());
+        for hf in
+            crate::vault::evaluator::hygiene::audit_skill_hygiene(&skill.raw_content, skill_dir)
+        {
+            if hf.severity != crate::vault::evaluator::hygiene::HygieneSeverity::Info {
+                report.hygiene_warnings.push(format!(
+                    "`{}` [{} {}:{}]: {}",
+                    skill.name, hf.rule_id, hf.file, hf.line, hf.message
+                ));
+            }
         }
         let slug = crate::vault::models::sanitize_skill_name(&skill.name);
         for adaptor in &adaptors {

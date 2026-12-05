@@ -293,7 +293,7 @@ impl MetadataBm25Index {
     fn category_serde_aliases(cat: ToolCategory) -> &'static str {
         match cat {
             ToolCategory::Web => "minibrowse browser web flutter_debug",
-            ToolCategory::MiniKit => "onpkg minikit kit",
+            ToolCategory::MiniKit => "minikit kit stack",
             ToolCategory::MiniPower => "power minipower superpower",
             ToolCategory::Blocks => "miniblocks blocks",
             ToolCategory::Dev => "minidev minitask dev",
@@ -1088,7 +1088,7 @@ mod tests {
     fn test_intent_detection_minikit() {
         let detected = IntentClassifier::detect("scaffold a new stack with minikit");
         assert!(detected.contains(&ToolCategory::MiniKit));
-        let detected2 = IntentClassifier::detect("scaffold a new stack with onpkg");
+        let detected2 = IntentClassifier::detect("scaffold a new stack with kit");
         assert!(detected2.contains(&ToolCategory::MiniKit));
     }
 

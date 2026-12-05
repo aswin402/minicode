@@ -632,6 +632,7 @@ impl ContinualSkillHarvester {
                 verified_fix: clean_fix,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 occurrence_count: 1,
+                ..Default::default()
             };
 
             match store.upsert_global_gotcha(gotcha) {
@@ -856,6 +857,7 @@ impl ContinualSkillHarvester {
             verified_fix,
             created_at: chrono::Utc::now().to_rfc3339(),
             occurrence_count: 1,
+            ..Default::default()
         };
 
         let persisted = match store.upsert_global_gotcha(gotcha) {
@@ -972,6 +974,16 @@ impl ContinualSkillHarvester {
         let description = format!(
             "Use when editing {} files in this workspace to prevent recurring verification failures and compiler/test regressions.",
             gotcha.context_scope
+        );
+
+        // Scrub workspace-specific absolute paths & developer home directories before validation/storage
+        let description = crate::vault::evaluator::hygiene::sanitize_local_paths(
+            &description,
+            store.workspace_root(),
+        );
+        let instructions = crate::vault::evaluator::hygiene::sanitize_local_paths(
+            &instructions,
+            store.workspace_root(),
         );
 
         // SkillOpt anti-drift Pareto validation gate + snapshot before persisting project skill

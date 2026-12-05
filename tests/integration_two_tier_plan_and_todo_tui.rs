@@ -13,7 +13,7 @@ use tempfile::tempdir;
 #[test]
 fn test_integration_two_tier_scoped_active_phase_parsing() {
     let dir = tempdir().expect("Failed to create tempdir");
-    let docs_dir = dir.path().join("onpkg_docs").join("core");
+    let docs_dir = dir.path().join("minikit_docs").join("core");
     fs::create_dir_all(&docs_dir).expect("Failed to create docs dir");
 
     let todo_content = r#"# Project Task Tracker
@@ -154,7 +154,7 @@ fn test_integration_todo_widget_all_styles_and_heights() {
 #[test]
 fn test_integration_todo_modal_dag_interaction() {
     let dir = tempdir().expect("Failed to create tempdir");
-    let docs_dir = dir.path().join("onpkg_docs").join("core");
+    let docs_dir = dir.path().join("minikit_docs").join("core");
     fs::create_dir_all(&docs_dir).expect("Failed to create docs dir");
 
     let todo_content = r#"# Project Task Tracker
@@ -217,7 +217,7 @@ fn test_integration_todo_modal_smart_collapse_and_rendering() {
     use ratatui::Terminal;
 
     let dir = tempdir().expect("Failed to create tempdir");
-    let docs_dir = dir.path().join("onpkg_docs").join("core");
+    let docs_dir = dir.path().join("minikit_docs").join("core");
     fs::create_dir_all(&docs_dir).expect("Failed to create docs dir");
 
     let mut todo_content = String::from("# Large Project Roadmap\n\n");

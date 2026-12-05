@@ -1473,10 +1473,10 @@ name: "minikit-scaffolding"
 description: "Use when bootstrapping a new project, inspecting or applying MiniKit starter stacks, checking architectural drift, synchronizing .minicode/minicode.md, or managing packages."
 category: "orchestrator"
 kind: "workflow"
-globs: ["minikit.json", "onpkg.json", ".minicode/minicode.md", "minikit_docs/**/*"]
-triggers: ["minikit-scaffolding", "minikit", "onpkg", "kit_stack_list", "kit_stack_add", "kit_sync", "kit_add", "scaffold", "starter stack", "bootstrap", "landing page", "new project"]
+globs: ["minikit.json", ".minicode/minicode.md", "minikit_docs/**/*"]
+triggers: ["minikit-scaffolding", "minikit", "kit_stack_list", "kit_stack_add", "kit_sync", "kit_add", "kit_outdated", "scaffold", "starter stack", "bootstrap", "landing page", "new project"]
 when_repo_state: ["fresh", "docs_only"]
-allowed_tools: ["kit_stack_list", "kit_stack_show", "kit_stack_add", "kit_stack_diff", "kit_sync", "kit_doctor", "kit_add", "kit_remove", "kit_info", "read_file", "patch_file"]
+allowed_tools: ["kit_stack_list", "kit_stack_show", "kit_stack_add", "kit_stack_diff", "kit_sync", "kit_doctor", "kit_add", "kit_remove", "kit_info", "kit_outdated", "read_file", "patch_file"]
 always_apply: false
 ---
 
@@ -1492,7 +1492,7 @@ always_apply: false
 - Keep `minikit_docs/core/` (`coreidea.md`, `prd.md`, `architecture.md`, `spec.md`, `design.md`, `implementation.md`, `todo.md`) and `.minicode/minicode.md` synchronized via `kit_sync` and `kit_doctor`.
 
 ## 3. Native Package Management & Continuous Learning
-- Install or remove dependencies using `kit_add` and `kit_remove` (which automatically respect the workspace's configured `package_manager` in `minikit.json` / `onpkg.json`).
+- Install or remove dependencies using `kit_add` and `kit_remove` (which automatically respect the workspace's configured `package_manager` in `minikit.json`).
 - Record package-specific patterns or troubleshooting fixes in `minikit_docs/packages/<pkg>.md`.
 "#,
     },
@@ -2202,17 +2202,19 @@ Every agent skill is an executable trust and context-efficiency boundary combini
 4. **Cached Runtime Quarantine & Fail-Safe Stage-2 LLM Judge**:
    - Any non-builtin disk skill failing `safe_to_install` (`DO_NOT_INSTALL`, or any active `Critical` finding) is automatically quarantined from orchestrator prompts, `vault_show`, and subagents. Optional `use_llm: true` escalates subtle social-engineering attacks and never downgrades deterministic `Critical` hits.
 
-## 2. 3-Tier Quality, Overlap & Skill Lift Evaluation (`vault_eval` / `minicode skill eval`)
-- **Tier 1 (Offline `0–100` Quality Score)**: Evaluates frontmatter discoverability (Smooth-IDF trigger specificity), `pulldown-cmark` AST actionability, smooth trapezoidal token-budget efficiency, bundled `SKILL_RESOURCE_DIRS` link integrity, and live `ToolRegistry` harness compatibility.
-- **Tier 2 (Zero-LLM Distinctiveness & Routing F1)**: Detects inter-skill catalog overlap, intra-skill redundant sections, and BM25F trigger routing Precision/Recall/F1 against `evals.toml` or maximally orthogonal catalog skills.
-- **Tier 3 (Live Paired Skill Lift & `pass@k`)**: Runs `evals.toml` tasks paired (*Baseline without skill* vs. *Treatment with skill*, supporting both fast prompt trials and `agentic = true` full `SubagentWorker` tool runs) to measure real composite Skill Lift.
+## 2. 3-Tier Quality, Hygiene, Overlap, Rubric & Statistically Rigorous Skill Lift (`vault_eval` / `minicode skill eval`)
+- **Tier 1 (Offline `0–100` Quality, PII/Path Hygiene & Bundled Script AST Linter)**: Evaluates frontmatter discoverability (Smooth-IDF trigger specificity), `pulldown-cmark` AST actionability, smooth trapezoidal token-budget efficiency, bundled `SKILL_RESOURCE_DIRS` link integrity, live `ToolRegistry` harness compatibility, zero-regex PII/local-path leak scanning (`PII-PATH`, `PII-EMAIL`, `PII-NET`, `PII-SSN`, `PII-SECRET`), and Tree-sitter CST parse-error / shell strict-mode linting of `scripts/*`.
+- **Tier 2 (Zero-LLM Distinctiveness, Routing F1 & Anti-Leakage Grader Audit)**: Detects inter-skill catalog overlap, intra-skill redundant sections, BM25F trigger routing Precision/Recall/F1, and audits `evals.toml` / synthesized tasks for prompt-name leakage, verbatim 5-gram contamination, trivial graders, marker collisions, and fixture path traversal (`GRD-*`).
+- **Fresh-Context Rubric Judge (`rubric=true`)**: Runs an independent zero-history LLM-as-a-Judge across Clarity, Trigger Boundary, Actionability, and Verifiability (`0–100`).
+- **Tier 3 (Live Paired Skill Lift, `pass@k` / `pass^k` & Statistical Rigor)**: Runs `evals.toml` tasks — or auto-synthesizes non-leaking paired tasks when `evals.toml` is absent (`live=true` / `synthesize=true`) — paired (*Baseline without skill* vs. *Treatment with skill*) and reports exact unbiased `pass@k`, consistency `pass^k`, 95% Wilson Score CI, Exact Two-Sided McNemar's test ($p$-value), Deterministic Paired Bootstrap 95% CI, and Dataset Sufficiency.
+- **CI/CD Reporting**: Supports `format="markdown"|"json"|"sarif"` (SARIF 2.1.0).
 
 ## 3. Anti-Drift Optimization & Offline Consolidation (`vault_sleep` / `minicode skill sleep`)
-- **Bounded Text-Space Edits & Pareto Validation Gate**: Limits autonomous edits to `<= 4` ops (`+350` token cap) and gates candidates via unified scalar Pareto utility $U(s)$ + SkillSpector security + Rejected-Edit Buffer (`.minicode/vault/rejected_edits.json`).
+- **Bounded Text-Space Edits & Pareto Validation Gate**: Limits autonomous edits to `<= 4` ops (`+350` token cap) and gates candidates via unified scalar Pareto utility $U(s)$ + SkillSpector security + SkillEvaluator PII/AST hygiene + Rejected-Edit Buffer (`.minicode/vault/rejected_edits.json`).
 - **`best_skill.md` Snapshots & Auto-Rollback**: Snapshots skills before updates and automatically rolls back if empirical verification pass rates regress.
 - **Workflow Commands**:
   - Security audit: `vault_scan(target="...", format="markdown"|"json"|"sarif", check_osv=true, use_llm=false)`
-  - Quality/Overlap/Lift audit: `vault_eval(target="..." | all=true, live=false, k=1)`
+  - Quality/Hygiene/Overlap/Rubric/Lift audit: `vault_eval(target="..." | all=true, format="markdown"|"json"|"sarif", live=false, synthesize=false, rubric=false, k=1)`
   - Offline consolidation / staging / promotion / rollback: `vault_sleep(action="run"|"list"|"accept"|"rollback"|"rejected")`
 "##,
     },
@@ -2223,7 +2225,7 @@ name: "speckit"
 description: "GitHub Spec-Kit (github/spec-kit) Specification-Driven Development (SDD) engine: Bipartite petgraph traceability analyzer (analyze), 5-dimension Requirements-Quality Checklist ('Unit Tests for Requirements'), Append-Only Convergence loop (converge), 3-stage Scoped Bugfix workflow (assess -> fix -> test), and 5-stage Evidence-Weighted Idea Assessment scorecard."
 category: "quality"
 kind: "workflow"
-globs: ["minikit_docs/core/*.md", "onpkg_docs/core/*.md", ".minicode/sdd/**/*.md", ".minicode/plan/task_plan.md"]
+globs: ["minikit_docs/core/*.md", ".minicode/sdd/**/*.md", ".minicode/plan/task_plan.md"]
 triggers: ["speckit", "spec-kit", "sdd", "spec driven", "traceability", "requirements checklist", "converge", "bug triage", "idea assessment"]
 allowed_tools: ["power_speckit", "power_brainstorm", "power_plan", "power_verify", "ask_user", "record_decision", "read_file", "write_file"]
 always_apply: false
@@ -2492,35 +2494,45 @@ always_apply: false
     },
 ];
 
-/// Returns all built-in skills (core catalog + modular native packs) as parsed `VaultSkill` items.
-pub fn get_all_builtin_skills() -> Vec<VaultSkill> {
-    BUILTIN_SKILLS
-        .iter()
-        .chain(
-            crate::vault::builtin_packs::ALL_PACK_SKILLS
-                .iter()
-                .flat_map(|pack| pack.iter()),
-        )
-        .map(|def| {
-            let (fm, instructions) = parse_skill_markdown(def.content, def.name);
-            VaultSkill {
-                name: fm.name.clone(),
-                description: fm.description.clone(),
-                scope: SkillScope::Builtin,
-                frontmatter: fm,
-                instructions,
-                raw_content: def.content.to_string(),
-                path: None,
-                is_active_in_project: false,
-            }
-        })
-        .collect()
+static PARSED_BUILTIN_SKILLS_CACHE: std::sync::OnceLock<Vec<VaultSkill>> =
+    std::sync::OnceLock::new();
+
+fn cached_builtin_skills() -> &'static [VaultSkill] {
+    PARSED_BUILTIN_SKILLS_CACHE.get_or_init(|| {
+        BUILTIN_SKILLS
+            .iter()
+            .chain(
+                crate::vault::builtin_packs::ALL_PACK_SKILLS
+                    .iter()
+                    .flat_map(|pack| pack.iter()),
+            )
+            .map(|def| {
+                let (fm, instructions) = parse_skill_markdown(def.content, def.name);
+                VaultSkill {
+                    name: fm.name.clone(),
+                    description: fm.description.clone(),
+                    scope: SkillScope::Builtin,
+                    frontmatter: fm,
+                    instructions,
+                    raw_content: def.content.to_string(),
+                    path: None,
+                    is_active_in_project: false,
+                }
+            })
+            .collect()
+    })
 }
 
-/// Finds a built-in skill by name or trigger/alias.
+/// Returns all built-in skills (core catalog + modular native packs) as parsed `VaultSkill` items.
+/// Parsed once and cached in memory via `OnceLock` so repeated lookups never re-parse 100+ skills.
+pub fn get_all_builtin_skills() -> Vec<VaultSkill> {
+    cached_builtin_skills().to_vec()
+}
+
+/// Finds a built-in skill by name or trigger/alias without cloning the full catalog.
 pub fn find_builtin_skill(name: &str) -> Option<VaultSkill> {
     let clean = name.trim().to_lowercase();
-    let all = get_all_builtin_skills();
+    let all = cached_builtin_skills();
     // 1. Exact name match
     if let Some(s) = all.iter().find(|s| s.name.eq_ignore_ascii_case(&clean)) {
         return Some(s.clone());
@@ -3280,6 +3292,55 @@ pub const BUILTIN_BUNDLES: &[BuiltinBundleDef] = &[
             "anti-slop",
             "3d-scroll",
             "website-cloner",
+            "frontend",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "anything-engineering-suite",
+        description: "End-to-end engineering superpowers uniting CLI-Anything, shrink-anything, safe-anything, fast-anything, rust-anything, rea-games, rea-evidence-engineering, bla-hardening, and understand-anything.",
+        category: "orchestrator",
+        skills: &[
+            "cli-anything",
+            "shrink-anything",
+            "safe-anything",
+            "fast-anything",
+            "rust-anything",
+            "rea-games",
+            "rea-evidence-engineering",
+            "bla-hardening",
+            "understand-anything",
+        ],
+        tags: &[
+            "cli-anything",
+            "shrink-anything",
+            "safe-anything",
+            "fast-anything",
+            "rust-anything",
+            "rea-games",
+            "rea",
+            "bla",
+            "understand-anything",
+        ],
+    },
+    BuiltinBundleDef {
+        name: "anti-slop-design-suite",
+        description: "Anti-slop UI craft & wireframing superpowers uniting miqdadbadjuber/anti-slop, erkamyaman/unslop-anything, mocasus/unprompted, rob1-alt/ui-taste, and aguiarsc/wireframe-ui.",
+        category: "frontend",
+        skills: &[
+            "anti-slop",
+            "unslop-anything",
+            "unprompted",
+            "ui-taste",
+            "wireframe-ui",
+            "frontend-design",
+        ],
+        tags: &[
+            "anti-slop",
+            "unslop",
+            "unprompted",
+            "ui-taste",
+            "wireframe-ui",
+            "design",
             "frontend",
         ],
     },
@@ -4704,6 +4765,132 @@ mod tests {
                 prompt,
                 expected,
                 active
+            );
+        }
+    }
+
+    #[test]
+    fn test_anything_suite_and_anti_slop_design_packs_security_and_routing() {
+        // 1. Verify both new curated bundles exist and every skill resolves
+        for bundle_name in ["anything-engineering-suite", "anti-slop-design-suite"] {
+            let bundle = find_builtin_bundle(bundle_name)
+                .unwrap_or_else(|| panic!("Missing built-in bundle: {bundle_name}"));
+            assert!(!bundle.skills.is_empty());
+            for skill_name in &bundle.skills {
+                assert!(
+                    find_builtin_skill(skill_name).is_some(),
+                    "Bundle '{bundle_name}' references missing skill '{skill_name}'"
+                );
+            }
+        }
+
+        // 2. Verify all 9 new skills + 5 upgraded skills resolve in MiniVault + MiniKit and pass SkillSpector `Safe`
+        let new_skills = crate::vault::builtin_packs::anything_suite::ANYTHING_SUITE_PACK_SKILLS;
+        assert_eq!(
+            new_skills.len(),
+            9,
+            "Expected 9 new skills in ANYTHING_SUITE_PACK_SKILLS"
+        );
+
+        let mut audit_names: Vec<&str> = new_skills.iter().map(|d| d.name).collect();
+        audit_names.extend([
+            "rust-anything",
+            "fast-anything",
+            "bla-hardening",
+            "unslop-anything",
+            "rea-evidence-engineering",
+            "rust-best-practices",
+        ]);
+
+        for name in &audit_names {
+            let s = find_builtin_skill(name)
+                .unwrap_or_else(|| panic!("Missing skill in MiniVault: {name}"));
+            assert!(
+                crate::tools::minikit::builtin_skills::find_builtin_skill(name).is_some(),
+                "Missing skill in MiniKit: {name}"
+            );
+            assert!(
+                s.instructions.len() <= crate::constants::VAULT_MAX_INLINE_SKILL_CHARS,
+                "Skill '{name}' exceeds VAULT_MAX_INLINE_SKILL_CHARS ({} > {})",
+                s.instructions.len(),
+                crate::constants::VAULT_MAX_INLINE_SKILL_CHARS
+            );
+            let report = crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+            assert_eq!(
+                report.recommendation,
+                crate::vault::skillspector::InstallRecommendation::Safe,
+                "Built-in skill '{name}' failed SkillSpector gate: {:?}",
+                report.findings
+            );
+        }
+
+        // 3. Verify positive natural-language routing across all 9 new skills + upgraded siblings
+        let empty_ws = tempfile::tempdir().expect("tempdir");
+        let empty_store = crate::vault::store::VaultStore::new(empty_ws.path())
+            .with_custom_global_vault(empty_ws.path().join("global"));
+        for (prompt, expected) in [
+            (
+                "Use cli-anything to wrap GIMP into an agent-native CLI harness with --json output and REPL mode",
+                "cli-anything",
+            ),
+            (
+                "Run anti-slop audit to remove decorative glows, generic stat grids, and AI slop UI patterns",
+                "anti-slop",
+            ),
+            (
+                "Use shrink-anything to reduce code bloat, deduplicate copy-paste modules, and keep tests green",
+                "shrink-anything",
+            ),
+            (
+                "Run safe-anything deep security audit with OWASP threat modeling and exploit-verified findings",
+                "safe-anything",
+            ),
+            (
+                "Use rea-games deterministic trace parity harness with a recorded RNG tape to reverse engineer this canvas game",
+                "rea-games",
+            ),
+            (
+                "Run understand-anything to map this unfamiliar codebase into a layered knowledge graph and onboarding tour",
+                "understand-anything",
+            ),
+            (
+                "Build a low-fidelity wireframe-ui prototype with wireframe.css and WireframeText before visual styling",
+                "wireframe-ui",
+            ),
+            (
+                "Apply unprompted editorial design craft with asymmetric grid and hairline borders",
+                "unprompted",
+            ),
+            (
+                "Review this landing page with ui-taste 9-point taste rubric and fix any failing dimensions",
+                "ui-taste",
+            ),
+        ] {
+            let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            assert!(
+                active.iter().any(|s| s == expected),
+                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                prompt,
+                expected,
+                active
+            );
+        }
+
+        // 4. Negative routing hygiene: a normal landing-page prompt must NOT falsely trigger
+        //    unrelated specialist skills like `cli-anything`, `rea-games`, `safe-anything`, or `shrink-anything`.
+        let normal_prompt = "Build a clean React landing page for our analytics dashboard with hero and pricing table";
+        let normal_active =
+            empty_store.resolve_turn_active_skills::<&str>(normal_prompt, None, &[]);
+        for should_not_trigger in [
+            "cli-anything",
+            "rea-games",
+            "safe-anything",
+            "shrink-anything",
+        ] {
+            assert!(
+                !normal_active.iter().any(|s| s == should_not_trigger),
+                "Generic landing-page prompt falsely triggered '{should_not_trigger}': {:?}",
+                normal_active
             );
         }
     }

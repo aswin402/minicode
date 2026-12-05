@@ -10,6 +10,7 @@ use crate::constants::{
     SKILL_EVAL_BLOATED_MAX_TOKENS, SKILL_EVAL_OPTIMAL_MAX_TOKENS, SKILL_EVAL_OPTIMAL_MIN_TOKENS,
     SKILL_RESOURCE_DIRS,
 };
+use crate::vault::evaluator::hygiene::{self, HygieneFinding, HygieneSeverity};
 use crate::vault::models::{parse_skill_markdown, SkillContextMode, VaultSkill};
 use crate::vault::ranking::{fnv1a64, tokenize_with_stems};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
@@ -59,6 +60,9 @@ pub struct Tier1QualityReport {
     pub broken_resources: Vec<String>,
     pub unknown_tools: Vec<String>,
     pub invalid_globs: Vec<String>,
+    /// Tier-1 PII, local-path leakage & Tree-sitter bundled script syntax/shell hygiene findings.
+    #[serde(default)]
+    pub hygiene_findings: Vec<HygieneFinding>,
     pub dimensions: QualityDimensions,
     pub suggestions: Vec<QualitySuggestion>,
 }
@@ -520,8 +524,35 @@ pub fn evaluate_tier1_quality_with_catalog(
         }
     }
 
-    let quality_score =
-        (meta_score + struct_score + context_score + resource_score + compat_score).min(100);
+    // -------------------------------------------------------------------------
+    // 6. Tier-1 PII / Local-Path Hygiene & Tree-sitter Bundled Script Linting
+    // -------------------------------------------------------------------------
+    let hygiene_findings = hygiene::audit_skill_hygiene(raw, skill_dir);
+    let hygiene_errors = hygiene_findings
+        .iter()
+        .filter(|f| f.severity == HygieneSeverity::Error)
+        .count();
+    let hygiene_warnings = hygiene_findings
+        .iter()
+        .filter(|f| f.severity == HygieneSeverity::Warning)
+        .count();
+    for hf in hygiene_findings.iter().take(6) {
+        if hf.severity != HygieneSeverity::Info {
+            suggestions.push(QualitySuggestion {
+                dimension: "hygiene_security".to_string(),
+                severity: hf.severity.as_str().to_string(),
+                message: format!("[{}:{}] {}", hf.file, hf.line, hf.message),
+                remediation: hf.remediation.clone(),
+            });
+        }
+    }
+    let hygiene_penalty: u8 = ((hygiene_errors as u8).saturating_mul(6))
+        .saturating_add((hygiene_warnings as u8).min(3).saturating_mul(2))
+        .min(18);
+
+    let quality_score = (meta_score + struct_score + context_score + resource_score + compat_score)
+        .min(100)
+        .saturating_sub(hygiene_penalty);
     let grade = GRADE_BAND_TABLE
         .iter()
         .find(|(min_score, _)| quality_score >= *min_score)
@@ -541,6 +572,7 @@ pub fn evaluate_tier1_quality_with_catalog(
         broken_resources,
         unknown_tools,
         invalid_globs,
+        hygiene_findings,
         dimensions: QualityDimensions {
             metadata_discoverability: meta_score,
             structure_actionability: struct_score,

@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 
 /// Canonical project foundation manifests ordered by specificity.
 pub const PROJECT_MANIFESTS: &[&str] = &[
-    "onpkg.json",
     "minikit.json",
     "package.json",
     "Cargo.toml",
@@ -510,7 +509,6 @@ impl WorkspaceProfile {
             "CMakeLists.txt",
             "Makefile",
             "minikit.json",
-            "onpkg.json",
             "index.html",
         ];
         DISPLAY_ORDER
@@ -680,7 +678,7 @@ impl WorkspaceProfile {
             }
         }
 
-        // 5. Go (go.mod), TypeScript (tsconfig.json), MiniKit / onpkg manifests
+        // 5. Go (go.mod), TypeScript (tsconfig.json), MiniKit manifests
         if let Ok(content) = fs::read_to_string(workspace_root.join("go.mod")) {
             tokens.insert("go".to_string());
             tokens.insert("golang".to_string());
@@ -698,7 +696,7 @@ impl WorkspaceProfile {
             tokens.insert("typescript".to_string());
             tokens.insert("ts".to_string());
         }
-        for manifest_name in ["minikit.json", "onpkg.json"] {
+        for manifest_name in ["minikit.json", "minicode.json"] {
             if let Ok(content) = fs::read_to_string(workspace_root.join(manifest_name)) {
                 if let Ok(val) = serde_json::from_str::<Value>(&content) {
                     for field in ["stack", "runtime", "package_manager"] {
@@ -788,7 +786,7 @@ impl WorkspaceProfile {
     pub fn describe_for_planner(workspace_root: &Path) -> String {
         let mut lines = vec!["### WORKSPACE CONTEXT:".to_string()];
 
-        for manifest_name in ["onpkg.json", "minikit.json"] {
+        for manifest_name in ["minikit.json", "minicode.json"] {
             if let Ok(content) = fs::read_to_string(workspace_root.join(manifest_name)) {
                 if let Ok(json) = serde_json::from_str::<Value>(&content) {
                     let name = json

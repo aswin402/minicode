@@ -76,7 +76,7 @@ pub const NON_WORKSPACE_MUTATIONS: &[&str] = &[
 ];
 
 /// Declarative UI display title overrides for tools/aliases whose human badge differs from
-/// automatic `snake_case -> Title Case` formatting (and `kit_*`/`onpkg_*` -> `MiniKit ...`).
+/// automatic `snake_case -> Title Case` formatting (and `kit_*`/`minikit_*` -> `MiniKit ...`).
 pub const DISPLAY_TITLE_RULES: &[(&[&str], &str)] = &[
     (&["exec_cmd", "bash", "run_command", "shell", "cmd"], "Bash"),
     (&["cat", "view_file"], "Read File"),
@@ -103,16 +103,35 @@ pub const DISPLAY_TITLE_RULES: &[(&[&str], &str)] = &[
         "Explore Symbol",
     ),
     (
-        &["kit_info", "kit_pkg_info", "onpkg_pkg_info"],
+        &[
+            "kit_info",
+            "kit_pkg_info",
+            "minikit_info",
+            "minikit_pkg_info",
+        ],
         "MiniKit Package Info",
     ),
     (
-        &["kit_add", "kit_pkg_add", "onpkg_pkg_add"],
+        &["kit_add", "kit_pkg_add", "minikit_add", "minikit_pkg_add"],
         "MiniKit Package Add",
     ),
     (
-        &["kit_remove", "kit_pkg_remove", "onpkg_pkg_remove"],
+        &[
+            "kit_remove",
+            "kit_pkg_remove",
+            "minikit_remove",
+            "minikit_pkg_remove",
+        ],
         "MiniKit Package Remove",
+    ),
+    (
+        &[
+            "kit_outdated",
+            "kit_pkg_outdated",
+            "minikit_outdated",
+            "minikit_pkg_outdated",
+        ],
+        "MiniKit Outdated Packages",
     ),
     (&["spawn_subagent", "delegate_task"], "Spawn Subagent"),
     (&["send_subagent_message"], "Message Subagent"),
@@ -274,7 +293,7 @@ fn title_case_snake(name: &str) -> String {
 }
 
 /// Formats an internal tool identifier into a human-readable UI badge title using the
-/// declarative [`DISPLAY_TITLE_RULES`] overrides, automatic `kit_*`/`onpkg_*` MiniKit branding,
+/// declarative [`DISPLAY_TITLE_RULES`] overrides, automatic `kit_*`/`minikit_*` MiniKit branding,
 /// and Title Case fallback on `_` boundaries.
 #[must_use]
 pub fn format_display_title(raw_name: &str) -> String {
@@ -285,7 +304,7 @@ pub fn format_display_title(raw_name: &str) -> String {
     }
     if let Some(rest) = raw_name
         .strip_prefix("kit_")
-        .or_else(|| raw_name.strip_prefix("onpkg_"))
+        .or_else(|| raw_name.strip_prefix("minikit_"))
     {
         return format!("MiniKit {}", title_case_snake(rest));
     }

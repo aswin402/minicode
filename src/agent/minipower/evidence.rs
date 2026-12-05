@@ -195,6 +195,10 @@ pub fn extract_notable_strings_and_endpoints(
     )
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Immutable evidence record stored in `.minicode/evidence/ledger.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvidenceRecord {
@@ -210,6 +214,12 @@ pub struct EvidenceRecord {
     pub entropy_bits: Option<f64>,
     #[serde(default)]
     pub endpoints: Vec<String>,
+    #[serde(default)]
+    pub total_bytes: Option<usize>,
+    #[serde(default)]
+    pub inspected_bytes: Option<usize>,
+    #[serde(default = "default_true")]
+    pub source_complete: bool,
 }
 
 /// Status of a tracked reconstruction/implementation obligation.
@@ -621,6 +631,9 @@ pub fn inspect_workspace_artifact(
         format: Some(format),
         entropy_bits: Some(entropy),
         endpoints,
+        total_bytes: Some(bytes.len()),
+        inspected_bytes: Some(sample.len()),
+        source_complete: bytes.len() <= MAX_INSPECT_BYTES,
     };
 
     let mut ledger = EvidenceLedger::load(workspace_root);
@@ -667,6 +680,9 @@ pub fn record_evidence_note(
         format: None,
         entropy_bits: None,
         endpoints: Vec::new(),
+        total_bytes: None,
+        inspected_bytes: None,
+        source_complete: true,
     };
 
     let mut ledger = EvidenceLedger::load(workspace_root);
@@ -793,5 +809,25 @@ mod tests {
         let mismatch = ledger2.verify_closure(dir.path());
         assert_eq!(mismatch.verdict, ClosureVerdict::IntegrityMismatch);
         assert!(!mismatch.integrity_mismatches.is_empty());
+    }
+
+    #[test]
+    fn test_oversized_artifact_marks_source_complete_false() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let small = b"https://small.example.com/api/ping\n";
+        fs::write(dir.path().join("small.txt"), small).expect("write small");
+        let (small_rec, _) =
+            inspect_workspace_artifact(dir.path(), "small.txt").expect("inspect small");
+        assert!(small_rec.source_complete);
+        assert_eq!(small_rec.total_bytes, Some(small.len()));
+        assert_eq!(small_rec.inspected_bytes, Some(small.len()));
+
+        let oversized = vec![b'A'; MAX_INSPECT_BYTES + 1024];
+        fs::write(dir.path().join("large.bin"), &oversized).expect("write large");
+        let (large_rec, _) =
+            inspect_workspace_artifact(dir.path(), "large.bin").expect("inspect large");
+        assert!(!large_rec.source_complete);
+        assert_eq!(large_rec.total_bytes, Some(MAX_INSPECT_BYTES + 1024));
+        assert_eq!(large_rec.inspected_bytes, Some(MAX_INSPECT_BYTES));
     }
 }

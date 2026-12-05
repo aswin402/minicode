@@ -5,6 +5,28 @@ use crate::ui::modal::ModalState;
 use anyhow::Result;
 use tokio::sync::mpsc;
 
+/// Case-insensitive ASCII prefix stripper that preserves original casing of the suffix.
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() >= prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+/// Ensures a success message starts with a single `✔ ` without doubling existing checkmarks.
+fn ensure_check_prefix(msg: String) -> String {
+    let trimmed = msg.trim_start();
+    if trimmed.starts_with('✔') || trimmed.starts_with('✓') || trimmed.starts_with("🔍") {
+        msg
+    } else {
+        format!("✔ {}", msg)
+    }
+}
+
 impl<'a> App<'a> {
     pub(super) async fn handle_suite_slash_command(
         &mut self,
@@ -14,7 +36,7 @@ impl<'a> App<'a> {
         control_tx: &mpsc::UnboundedSender<AgentCommand>,
     ) -> Result<Option<CommandAction>> {
         if prompt_lower == "/stack" || prompt_lower == "/stacks" {
-            self.modal = ModalState::new_stack_select();
+            self.modal = ModalState::new_stack_select(&self.workspace_root);
             return Ok(Some(CommandAction::Continue));
         }
 
@@ -647,7 +669,7 @@ impl<'a> App<'a> {
             return Ok(Some(CommandAction::Continue));
         }
 
-        // MiniKit Slash Commands (/kit, /stacks, /drift, /sync, /doctor; note: /heal is handled by VerificationLoop below, while `/kit heal` runs MiniKit diff heal)
+        // MiniKit Slash Commands (/kit, /stack <...>, /block, /drift, /sync; note: /doctor is handled above, /blocks opens MiniBlocks UI modal, /heal is handled by VerificationLoop)
         if prompt_lower == "/kit"
             || prompt_lower.starts_with("/kit ")
             || prompt_lower.starts_with("/stack ")
@@ -655,28 +677,19 @@ impl<'a> App<'a> {
             || prompt_lower.starts_with("/block ")
             || prompt_lower == "/drift"
             || prompt_lower == "/sync"
-            || prompt_lower == "/doctor"
         {
-            let sub_owned = if prompt_lower.starts_with("/kit ") {
-                prompt_trimmed
-                    .strip_prefix("/kit")
-                    .unwrap_or("")
-                    .trim()
-                    .to_string()
-            } else if prompt_lower.starts_with("/stack ") {
-                let rest = prompt_trimmed.strip_prefix("/stack").unwrap_or("").trim();
-                format!("stack {}", rest)
-            } else if prompt_lower.starts_with("/block ") {
-                let rest = prompt_trimmed.strip_prefix("/block").unwrap_or("").trim();
-                format!("block {}", rest)
+            let sub_owned = if let Some(rest) = strip_prefix_ci(prompt_trimmed, "/kit ") {
+                rest.trim().to_string()
+            } else if let Some(rest) = strip_prefix_ci(prompt_trimmed, "/stack ") {
+                format!("stack {}", rest.trim())
+            } else if let Some(rest) = strip_prefix_ci(prompt_trimmed, "/block ") {
+                format!("block {}", rest.trim())
             } else if prompt_lower == "/block" {
-                "blocks".to_string()
+                "block list".to_string()
             } else if prompt_lower == "/drift" {
                 "diff".to_string()
             } else if prompt_lower == "/sync" {
                 "sync".to_string()
-            } else if prompt_lower == "/doctor" {
-                "doctor".to_string()
             } else {
                 String::new()
             };
@@ -688,25 +701,71 @@ impl<'a> App<'a> {
                 || sub_lower == "stack"
                 || sub_lower == "stack list"
             {
-                self.modal = ModalState::new_stack_select();
+                self.modal = ModalState::new_stack_select(&self.workspace_root);
                 return Ok(Some(CommandAction::Continue));
             } else if sub_lower == "blocks" || sub_lower == "block" || sub_lower == "block list" {
-                self.modal = ModalState::new_blocks(&self.workspace_root);
+                match crate::tools::minikit::MiniKitService::list_blocks(&self.workspace_root).await
+                {
+                    Ok(list) => self.timeline.add_status(list),
+                    Err(e) => self
+                        .timeline
+                        .add_status(format!("✗ Failed to list architecture blocks: {}", e)),
+                }
                 return Ok(Some(CommandAction::Continue));
             } else if sub_lower == "skills" || sub_lower == "skill list" {
                 self.modal = ModalState::new_vault(&self.workspace_root);
                 return Ok(Some(CommandAction::Continue));
             } else if sub_lower == "help" {
-                self.modal = ModalState::new_stack_select();
+                self.timeline.entries.push(
+                    crate::ui::view::TimelineEntry::AssistantMarkdown(
+                        "### MiniKit Command Reference\n\n\
+                        - `/kit` · `/stack` — Open the interactive MiniKit Stack Wizard\n\
+                        - `/stack <query>` — Filter the Stack Wizard directly (e.g. `/stack nextjs`, `/stack fastapi`)\n\
+                        - `/kit stack add <name> [--dir <path>] [--no-install] [--force] [--dry-run]` — Scaffold a built-in, custom, or remote (`gh:owner/repo`) stack\n\
+                        - `/kit stack show <name>` — Inspect files and packages in a stack template\n\
+                        - `/kit stack new <name> [--runtime <rt>] [--global]` — Create a custom stack template JSON\n\
+                        - `/kit stack snapshot <name> [--desc <text>] [--global]` — Snapshot workspace into a reusable stack\n\
+                        - `/kit stack remove <name> [--global]` — Delete a custom stack template\n\
+                        - `/kit stack reset [name]` — Reset built-in stack JSON templates to canonical defaults\n\
+                        - `/kit block list` · `/kit block show <name>` · `/kit block add <name> [--force]` — Manage infrastructure blocks (`docker`, `github-ci`, `gitignore`, `editorconfig`, `healthcheck`, `tailwind`)\n\
+                        - `/kit add <pkg>` · `/kit remove <pkg>` · `/kit outdated` — Manage & audit live package versions across npm/PyPI/crates.io/pub.dev/Go\n\
+                        - `/kit skill list|show|install|remove|match` — Manage project domain skills\n\
+                        - `/kit sync` · `/kit diff` · `/kit heal` · `/kit doctor` — Sync manifests/docs, check template drift, or verify runtimes\n"
+                            .to_string(),
+                    ),
+                );
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("block show ")
-                || (sub_lower.starts_with("block ") && !sub_lower.starts_with("block add "))
+            } else if let Some(remainder) = strip_prefix_ci(sub, "block add ") {
+                let parts: Vec<&str> = remainder.split_whitespace().collect();
+                let force = parts.iter().any(|p| *p == "--force" || *p == "-f");
+                let block_name = parts
+                    .iter()
+                    .copied()
+                    .find(|p| *p != "--force" && *p != "-f")
+                    .unwrap_or("");
+                if block_name.is_empty() {
+                    self.timeline
+                        .add_status("⚠ Usage: `/kit block add <block-name> [--force]`".to_string());
+                } else {
+                    match crate::tools::minikit::MiniKitService::add_block(
+                        &self.workspace_root,
+                        block_name,
+                        force,
+                    )
+                    .await
+                    {
+                        Ok(msg) => self.timeline.add_status(msg),
+                        Err(e) => self.timeline.add_status(format!(
+                            "✗ Failed to add architecture block `{}`: {}",
+                            block_name, e
+                        )),
+                    }
+                }
+                return Ok(Some(CommandAction::Continue));
+            } else if let Some(block_name_raw) =
+                strip_prefix_ci(sub, "block show ").or_else(|| strip_prefix_ci(sub, "block "))
             {
-                let block_name = sub
-                    .strip_prefix("block show ")
-                    .or_else(|| sub.strip_prefix("block "))
-                    .unwrap_or("")
-                    .trim();
+                let block_name = block_name_raw.trim();
                 if block_name.is_empty() {
                     self.timeline
                         .add_status("⚠ Usage: `/kit block show <block-name>`".to_string());
@@ -724,39 +783,10 @@ impl<'a> App<'a> {
                     }
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("block add ") {
-                let remainder = sub.strip_prefix("block add ").unwrap_or("").trim();
-                if remainder.is_empty() {
-                    self.timeline
-                        .add_status("⚠ Usage: `/kit block add <block-name> [--force]`".to_string());
-                } else {
-                    let force = remainder.contains("--force") || remainder.contains("-f");
-                    let block_name = remainder
-                        .replace("--force", "")
-                        .replace("-f", "")
-                        .trim()
-                        .to_string();
-                    match crate::tools::minikit::MiniKitService::add_block(
-                        &self.workspace_root,
-                        &block_name,
-                        force,
-                    )
-                    .await
-                    {
-                        Ok(msg) => self.timeline.add_status(msg),
-                        Err(e) => self.timeline.add_status(format!(
-                            "✗ Failed to add architecture block `{}`: {}",
-                            block_name, e
-                        )),
-                    }
-                }
-                return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("show ") || sub_lower.starts_with("stack show ") {
-                let stack_name = sub
-                    .strip_prefix("stack show ")
-                    .or_else(|| sub.strip_prefix("show "))
-                    .unwrap_or("")
-                    .trim();
+            } else if let Some(stack_name_raw) =
+                strip_prefix_ci(sub, "stack show ").or_else(|| strip_prefix_ci(sub, "show "))
+            {
+                let stack_name = stack_name_raw.trim();
                 if stack_name.is_empty() {
                     self.timeline
                         .add_status("⚠ Usage: `/kit show <stack-name>`".to_string());
@@ -774,15 +804,13 @@ impl<'a> App<'a> {
                     }
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("stack add ") || sub_lower.starts_with("scaffold ") {
-                let remainder = sub
-                    .strip_prefix("stack add ")
-                    .or_else(|| sub.strip_prefix("scaffold "))
-                    .unwrap_or("")
-                    .trim();
+            } else if let Some(remainder_raw) =
+                strip_prefix_ci(sub, "stack add ").or_else(|| strip_prefix_ci(sub, "scaffold "))
+            {
+                let remainder = remainder_raw.trim();
                 if remainder.is_empty() {
                     self.timeline.add_status(
-                        "⚠ Usage: `/kit stack add <template-name> [--dir <path>] [--no-install]`"
+                        "⚠ Usage: `/kit stack add <template-name> [--dir <path>] [--no-install] [--force] [--dry-run]`"
                             .to_string(),
                     );
                 } else {
@@ -790,27 +818,39 @@ impl<'a> App<'a> {
                     let stack_name = parts[0];
                     let mut target_dir = None;
                     let mut no_install = false;
+                    let mut force = false;
+                    let mut dry_run = false;
                     let mut i = 1;
                     while i < parts.len() {
-                        if (parts[i] == "--dir" || parts[i] == "-d") && i + 1 < parts.len() {
+                        if (parts[i] == "--dir" || parts[i] == "-d" || parts[i] == "--dest")
+                            && i + 1 < parts.len()
+                        {
                             target_dir = Some(parts[i + 1]);
                             i += 2;
                         } else if parts[i] == "--no-install" {
                             no_install = true;
                             i += 1;
+                        } else if parts[i] == "--force" || parts[i] == "-f" {
+                            force = true;
+                            i += 1;
+                        } else if parts[i] == "--dry-run" {
+                            dry_run = true;
+                            i += 1;
                         } else {
                             i += 1;
                         }
                     }
-                    match crate::tools::minikit::MiniKitService::add_stack(
+                    match crate::tools::minikit::MiniKitService::add_stack_with_options(
                         &self.workspace_root,
                         stack_name,
                         target_dir,
                         no_install,
+                        force,
+                        dry_run,
                     )
                     .await
                     {
-                        Ok(msg) => self.timeline.add_status(format!("✔ {}", msg)),
+                        Ok(msg) => self.timeline.add_status(ensure_check_prefix(msg)),
                         Err(e) => self.timeline.add_status(format!(
                             "✗ Failed to scaffold stack `{}`: {}",
                             stack_name, e
@@ -818,17 +858,23 @@ impl<'a> App<'a> {
                     }
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("stack remove ")
-                || sub_lower.starts_with("stack rm ")
-                || sub_lower.starts_with("stack delete ")
+            } else if sub_lower == "stack reset" || sub_lower.starts_with("stack reset ") {
+                let stack_name = strip_prefix_ci(sub, "stack reset")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match crate::tools::minikit::MiniKitService::reset_builtin_stacks(stack_name).await
+                {
+                    Ok(msg) => self.timeline.add_status(ensure_check_prefix(msg)),
+                    Err(e) => self
+                        .timeline
+                        .add_status(format!("✗ Failed to reset built-in stacks: {}", e)),
+                }
+                return Ok(Some(CommandAction::Continue));
+            } else if let Some(remainder_raw) = strip_prefix_ci(sub, "stack remove ")
+                .or_else(|| strip_prefix_ci(sub, "stack rm "))
+                .or_else(|| strip_prefix_ci(sub, "stack delete "))
             {
-                let remainder = sub_lower
-                    .strip_prefix("stack remove ")
-                    .or_else(|| sub_lower.strip_prefix("stack rm "))
-                    .or_else(|| sub_lower.strip_prefix("stack delete "))
-                    .unwrap_or("")
-                    .trim();
-                let parts: Vec<&str> = remainder.split_whitespace().collect();
+                let parts: Vec<&str> = remainder_raw.split_whitespace().collect();
                 if parts.is_empty() {
                     self.timeline.add_status(
                         "⚠ Usage: `/kit stack remove <template-name> [--global]`".to_string(),
@@ -841,20 +887,17 @@ impl<'a> App<'a> {
                         stack_name,
                         global,
                     ) {
-                        Ok(msg) => self.timeline.add_status(format!("✔ {}", msg)),
+                        Ok(msg) => self.timeline.add_status(ensure_check_prefix(msg)),
                         Err(e) => self
                             .timeline
                             .add_status(format!("✗ Failed to remove stack template: {}", e)),
                     }
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("snapshot ") || sub_lower.starts_with("stack snapshot ")
+            } else if let Some(remainder_raw) = strip_prefix_ci(sub, "stack snapshot ")
+                .or_else(|| strip_prefix_ci(sub, "snapshot "))
             {
-                let remainder = sub
-                    .strip_prefix("stack snapshot ")
-                    .or_else(|| sub.strip_prefix("snapshot "))
-                    .unwrap_or("")
-                    .trim();
+                let remainder = remainder_raw.trim();
                 if remainder.is_empty() {
                     self.timeline.add_status(
                         "⚠ Usage: `/kit snapshot <template-name> [--desc <text>] [--global]`"
@@ -863,31 +906,29 @@ impl<'a> App<'a> {
                 } else {
                     let parts: Vec<&str> = remainder.split_whitespace().collect();
                     let stack_name = parts[0];
-                    let mut desc = None;
+                    let mut desc_words: Vec<&str> = Vec::new();
+                    let mut collecting_desc = false;
                     let mut global = false;
-                    let mut i = 1;
-                    while i < parts.len() {
-                        if (parts[i] == "--desc" || parts[i] == "-d" || parts[i] == "--description")
-                            && i + 1 < parts.len()
-                        {
-                            desc = Some(parts[i + 1]);
-                            i += 2;
-                        } else if parts[i] == "--global" || parts[i] == "-g" {
+                    for &part in &parts[1..] {
+                        if part == "--global" || part == "-g" {
                             global = true;
-                            i += 1;
-                        } else {
-                            i += 1;
+                            collecting_desc = false;
+                        } else if part == "--desc" || part == "-d" || part == "--description" {
+                            collecting_desc = true;
+                        } else if collecting_desc {
+                            desc_words.push(part.trim_matches('"').trim_matches('\''));
                         }
                     }
+                    let desc_joined = (!desc_words.is_empty()).then(|| desc_words.join(" "));
                     match crate::tools::minikit::MiniKitService::snapshot_stack(
                         &self.workspace_root,
                         stack_name,
-                        desc,
+                        desc_joined.as_deref(),
                         global,
                     )
                     .await
                     {
-                        Ok(res) => self.timeline.add_status(res),
+                        Ok(res) => self.timeline.add_status(ensure_check_prefix(res)),
                         Err(e) => self.timeline.add_status(format!(
                             "✗ Failed to snapshot stack template `{}`: {}",
                             stack_name, e
@@ -895,15 +936,13 @@ impl<'a> App<'a> {
                     }
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("new ") || sub_lower.starts_with("stack new ") {
-                let remainder = sub_lower
-                    .strip_prefix("stack new ")
-                    .or_else(|| sub_lower.strip_prefix("new "))
-                    .unwrap_or("")
-                    .trim();
+            } else if let Some(remainder_raw) =
+                strip_prefix_ci(sub, "stack new ").or_else(|| strip_prefix_ci(sub, "new "))
+            {
+                let remainder = remainder_raw.trim();
                 if remainder.is_empty() {
                     self.timeline.add_status(
-                        "⚠ Usage: `/kit new <template-name> [--runtime <bun|uv|cargo|flutter>] [--global]`".to_string(),
+                        "⚠ Usage: `/kit new <template-name> [--runtime <bun|node|uv|cargo|flutter|go>] [--global]`".to_string(),
                     );
                 } else {
                     let parts: Vec<&str> = remainder.split_whitespace().collect();
@@ -942,12 +981,44 @@ impl<'a> App<'a> {
                     }
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("skill remove ") || sub_lower.starts_with("skill rm ") {
-                let skill_name = sub
-                    .strip_prefix("skill remove ")
-                    .or_else(|| sub.strip_prefix("skill rm "))
-                    .unwrap_or("")
-                    .trim();
+            } else if sub_lower == "stack diff" || sub_lower.starts_with("stack diff ") {
+                let rest = strip_prefix_ci(sub, "stack diff").unwrap_or("").trim();
+                let apply = rest.split_whitespace().any(|t| t == "--apply");
+                let stack_arg = rest
+                    .split_whitespace()
+                    .find(|t| *t != "--apply")
+                    .map(|s| s.to_string());
+                let ws = self.workspace_root.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::tools::minikit::diff::diff_stack(&ws, stack_arg.as_deref(), apply)
+                })
+                .await;
+                match res {
+                    Ok(Ok(diff_res)) => self.timeline.add_status(diff_res.format_report()),
+                    Ok(Err(e)) => self
+                        .timeline
+                        .add_status(format!("✗ Drift check failed: {}", e)),
+                    Err(e) => self
+                        .timeline
+                        .add_status(format!("✗ Drift check task error: {}", e)),
+                }
+                return Ok(Some(CommandAction::Continue));
+            } else if let Some(query_raw) = strip_prefix_ci(sub, "stack ") {
+                // Direct `/stack <query>` opens the Stack Wizard pre-filtered to `<query>`
+                let query = query_raw.trim();
+                let mut modal = ModalState::new_stack_select(&self.workspace_root);
+                if !query.is_empty() {
+                    if let ModalState::StackSelect { ref mut filter, .. } = modal {
+                        *filter = query.to_string();
+                    }
+                    modal.update_filter();
+                }
+                self.modal = modal;
+                return Ok(Some(CommandAction::Continue));
+            } else if let Some(skill_raw) =
+                strip_prefix_ci(sub, "skill remove ").or_else(|| strip_prefix_ci(sub, "skill rm "))
+            {
+                let skill_name = skill_raw.trim();
                 if skill_name.is_empty() {
                     self.timeline
                         .add_status("⚠ Usage: `/kit skill remove <skill-name>`".to_string());
@@ -956,7 +1027,7 @@ impl<'a> App<'a> {
                         &self.workspace_root,
                         skill_name,
                     ) {
-                        Ok(msg) => self.timeline.add_status(format!("✔ {}", msg)),
+                        Ok(msg) => self.timeline.add_status(ensure_check_prefix(msg)),
                         Err(e) => self.timeline.add_status(format!(
                             "✗ Failed to remove skill `{}`: {}",
                             skill_name, e
@@ -964,13 +1035,10 @@ impl<'a> App<'a> {
                     }
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("skill install ") || sub_lower.starts_with("skill add ")
+            } else if let Some(skill_raw) = strip_prefix_ci(sub, "skill install ")
+                .or_else(|| strip_prefix_ci(sub, "skill add "))
             {
-                let skill_name = sub
-                    .strip_prefix("skill install ")
-                    .or_else(|| sub.strip_prefix("skill add "))
-                    .unwrap_or("")
-                    .trim();
+                let skill_name = skill_raw.trim();
                 if skill_name.is_empty() {
                     self.timeline
                         .add_status("⚠ Usage: `/kit skill install <skill-name>`".to_string());
@@ -979,7 +1047,7 @@ impl<'a> App<'a> {
                         &self.workspace_root,
                         skill_name,
                     ) {
-                        Ok(msg) => self.timeline.add_status(format!("✔ {}", msg)),
+                        Ok(msg) => self.timeline.add_status(ensure_check_prefix(msg)),
                         Err(e) => self.timeline.add_status(format!(
                             "✗ Failed to install skill `{}`: {}",
                             skill_name, e
@@ -987,8 +1055,8 @@ impl<'a> App<'a> {
                     }
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("skill match ") {
-                let file_path = sub.strip_prefix("skill match ").unwrap_or("").trim();
+            } else if let Some(file_raw) = strip_prefix_ci(sub, "skill match ") {
+                let file_path = file_raw.trim();
                 if file_path.is_empty() {
                     self.timeline
                         .add_status("⚠ Usage: `/kit skill match <file-path>`".to_string());
@@ -1001,8 +1069,8 @@ impl<'a> App<'a> {
                     self.timeline.add_status(out);
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("skill ") {
-                let skill_name = sub.strip_prefix("skill ").unwrap_or("").trim();
+            } else if let Some(skill_raw) = strip_prefix_ci(sub, "skill ") {
+                let skill_name = skill_raw.trim();
                 match crate::tools::minikit::skills::MiniKitSkillsManager::show_skill(
                     &self.workspace_root,
                     skill_name,
@@ -1017,33 +1085,78 @@ impl<'a> App<'a> {
                 }
                 return Ok(Some(CommandAction::Continue));
             } else if sub_lower == "sync" {
-                match crate::tools::minikit::sync::MiniKitSyncEngine::sync(&self.workspace_root) {
-                    Ok(msg) => self.timeline.add_status(format!("✔ {}", msg)),
-                    Err(e) => self.timeline.add_status(format!("✗ Sync failed: {}", e)),
+                let ws = self.workspace_root.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::tools::minikit::sync::MiniKitSyncEngine::sync(&ws)
+                })
+                .await;
+                match res {
+                    Ok(Ok(msg)) => self.timeline.add_status(ensure_check_prefix(msg)),
+                    Ok(Err(e)) => self.timeline.add_status(format!("✗ Sync failed: {}", e)),
+                    Err(e) => self
+                        .timeline
+                        .add_status(format!("✗ Sync task error: {}", e)),
                 }
                 return Ok(Some(CommandAction::Continue));
             } else if sub_lower == "doctor" {
-                let diag = crate::tools::minikit::doctor::MiniKitDoctor::diagnose();
-                self.timeline.add_status(diag);
-                return Ok(Some(CommandAction::Continue));
-            } else if sub_lower == "diff" {
-                match crate::tools::minikit::diff::diff_stack(&self.workspace_root, None, false) {
-                    Ok(res) => self.timeline.add_status(res.format_report()),
+                let res = tokio::task::spawn_blocking(
+                    crate::tools::minikit::doctor::MiniKitDoctor::diagnose,
+                )
+                .await;
+                match res {
+                    Ok(diag) => self.timeline.add_status(diag),
                     Err(e) => self
                         .timeline
+                        .add_status(format!("✗ Doctor task error: {}", e)),
+                }
+                return Ok(Some(CommandAction::Continue));
+            } else if sub_lower == "outdated" {
+                match crate::tools::minikit::MiniKitService::outdated_packages(&self.workspace_root)
+                    .await
+                {
+                    Ok(report) => self
+                        .timeline
+                        .entries
+                        .push(crate::ui::view::TimelineEntry::AssistantMarkdown(report)),
+                    Err(e) => self
+                        .timeline
+                        .add_status(format!("✗ Outdated dependency check failed: {}", e)),
+                }
+                return Ok(Some(CommandAction::Continue));
+            } else if sub_lower == "diff" {
+                let ws = self.workspace_root.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::tools::minikit::diff::diff_stack(&ws, None, false)
+                })
+                .await;
+                match res {
+                    Ok(Ok(diff_res)) => self.timeline.add_status(diff_res.format_report()),
+                    Ok(Err(e)) => self
+                        .timeline
                         .add_status(format!("✗ Drift check failed: {}", e)),
+                    Err(e) => self
+                        .timeline
+                        .add_status(format!("✗ Drift check task error: {}", e)),
                 }
                 return Ok(Some(CommandAction::Continue));
             } else if sub_lower == "heal" || sub_lower == "diff --apply" {
-                match crate::tools::minikit::diff::diff_stack(&self.workspace_root, None, true) {
-                    Ok(res) => self.timeline.add_status(res.format_report()),
-                    Err(e) => self
+                let ws = self.workspace_root.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::tools::minikit::diff::diff_stack(&ws, None, true)
+                })
+                .await;
+                match res {
+                    Ok(Ok(diff_res)) => self.timeline.add_status(diff_res.format_report()),
+                    Ok(Err(e)) => self
                         .timeline
                         .add_status(format!("✗ Drift self-healing failed: {}", e)),
+                    Err(e) => self
+                        .timeline
+                        .add_status(format!("✗ Drift self-healing task error: {}", e)),
                 }
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("add ") {
-                let pkg_name = sub.strip_prefix("add ").unwrap_or("").trim();
+            } else if let Some(pkg_raw) = strip_prefix_ci(sub, "add ") {
+                let pkg_name = pkg_raw.trim();
                 if pkg_name.is_empty() {
                     self.timeline
                         .add_status("⚠ Usage: `/kit add <package-name>`".to_string());
@@ -1062,25 +1175,38 @@ impl<'a> App<'a> {
                     control_tx,
                 );
                 return Ok(Some(CommandAction::Continue));
-            } else if sub_lower.starts_with("remove ") || sub_lower.starts_with("rm ") {
-                let pkg_name = sub
-                    .strip_prefix("remove ")
-                    .or_else(|| sub.strip_prefix("rm "))
-                    .unwrap_or("")
-                    .trim();
+            } else if let Some(pkg_raw) =
+                strip_prefix_ci(sub, "remove ").or_else(|| strip_prefix_ci(sub, "rm "))
+            {
+                let pkg_name = pkg_raw.trim().to_string();
                 if pkg_name.is_empty() {
                     self.timeline
                         .add_status("⚠ Usage: `/kit remove <package-name>`".to_string());
                 } else {
-                    let registry = crate::tools::minikit::pkg::PkgRegistry::new();
-                    match registry.remove_from_project(&self.workspace_root, pkg_name, None) {
-                        Ok(msg) => self.timeline.add_status(format!("✔ {}", msg)),
-                        Err(e) => self.timeline.add_status(format!(
+                    let ws = self.workspace_root.clone();
+                    let pkg_for_task = pkg_name.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        let registry = crate::tools::minikit::pkg::PkgRegistry::new();
+                        registry.remove_from_project(&ws, &pkg_for_task, None)
+                    })
+                    .await;
+                    match res {
+                        Ok(Ok(msg)) => self.timeline.add_status(ensure_check_prefix(msg)),
+                        Ok(Err(e)) => self.timeline.add_status(format!(
                             "✗ Failed to remove package `{}`: {}",
                             pkg_name, e
                         )),
+                        Err(e) => self
+                            .timeline
+                            .add_status(format!("✗ Package removal task error: {}", e)),
                     }
                 }
+                return Ok(Some(CommandAction::Continue));
+            } else {
+                self.timeline.add_status(format!(
+                    "⚠ Unknown `/kit` subcommand `{}`. Run `/kit help` to see all available MiniKit commands.",
+                    sub
+                ));
                 return Ok(Some(CommandAction::Continue));
             }
         }

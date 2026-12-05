@@ -1406,7 +1406,7 @@ fn write_file_inner(
         }
 
         // Template Placeholder & Starter Scaffold Exemption:
-        // When a stack is scaffolded (e.g. with onpkg/minikit), it generates starter template files
+        // When a stack is scaffolded with MiniKit, it generates starter template files
         // intended to be replaced. Overwriting an unmodified boilerplate starter does not destroy user work.
         let clean_rel = relative_path.trim_start_matches("./");
         let is_builtin_scaffold_file =
@@ -1416,7 +1416,7 @@ fn write_file_inner(
                 orig_content.trim(),
             );
         let is_template_placeholder = is_builtin_scaffold_file
-            || ((clean_rel.starts_with("minikit_docs/") || clean_rel.starts_with("onpkg_docs/"))
+            || (clean_rel.starts_with("minikit_docs/")
                 && (orig_content.lines().count() <= 35
                     || orig_content.contains("> Template")
                     || orig_content.contains("<!-- template -->")

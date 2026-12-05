@@ -730,7 +730,6 @@ impl PromptBuilder {
             "pubspec.yaml",
             "go.mod",
             "minikit.json",
-            "onpkg.json",
         ]
         .iter()
         .any(|m| workspace_dir.join(m).is_file());

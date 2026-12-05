@@ -307,7 +307,7 @@ impl IntentLedger {
                 }
                 let title_lower = item.title.to_ascii_lowercase();
                 let is_pure_scaffold = title_lower.contains("kit_stack_add")
-                    || title_lower.contains("onpkg stack add");
+                    || title_lower.contains("minikit stack add");
                 if is_pure_scaffold
                     || crate::context::memory::working_memory::WorkingMemory::step_requires_runtime_verification(
                         &item.title,

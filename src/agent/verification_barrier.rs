@@ -157,13 +157,22 @@ impl TestFreshnessState {
     }
 }
 
-/// Live per-workspace Ponytail quality telemetry (`reused`, `created`, `reuse_pct`, `open_callers`, `test_freshness`).
+/// Live per-workspace Ponytail quality telemetry (`reused`, `created`, `reuse_pct`, `open_callers`, `test_freshness`,
+/// plus test-count regression & stalled-edit loop detection inspired by `shrink-anything` and `rust-anything`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionQualityTelemetry {
     pub reused_symbols: BTreeSet<String>,
     pub created_symbols: BTreeSet<String>,
     pub open_callers: Vec<crate::context::repomap::OpenCallerHit>,
     pub test_freshness: TestFreshnessState,
+    #[serde(default)]
+    pub baseline_passed_tests: Option<usize>,
+    #[serde(default)]
+    pub test_count_regressed: bool,
+    #[serde(default)]
+    pub consecutive_stalled_edits: usize,
+    #[serde(default)]
+    pub last_failed_count: Option<usize>,
 }
 
 static WORKSPACE_QUALITY_TELEMETRY: OnceLock<Mutex<HashMap<PathBuf, SessionQualityTelemetry>>> =
@@ -257,6 +266,12 @@ impl SessionQualityTelemetry {
                 .and_then(|e| e.to_str())
                 .unwrap_or_default();
             if crate::constants::REFACTOR_SOURCE_EXTENSIONS.contains(&ext) {
+                if matches!(entry.test_freshness, TestFreshnessState::Failed { .. })
+                    || entry.last_failed_count.is_some()
+                {
+                    entry.consecutive_stalled_edits =
+                        entry.consecutive_stalled_edits.saturating_add(1);
+                }
                 entry.test_freshness.on_code_file_modified();
             }
         }
@@ -279,6 +294,7 @@ impl SessionQualityTelemetry {
         };
         let entry = guard.entry(key).or_default();
 
+        let mut mutated_source = false;
         for rel in rel_paths {
             let norm_rel = rel.replace('\\', "/");
             let abs_path = workspace_root.join(&norm_rel);
@@ -289,6 +305,7 @@ impl SessionQualityTelemetry {
             if !crate::constants::REFACTOR_SOURCE_EXTENSIONS.contains(&ext) {
                 continue;
             }
+            mutated_source = true;
             entry.test_freshness.on_code_file_modified();
 
             let Ok(code) = std::fs::read_to_string(&abs_path) else {
@@ -335,9 +352,13 @@ impl SessionQualityTelemetry {
                 true
             });
         }
+        if mutated_source && entry.last_failed_count.is_some() {
+            entry.consecutive_stalled_edits = entry.consecutive_stalled_edits.saturating_add(1);
+        }
     }
 
-    /// Updates `test_freshness` when a shell command runs a test suite.
+    /// Updates `test_freshness`, `baseline_passed_tests`, `test_count_regressed`, and
+    /// `consecutive_stalled_edits` when a shell command runs a test suite.
     pub fn record_command_execution(
         workspace_root: &Path,
         command_str: &str,
@@ -352,6 +373,32 @@ impl SessionQualityTelemetry {
         let map_lock = WORKSPACE_QUALITY_TELEMETRY.get_or_init(|| Mutex::new(HashMap::new()));
         if let Ok(mut guard) = map_lock.lock() {
             let entry = guard.entry(key).or_default();
+            match next_state {
+                TestFreshnessState::Passed { passed } => {
+                    if passed > 0 {
+                        match entry.baseline_passed_tests {
+                            Some(baseline) if passed < baseline => {
+                                entry.test_count_regressed = true;
+                            }
+                            _ => {
+                                entry.baseline_passed_tests = Some(passed);
+                                entry.test_count_regressed = false;
+                            }
+                        }
+                    }
+                    entry.consecutive_stalled_edits = 0;
+                    entry.last_failed_count = None;
+                }
+                TestFreshnessState::Failed { failed } => {
+                    if let Some(prev_failed) = entry.last_failed_count {
+                        if failed < prev_failed {
+                            entry.consecutive_stalled_edits = 0;
+                        }
+                    }
+                    entry.last_failed_count = Some(failed);
+                }
+                TestFreshnessState::NotRun | TestFreshnessState::Stale { .. } => {}
+            }
             entry.test_freshness = next_state;
         }
     }
@@ -415,11 +462,32 @@ impl SessionQualityTelemetry {
             format!("! {} ({})", snap.open_callers.len(), items.join(", "))
         };
 
+        let mut warnings = Vec::new();
+        if snap.test_count_regressed {
+            let base = snap.baseline_passed_tests.unwrap_or(0);
+            warnings.push(format!(
+                "TEST_COUNT_REGRESSION(baseline={base} dropped; verify no tests were silently deleted or skipped)"
+            ));
+        }
+        if snap.consecutive_stalled_edits >= 3 {
+            warnings.push(format!(
+                "STALL_DETECTOR({} edits without reducing failing tests; stop patching blindly, re-read compiler/test error or simplify)",
+                snap.consecutive_stalled_edits
+            ));
+        }
+
+        let warnings_attr = if warnings.is_empty() {
+            String::new()
+        } else {
+            format!(" warnings=\"{}\"", warnings.join("; "))
+        };
+
         Some(format!(
-            "  <session_quality_telemetry reuse=\"{}\" open_callers=\"{}\" tests=\"{}\" />\n",
+            "  <session_quality_telemetry reuse=\"{}\" open_callers=\"{}\" tests=\"{}\"{} />\n",
             reuse_str,
             callers_str,
-            snap.test_freshness.format_summary()
+            snap.test_freshness.format_summary(),
+            warnings_attr
         ))
     }
 
@@ -453,7 +521,7 @@ impl SessionQualityTelemetry {
                 .collect();
             format!("`{}` ({})", snap.open_callers.len(), refs.join(", "))
         };
-        format!(
+        let mut out = format!(
             "\n\n#### 🧬 Ponytail Session Quality Telemetry (`SessionQualityTelemetry`)\n\
             - **Symbol Reuse Ratio:** {}\n\
             - **Open Callers (`open_callers`):** {}\n\
@@ -461,7 +529,20 @@ impl SessionQualityTelemetry {
             reuse_str,
             callers_str,
             snap.test_freshness.format_summary()
-        )
+        );
+        if snap.test_count_regressed {
+            let base = snap.baseline_passed_tests.unwrap_or(0);
+            out.push_str(&format!(
+                "- **⚠️ Test Count Regression:** Passing test count dropped below session baseline (`{base}`). Ensure no tests were silently deleted or bypassed.\n"
+            ));
+        }
+        if snap.consecutive_stalled_edits >= 3 {
+            out.push_str(&format!(
+                "- **⚠️ Stall Detector:** `{}` consecutive source edits without reducing failing test count. Pause and rethink the root cause.\n",
+                snap.consecutive_stalled_edits
+            ));
+        }
+        out
     }
 }
 
@@ -2673,5 +2754,80 @@ mod tests {
         .unwrap();
         assert!(VerificationBarrier::detect_js_test_command(zero_dep.path()).is_none());
         assert!(VERIFICATION_TEST_TIMEOUT_MS >= 30_000);
+    }
+
+    #[test]
+    fn test_session_telemetry_detects_test_count_regression_and_stalled_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let src_file = temp.path().join("src/lib.rs");
+        std::fs::create_dir_all(src_file.parent().unwrap()).unwrap();
+        std::fs::write(&src_file, "pub fn a() -> i32 { 1 }\n").unwrap();
+
+        // Establish baseline of 12 passing tests
+        SessionQualityTelemetry::record_command_execution(
+            temp.path(),
+            "cargo test",
+            "test result: ok. 12 passed; 0 failed;",
+            true,
+        );
+        let snap1 = SessionQualityTelemetry::get_snapshot(temp.path()).unwrap();
+        assert_eq!(snap1.baseline_passed_tests, Some(12));
+        assert!(!snap1.test_count_regressed);
+
+        // Passing test count drops from 12 -> 8 (e.g. deleted tests): MUST flag test_count_regressed!
+        SessionQualityTelemetry::record_command_execution(
+            temp.path(),
+            "cargo test",
+            "test result: ok. 8 passed; 0 failed;",
+            true,
+        );
+        let snap2 = SessionQualityTelemetry::get_snapshot(temp.path()).unwrap();
+        assert!(snap2.test_count_regressed);
+        let prompt_block = SessionQualityTelemetry::format_prompt_block(temp.path()).unwrap();
+        assert!(
+            prompt_block.contains("TEST_COUNT_REGRESSION"),
+            "Prompt block must surface TEST_COUNT_REGRESSION: {prompt_block}"
+        );
+
+        // Now simulate 3 failed edit cycles without reducing failing test count -> STALL_DETECTOR!
+        SessionQualityTelemetry::record_command_execution(
+            temp.path(),
+            "cargo test",
+            "test result: FAILED. 6 passed; 2 failed;",
+            false,
+        );
+        for i in 0..3 {
+            let before = format!("pub fn a() -> i32 {{ {i} }}\n");
+            let after = format!("pub fn a() -> i32 {{ {} }}\n", i + 1);
+            let _ =
+                SessionQualityTelemetry::record_file_edit(temp.path(), &src_file, &before, &after);
+            SessionQualityTelemetry::record_command_execution(
+                temp.path(),
+                "cargo test",
+                "test result: FAILED. 6 passed; 2 failed;",
+                false,
+            );
+        }
+        let snap3 = SessionQualityTelemetry::get_snapshot(temp.path()).unwrap();
+        assert!(snap3.consecutive_stalled_edits >= 3);
+        let prompt_block3 = SessionQualityTelemetry::format_prompt_block(temp.path()).unwrap();
+        assert!(
+            prompt_block3.contains("STALL_DETECTOR"),
+            "Prompt block must surface STALL_DETECTOR after 3 stalled edit cycles: {prompt_block3}"
+        );
+        let md_report = SessionQualityTelemetry::format_markdown_report(temp.path());
+        assert!(md_report.contains("Stall Detector"));
+        assert!(md_report.contains("Test Count Regression"));
+
+        // Passing run with >= baseline count clears both flags!
+        SessionQualityTelemetry::record_command_execution(
+            temp.path(),
+            "cargo test",
+            "test result: ok. 12 passed; 0 failed;",
+            true,
+        );
+        let snap4 = SessionQualityTelemetry::get_snapshot(temp.path()).unwrap();
+        assert!(!snap4.test_count_regressed);
+        assert_eq!(snap4.consecutive_stalled_edits, 0);
     }
 }

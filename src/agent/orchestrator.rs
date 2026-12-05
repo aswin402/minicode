@@ -47,14 +47,61 @@ impl MultiAgentOrchestrator {
         } else {
             None
         };
-        let fut = pool.run_subagent_with_detach_window(
-            role,
-            task_prompt,
-            config,
-            provider,
-            use_worktree,
-            detach_window,
-        );
+        let fut = async {
+            let mut res = pool
+                .run_subagent_with_detach_window(
+                    role,
+                    task_prompt,
+                    config.clone(),
+                    provider.clone(),
+                    use_worktree,
+                    detach_window,
+                )
+                .await?;
+
+            // Closed-loop iterative context refinement (bounded to 1 follow-up cycle)
+            if crate::agent::subagent::orchestrator::IterativeRetrievalEngine::needs_follow_up(
+                &res.final_summary,
+                res.tokens_used,
+            ) {
+                let (missing_syms, missing_files) =
+                    crate::agent::subagent::reducer::SubagentSynthesisReducer::extract_missing_context(
+                        &res.final_summary,
+                    );
+                if let Some(enrichment) =
+                    crate::agent::subagent::orchestrator::IterativeRetrievalEngine::build_enrichment_block(
+                        workspace_root,
+                        &missing_syms,
+                        &missing_files,
+                    )
+                {
+                    let follow_up_prompt =
+                        crate::agent::subagent::orchestrator::IterativeRetrievalEngine::build_follow_up_prompt(
+                            task_prompt,
+                            &res.final_summary,
+                            &enrichment,
+                        );
+                    let prev_tokens = res.tokens_used;
+                    let prev_turns = res.turns_executed;
+                    if let Ok(mut refined) = pool
+                        .run_subagent_with_detach_window(
+                            role,
+                            &follow_up_prompt,
+                            config,
+                            provider,
+                            use_worktree,
+                            None,
+                        )
+                        .await
+                    {
+                        refined.tokens_used = refined.tokens_used.saturating_add(prev_tokens);
+                        refined.turns_executed = refined.turns_executed.saturating_add(prev_turns);
+                        res = refined;
+                    }
+                }
+            }
+            Ok::<SubAgentResult, MinicodeError>(res)
+        };
 
         if let Some(explicit_timeout) = timeout_secs {
             match tokio::time::timeout(std::time::Duration::from_secs(explicit_timeout), fut).await
@@ -970,7 +1017,7 @@ impl WorkflowRouter {
     }
 
     /// Dynamically discovers and extracts relevant project specifications from `.md` documentation files
-    /// in the workspace (`minikit_docs/core/`, `onpkg_docs/core/`, `docs/`, etc.) without hardcoding names.
+    /// in the workspace (`minikit_docs/core/`, `docs/`, etc.) without hardcoding names.
     fn enrich_core_documentation(workspace_root: &Path, prompt: &str) -> Option<String> {
         let docs_dir = crate::tools::minikit::resolve_docs_dir(workspace_root);
         let mut candidate_dirs: Vec<PathBuf> = Vec::new();

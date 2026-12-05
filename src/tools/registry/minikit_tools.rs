@@ -8,7 +8,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
     vec![
         ToolSchema {
             name: "kit_stack_list".to_string(),
-            description: "List all available MiniKit project templates (React Vite, Next.js 16, FastAPI, Flutter, Hono, PERN, MERN, etc.) with file counts and technology tags.".to_string(),
+            description: "List all available MiniKit project templates (React Vite, Next.js, FastAPI, Flutter, Hono, PERN, MERN, Rust CLI, Static, etc.) with file counts and technology tags.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -35,13 +35,17 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "kit_stack_add".to_string(),
-            description: "Scaffold a complete starter project in one call (files, config, dependency install, .minicode/minicode.md and minikit_docs). Use when a new project needs a foundation: once the stack is known (named by the user or chosen via ask_user), call this before writing any project files instead of hand-writing boilerplate. Built-in stacks: react-vite, react-vite-full, react-vite-gsap (React SPA); next-template (Next.js); static-website (plain HTML/CSS/JS, no build step); hono-api, hono-full, express-api (Bun/Node APIs); mern, pern (fullstack); fastapi (Python API); rust-cli (Rust); flutter-riverpod (Flutter). Also accepts remote templates as 'gh:owner/repo[/path][#ref]'. Do NOT use to add packages to an existing project; run its package manager via exec_cmd.".to_string(),
+            description: "Scaffold a complete starter project in one call (files, Rust-native tooling like Oxlint/Oxfmt/Biome/tsdown/Ruff/Pyrefly/ty, justfile workflows, dependency install, .minicode/minicode.md and minikit_docs). Supports `stack:variant` shorthand or optional `variant` param. Built-in stacks: react-vite, react-vite-full, react-vite-gsap, react-vite-biome, tanstack-react (React SPAs); next-template, next-minimal, next-drizzle (Next.js); html-scss-ts, html-tailwind-ts, vue-vite, solid-vite, astro-site, sveltekit, static-website (Vanilla/Vue/Solid/Astro/Svelte/Static); hono-api, hono-drizzle, hono-full, elysia-api, cloudflare-worker, express-api (Bun/Node/Edge APIs); bun-monorepo, mern, pern, tauri-react, ts-lib, chrome-extension (Fullstack/Monorepo/Desktop/Libs/Extensions); mcp-server-ts, mcp-server-py (MCP Servers); fastapi, fastapi-minimal, fastapi-ai, python-cli, python-data (Python uv+Ruff+Pyrefly/ty); rust-cli, rust-cli-async, rust-axum, rust-tui, rust-wasm, rust-workspace (Rust); go-api, go-fiber, go-cli (Go); flutter-riverpod, flutter-minimal (Flutter). Also accepts remote templates as 'gh:owner/repo[/path][#ref]' or 'gitlab:owner/repo'. Do NOT use to add packages to an existing project; use kit_add or exec_cmd.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "stack_name": {
                         "type": "string",
-                        "description": "Name of the stack template or remote GitHub repo to scaffold (e.g. 'react-vite-gsap', 'next-template', 'fastapi', 'gh:owner/repo', 'gh:shadcn-ui/ui/apps/www#main')"
+                        "description": "Name of the stack template, `stack:variant` shorthand, or remote Git repo (e.g. 'html-scss-ts', 'vue-vite', 'elysia-api', 'mcp-server-ts', 'ts-lib', 'rust-workspace', 'fastapi:ai', 'gh:owner/repo')"
+                    },
+                    "variant": {
+                        "type": "string",
+                        "description": "Optional variant suffix (e.g. 'minimal', 'drizzle', 'biome', 'ai', 'async') combined as `<stack_name>-<variant>`"
                     },
                     "target_dir": {
                         "type": "string",
@@ -50,6 +54,14 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     "no_install": {
                         "type": "boolean",
                         "description": "If true, skips running automatic package installation (bun install, uv sync, cargo check, etc.)"
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "description": "If true, overwrites existing user-modified files at the destination (default false preserves customized files)"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "If true, previews resolved dynamic versions and file changes without writing to disk"
                     }
                 },
                 "required": ["stack_name"]
@@ -63,7 +75,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                 "properties": {
                     "stack_name": {
                         "type": "string",
-                        "description": "Optional stack template name (defaults to stack configured in minikit.json / onpkg.json)"
+                        "description": "Optional stack template name (defaults to stack configured in minikit.json)"
                     },
                     "apply": {
                         "type": "boolean",
@@ -74,7 +86,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "kit_skill_list".to_string(),
-            description: "List all active workspace skills and the 14 built-in domain skills available for installation (React, Next.js, FastAPI, Flutter, Hono, Rust, Tailwind, MongoDB, Postgres, Prisma, Vite, Express, Frontend Design, UI/UX Pro Max).".to_string(),
+            description: "List all active workspace skills and built-in domain skills from the MiniVault catalog available for installation.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {}
@@ -110,7 +122,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "kit_info".to_string(),
-            description: "Query upstream registries (npm, PyPI, crates.io, pub.dev) for real-time package metadata, latest version, description, and repository URL.".to_string(),
+            description: "Query upstream registries (npm, PyPI, crates.io, pub.dev, Go proxy) for real-time package metadata, latest version, description, and repository URL.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -120,7 +132,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     },
                     "runtime": {
                         "type": "string",
-                        "description": "Optional ecosystem ('npm', 'pypi', 'cargo', 'pub'). Auto-detected from workspace if omitted."
+                        "description": "Optional ecosystem ('npm', 'pypi', 'cargo', 'pub', 'go'). Auto-detected from workspace if omitted."
                     }
                 },
                 "required": ["name"]
@@ -128,7 +140,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "kit_add".to_string(),
-            description: "Add a verified package to the workspace dependencies manifest (package.json, Cargo.toml, requirements.txt, pubspec.yaml) and sync minikit.json.".to_string(),
+            description: "Add a verified package to the workspace dependencies manifest (package.json, Cargo.toml, pyproject.toml, requirements.txt, pubspec.yaml, go.mod) and sync minikit.json.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -142,7 +154,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     },
                     "runtime": {
                         "type": "string",
-                        "description": "Optional ecosystem ('npm', 'pypi', 'cargo', 'pub'). Auto-detected if omitted."
+                        "description": "Optional ecosystem ('npm', 'pypi', 'cargo', 'pub', 'go'). Auto-detected if omitted."
                     },
                     "is_dev": {
                         "type": "boolean",
@@ -150,6 +162,14 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     }
                 },
                 "required": ["name"]
+            }),
+        },
+        ToolSchema {
+            name: "kit_outdated".to_string(),
+            description: "Audit workspace dependencies concurrently against live registries (npm, PyPI, crates.io, pub.dev, Go proxy) and report major, minor, and patch version drift.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {}
             }),
         },
         ToolSchema {
@@ -223,7 +243,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "kit_stack_snapshot".to_string(),
-            description: "Snapshot the current workspace or repository into a reusable MiniKit stack template JSON in `.minicode/stacks/<name>.json` (or globally in `~/.config/minicode/stacks/<name>.json`).".to_string(),
+            description: "Snapshot and export the current workspace or repository into a reusable MiniKit stack template JSON in `.minicode/stacks/<name>.json` (or globally in `~/.config/minicode/stacks/<name>.json`) for reuse via `kit_stack_add`.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -238,28 +258,6 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     "global": {
                         "type": "boolean",
                         "description": "If true, saves globally in ~/.config/minicode/stacks/ instead of local .minicode/stacks/"
-                    }
-                },
-                "required": ["name"]
-            }),
-        },
-        ToolSchema {
-            name: "kit_stack_export".to_string(),
-            description: "Export the current project as a reusable MiniKit starter template. Saves to `.minicode/stacks/<name>.json` (or globally in `~/.config/minicode/stacks/<name>.json`) so it can be reused in future projects via `kit_stack_add`.".to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Unique name for the exported template (e.g. 'saas-landing', 'fastapi-auth-starter')"
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "Human-readable description of the template architecture and features"
-                    },
-                    "global": {
-                        "type": "boolean",
-                        "description": "If true (recommended for reusable templates), saves globally to ~/.config/minicode/stacks/"
                     }
                 },
                 "required": ["name"]
@@ -281,7 +279,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "kit_remove".to_string(),
-            description: "Remove a package dependency from the project manifest (package.json, Cargo.toml, requirements.txt, pubspec.yaml) and update minikit.json.".to_string(),
+            description: "Remove a package dependency from the project manifest (package.json, Cargo.toml, pyproject.toml, requirements.txt, pubspec.yaml) and update minikit.json.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -299,7 +297,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "kit_block_list".to_string(),
-            description: "List all available modular architecture blocks (docker, github-ci, gitignore, editorconfig, healthcheck, tailwind) and custom workspace blocks.".to_string(),
+            description: "List all available modular architecture & Rust-tooling blocks (docker, github-ci, gitignore, editorconfig, healthcheck, tailwind, oxc, biome, pyrefly, ty, vitest, drizzle, prek, justfile) and custom workspace blocks.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {}
@@ -307,13 +305,13 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "kit_block_show".to_string(),
-            description: "Inspect the files, dependencies, and contents of a specific modular architecture block.".to_string(),
+            description: "Inspect the files, dependencies, and contents of a specific modular architecture or Rust-tooling block.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Name of the architecture block to inspect (e.g. 'docker', 'github-ci', 'gitignore', 'editorconfig', 'healthcheck', 'tailwind')"
+                        "description": "Name of the block to inspect (e.g. 'oxc', 'biome', 'pyrefly', 'ty', 'vitest', 'drizzle', 'prek', 'justfile', 'docker', 'github-ci', 'tailwind')"
                     }
                 },
                 "required": ["name"]
@@ -321,13 +319,13 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "kit_block_add".to_string(),
-            description: "Add a modular architecture block (docker, github-ci, gitignore, editorconfig, healthcheck, tailwind) into the project workspace with conflict detection.".to_string(),
+            description: "Add a modular architecture or Rust-tooling block (oxc, biome, pyrefly, ty, vitest, drizzle, prek, justfile, docker, github-ci, gitignore, editorconfig, healthcheck, tailwind) into the workspace with conflict detection.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Name of the architecture block to add (e.g. 'docker', 'github-ci', 'gitignore', 'editorconfig', 'healthcheck', 'tailwind')"
+                        "description": "Name of the block to add (e.g. 'oxc', 'biome', 'pyrefly', 'ty', 'vitest', 'drizzle', 'prek', 'justfile', 'docker', 'github-ci', 'tailwind')"
                     },
                     "force": {
                         "type": "boolean",
@@ -352,11 +350,11 @@ pub async fn dispatch(
     workspace_root: &Path,
 ) -> Option<Result<String>> {
     let res: Result<String> = match tool_name {
-        "kit_stack_list" | "minikit_stack_list" | "onpkg_stack_list" => {
+        "kit_stack_list" | "minikit_stack_list" => {
             let category = opt_str(args, "category");
             crate::tools::minikit::MiniKitService::list_stacks(workspace_root, category).await
         }
-        "kit_stack_show" | "minikit_stack_show" | "onpkg_stack_show" => {
+        "kit_stack_show" | "minikit_stack_show" => {
             async {
                 let stack_name =
                     require_str_with_aliases(args, STACK_NAME_ALIASES, "kit_stack_show")?;
@@ -364,26 +362,40 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_stack_add" | "minikit_stack_add" | "onpkg_stack_add" => {
+        "kit_stack_add" | "minikit_stack_add" => {
             async {
-                let stack_name =
+                let raw_stack_name =
                     require_str_with_aliases(args, STACK_NAME_ALIASES, "kit_stack_add")?;
-                let target_dir = opt_path(args).or_else(|| opt_str(args, "target_dir"));
+                let effective_stack = match opt_str(args, "variant") {
+                    Some(v) if !v.trim().is_empty() => {
+                        format!("{}-{}", raw_stack_name.trim(), v.trim())
+                    }
+                    _ => raw_stack_name.to_string(),
+                };
+                let target_dir = opt_path(args)
+                    .or_else(|| opt_str(args, "target_dir"))
+                    .or_else(|| opt_str(args, "dir"));
                 let no_install = opt_bool(args, "no_install", false);
-                let res = crate::tools::minikit::MiniKitService::add_stack(
+                let force = opt_bool(args, "force", false);
+                let dry_run = opt_bool(args, "dry_run", false);
+                let res = crate::tools::minikit::MiniKitService::add_stack_with_options(
                     workspace_root,
-                    stack_name,
+                    &effective_stack,
                     target_dir,
                     no_install,
+                    force,
+                    dry_run,
                 )
                 .await?;
-                crate::context::working_memory::WorkingMemory::new(workspace_root)
-                    .reconcile_stack_choice(stack_name);
+                if !dry_run {
+                    crate::context::working_memory::WorkingMemory::new(workspace_root)
+                        .reconcile_stack_choice(&effective_stack);
+                }
                 Ok(res)
             }
             .await
         }
-        "kit_stack_new" | "minikit_stack_new" | "onpkg_stack_new" => {
+        "kit_stack_new" | "minikit_stack_new" => {
             async {
                 let name = require_str_with_aliases(args, NAME_STACK_ALIASES, "kit_stack_new")?;
                 let runtime = opt_str(args, "runtime").unwrap_or("bun");
@@ -398,7 +410,7 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_stack_remove" | "minikit_stack_remove" | "onpkg_stack_remove" => {
+        "kit_stack_remove" | "minikit_stack_remove" => {
             async {
                 let name = require_str_with_aliases(args, NAME_STACK_ALIASES, "kit_stack_remove")?;
                 let global = opt_bool(args, "global", false);
@@ -411,7 +423,7 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_stack_reset" | "minikit_stack_reset" | "onpkg_stack_reset" => {
+        "kit_stack_reset" | "minikit_stack_reset" => {
             let stack_name = opt_str(args, "stack_name")
                 .or_else(|| opt_str(args, "name"))
                 .or_else(|| opt_str(args, "stack"));
@@ -419,10 +431,8 @@ pub async fn dispatch(
         }
         "kit_stack_snapshot"
         | "minikit_stack_snapshot"
-        | "onpkg_stack_snapshot"
         | "kit_stack_export"
-        | "minikit_stack_export"
-        | "onpkg_stack_export" => {
+        | "minikit_stack_export" => {
             async {
                 let name =
                     require_str_with_aliases(args, NAME_STACK_ALIASES, "kit_stack_snapshot")?;
@@ -438,16 +448,16 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_stack_diff" | "minikit_stack_diff" | "onpkg_stack_diff" => {
+        "kit_stack_diff" | "minikit_stack_diff" => {
             let stack_name = opt_str(args, "stack_name").or_else(|| opt_str(args, "name"));
             let apply = opt_bool(args, "apply", false);
             crate::tools::minikit::MiniKitService::diff_stack(workspace_root, stack_name, apply)
                 .await
         }
-        "kit_skill_list" | "minikit_skill_list" | "onpkg_skill_list" => {
+        "kit_skill_list" | "minikit_skill_list" => {
             crate::tools::minikit::MiniKitService::list_skills(workspace_root).await
         }
-        "kit_skill_show" | "minikit_skill_show" | "onpkg_skill_show" => {
+        "kit_skill_show" | "minikit_skill_show" => {
             async {
                 let skill_name =
                     require_str_with_aliases(args, SKILL_NAME_ALIASES, "kit_skill_show")?;
@@ -455,7 +465,7 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_skill_install" | "minikit_skill_install" | "onpkg_skill_install" => {
+        "kit_skill_install" | "minikit_skill_install" => {
             async {
                 let skill_name =
                     require_str_with_aliases(args, SKILL_NAME_ALIASES, "kit_skill_install")?;
@@ -464,7 +474,7 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_skill_remove" | "minikit_skill_remove" | "onpkg_skill_remove" => {
+        "kit_skill_remove" | "minikit_skill_remove" => {
             async {
                 let skill_name =
                     require_str_with_aliases(args, SKILL_NAME_ALIASES, "kit_skill_remove")?;
@@ -473,7 +483,7 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_info" | "kit_pkg_info" | "minikit_info" | "minikit_pkg_info" | "onpkg_pkg_info" => {
+        "kit_info" | "kit_pkg_info" | "minikit_info" | "minikit_pkg_info" => {
             async {
                 let name = require_str_with_aliases(args, PKG_NAME_ALIASES, "kit_info")?;
                 let runtime = opt_str(args, "runtime");
@@ -489,7 +499,7 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_add" | "kit_pkg_add" | "minikit_add" | "minikit_pkg_add" | "onpkg_pkg_add" => {
+        "kit_add" | "kit_pkg_add" | "minikit_add" | "minikit_pkg_add" => {
             async {
                 let name = require_str_with_aliases(args, PKG_NAME_ALIASES, "kit_add")?;
                 let version = opt_str(args, "version");
@@ -502,8 +512,10 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_remove" | "kit_pkg_remove" | "minikit_remove" | "minikit_pkg_remove"
-        | "onpkg_pkg_remove" | "onpkg_pkg_rm" => {
+        "kit_outdated" | "kit_pkg_outdated" | "minikit_outdated" | "minikit_pkg_outdated" => {
+            crate::tools::minikit::MiniKitService::outdated_packages(workspace_root).await
+        }
+        "kit_remove" | "kit_pkg_remove" | "minikit_remove" | "minikit_pkg_remove" => {
             async {
                 let name = require_str_with_aliases(args, PKG_NAME_ALIASES, "kit_remove")?;
                 let runtime = opt_str(args, "runtime");
@@ -512,23 +524,23 @@ pub async fn dispatch(
             }
             .await
         }
-        "kit_sync" | "minikit_sync" | "onpkg_sync" => {
+        "kit_sync" | "minikit_sync" => {
             crate::tools::minikit::MiniKitService::sync_project(workspace_root).await
         }
-        "kit_doctor" | "minikit_doctor" | "onpkg_doctor" => {
+        "kit_doctor" | "minikit_doctor" => {
             crate::tools::minikit::MiniKitService::run_doctor(workspace_root).await
         }
-        "kit_block_list" | "minikit_block_list" | "onpkg_block_list" => {
+        "kit_block_list" | "minikit_block_list" => {
             crate::tools::minikit::MiniKitService::list_blocks(workspace_root).await
         }
-        "kit_block_show" | "minikit_block_show" | "onpkg_block_show" => {
+        "kit_block_show" | "minikit_block_show" => {
             async {
                 let name = require_str_with_aliases(args, BLOCK_NAME_ALIASES, "kit_block_show")?;
                 crate::tools::minikit::MiniKitService::show_block(workspace_root, name).await
             }
             .await
         }
-        "kit_block_add" | "minikit_block_add" | "onpkg_block_add" => {
+        "kit_block_add" | "minikit_block_add" => {
             async {
                 let name = require_str_with_aliases(args, BLOCK_NAME_ALIASES, "kit_block_add")?;
                 let force = opt_bool(args, "force", false);

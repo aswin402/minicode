@@ -74,7 +74,7 @@ impl StackDiffResult {
     }
 }
 
-/// Helper for loading and evaluating .minikitignore / .onpkgignore file patterns.
+/// Helper for loading and evaluating `.minikitignore` file patterns.
 #[derive(Debug, Clone, Default)]
 pub struct MiniKitIgnore {
     pub patterns: Vec<String>,
@@ -83,20 +83,14 @@ pub struct MiniKitIgnore {
 impl MiniKitIgnore {
     pub fn load_from_workspace(workspace_root: &Path) -> Self {
         let mut patterns = Vec::new();
-        for ignore_name in &[
-            crate::constants::MINIKIT_IGNORE_FILE,
-            crate::constants::ONPKG_IGNORE_FILE,
-        ] {
-            let path = workspace_root.join(ignore_name);
-            if path.exists() {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    for line in content.lines() {
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() && !trimmed.starts_with('#') {
-                            patterns.push(trimmed.trim_start_matches("./").to_string());
-                        }
+        let path = workspace_root.join(crate::constants::MINIKIT_IGNORE_FILE);
+        if path.exists() {
+            if let Ok(content) = fs::read_to_string(&path) {
+                for line in content.lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                        patterns.push(trimmed.trim_start_matches("./").to_string());
                     }
-                    break;
                 }
             }
         }
@@ -144,7 +138,7 @@ pub fn diff_stack(
                 None => {
                     return Err(ToolError::InvalidArguments {
                         name: "kit_stack_diff".to_string(),
-                        reason: "No stack name provided and minikit.json / minicode.json / onpkg.json not found in workspace."
+                        reason: "No stack name provided and minikit.json / minicode.json not found in workspace."
                             .to_string(),
                     }
                     .into());
@@ -180,10 +174,11 @@ pub fn diff_stack(
 
     let stack = MiniKitScaffolder::find_stack_in_workspace(workspace_root, &stack_name)
         .ok_or_else(|| {
-            let available: Vec<String> = MiniKitScaffolder::get_all_stacks()
-                .into_iter()
-                .map(|s| s.name)
-                .collect();
+            let available: Vec<String> =
+                MiniKitScaffolder::get_all_stacks_for(Some(workspace_root))
+                    .into_iter()
+                    .map(|s| s.name)
+                    .collect();
             ToolError::InvalidArguments {
                 name: "kit_stack_diff".to_string(),
                 reason: format!(
@@ -202,18 +197,26 @@ pub fn diff_stack(
     let mut intact_files_count = 0;
     let total_files_count = stack.files.len();
 
+    let project_name = workspace_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("app");
+
     for file in &stack.files {
-        if ignore.is_ignored(&file.path) {
-            ignored_files.push(file.path.clone());
+        let rel_path =
+            super::versions::ScaffoldRenderContext::render_rel_path(&file.path, project_name);
+        if ignore.is_ignored(&rel_path) {
+            ignored_files.push(rel_path);
             continue;
         }
 
-        let target_path = workspace_root.join(&file.path);
+        let target_path =
+            super::validate_template_rel_path(workspace_root, &rel_path, "kit_stack_diff")?;
 
         let meta = match fs::metadata(&target_path) {
             Ok(m) => m,
             Err(_) => {
-                missing_files.push(file.path.clone());
+                missing_files.push(rel_path.clone());
                 if apply {
                     if let Some(parent) = target_path.parent() {
                         fs::create_dir_all(parent).ok();
@@ -223,7 +226,7 @@ pub fn diff_stack(
                         None => fs::write(&target_path, &file.content),
                     };
                     if write_res.is_ok() {
-                        restored_files.push(file.path.clone());
+                        restored_files.push(rel_path);
                     }
                 }
                 continue;
@@ -250,25 +253,46 @@ pub fn diff_stack(
             continue;
         }
 
-        // Check text file
+        // Check text file (CRLF-normalized comparison + real unified diff hunks)
         if let Ok(current_text) = fs::read_to_string(&target_path) {
-            if meta.len() == file.content.len() as u64 && current_text == file.content {
+            let norm_expected = file.content.replace("\r\n", "\n");
+            let norm_current = current_text.replace("\r\n", "\n");
+            if norm_current == norm_expected {
                 intact_files_count += 1;
             } else {
-                let text_diff = TextDiff::from_lines(&file.content, &current_text);
+                let text_diff = TextDiff::from_lines(&norm_expected, &norm_current);
                 let mut diff_str = String::new();
-                for change in text_diff.iter_all_changes().take(30) {
-                    let sign = match change.tag() {
-                        ChangeTag::Delete => "-",
-                        ChangeTag::Insert => "+",
-                        ChangeTag::Equal => " ",
-                    };
-                    diff_str.push_str(&format!("{}{}", sign, change));
+                let mut emitted_lines = 0usize;
+                for group in text_diff.grouped_ops(2) {
+                    if emitted_lines >= 40 {
+                        diff_str.push_str("... (additional diff hunks omitted)\n");
+                        break;
+                    }
+                    for op in group {
+                        for change in text_diff.iter_changes(&op) {
+                            let sign = match change.tag() {
+                                ChangeTag::Delete => "-",
+                                ChangeTag::Insert => "+",
+                                ChangeTag::Equal => " ",
+                            };
+                            diff_str.push_str(&format!("{}{}", sign, change));
+                            emitted_lines += 1;
+                            if emitted_lines >= 40 {
+                                break;
+                            }
+                        }
+                        if emitted_lines >= 40 {
+                            break;
+                        }
+                    }
                 }
                 modified_files.push((file.path.clone(), diff_str.trim_end().to_string()));
             }
         } else {
-            missing_files.push(file.path.clone());
+            modified_files.push((
+                file.path.clone(),
+                "(File exists on disk but is non-UTF-8 or unreadable)".to_string(),
+            ));
         }
     }
 
@@ -291,21 +315,25 @@ mod tests {
     #[test]
     fn test_diff_stack_detects_missing_and_apply() {
         let temp = TempDir::new().unwrap();
+        let expected_count = MiniKitScaffolder::find_stack("hono-api")
+            .unwrap()
+            .files
+            .len();
 
         // 1. Initially missing all files
         let res = diff_stack(temp.path(), Some("hono-api"), false).unwrap();
-        assert!(!res.missing_files.is_empty());
+        assert_eq!(res.missing_files.len(), expected_count);
         assert_eq!(res.restored_files.len(), 0);
 
         // 2. With apply = true, missing files are restored
         let res_apply = diff_stack(temp.path(), Some("hono-api"), true).unwrap();
-        assert_eq!(res_apply.restored_files.len(), 4);
+        assert_eq!(res_apply.restored_files.len(), expected_count);
         assert!(temp.path().join("package.json").exists());
         assert!(temp.path().join("src/server.ts").exists());
 
         // 3. Re-running without apply now shows intact
         let res_after = diff_stack(temp.path(), Some("hono-api"), false).unwrap();
-        assert_eq!(res_after.intact_files_count, 4);
+        assert_eq!(res_after.intact_files_count, expected_count);
         assert_eq!(res_after.missing_files.len(), 0);
     }
 

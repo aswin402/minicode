@@ -32,11 +32,11 @@ fn test_intent_matcher_direct_slash_commands() {
 #[test]
 fn test_intent_matcher_natural_language_scaffolding() {
     let queries = [
-        "scaffold a nextjs stack with onpkg",
+        "scaffold a nextjs stack with minikit",
         "scaffold a react vite app",
         "create a fastapi stack",
         "bootstrap hono project",
-        "onpkg stack add flutter",
+        "minikit stack add flutter",
     ];
 
     for q in queries {

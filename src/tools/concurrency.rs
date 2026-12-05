@@ -153,28 +153,47 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "browser_interact" | "flutter_debug" => ToolSafetyLevel::Mutating,
 
         // MiniKit Scaffolding, Package & Skill Tools
-        "kit_stack_list" | "kit_stack_show" | "kit_skill_list" | "kit_skill_show" | "kit_info"
-        | "kit_doctor" | "kit_block_list" | "minikit_block_list" | "onpkg_block_list"
-        | "minikit_stack_list" | "minikit_stack_show" | "minikit_skill_list"
-        | "minikit_skill_show" | "minikit_info" | "minikit_pkg_info" | "minikit_doctor"
-        | "onpkg_stack_list" | "onpkg_stack_show" | "onpkg_skill_list" | "onpkg_skill_show"
-        | "onpkg_pkg_info" | "onpkg_doctor" => ToolSafetyLevel::ReadOnly,
+        "kit_stack_list"
+        | "kit_stack_show"
+        | "kit_skill_list"
+        | "kit_skill_show"
+        | "kit_info"
+        | "kit_pkg_info"
+        | "kit_outdated"
+        | "kit_pkg_outdated"
+        | "kit_doctor"
+        | "kit_block_list"
+        | "kit_block_show"
+        | "minikit_block_list"
+        | "minikit_block_show"
+        | "minikit_stack_list"
+        | "minikit_stack_show"
+        | "minikit_skill_list"
+        | "minikit_skill_show"
+        | "minikit_info"
+        | "minikit_pkg_info"
+        | "minikit_outdated"
+        | "minikit_pkg_outdated"
+        | "minikit_doctor" => ToolSafetyLevel::ReadOnly,
 
         "kit_stack_add"
         | "kit_stack_new"
         | "kit_stack_remove"
+        | "kit_stack_reset"
         | "kit_stack_diff"
         | "kit_block_add"
         | "minikit_block_add"
-        | "onpkg_block_add"
         | "kit_skill_install"
         | "kit_skill_remove"
         | "kit_add"
+        | "kit_pkg_add"
         | "kit_remove"
+        | "kit_pkg_remove"
         | "kit_sync"
         | "minikit_stack_add"
         | "minikit_stack_new"
         | "minikit_stack_remove"
+        | "minikit_stack_reset"
         | "minikit_stack_diff"
         | "minikit_skill_install"
         | "minikit_skill_remove"
@@ -183,21 +202,10 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "minikit_remove"
         | "minikit_pkg_remove"
         | "minikit_sync"
-        | "onpkg_stack_add"
-        | "onpkg_stack_new"
-        | "onpkg_stack_remove"
-        | "onpkg_stack_diff"
-        | "onpkg_skill_install"
-        | "onpkg_skill_remove"
-        | "onpkg_pkg_add"
-        | "onpkg_pkg_remove"
         | "kit_stack_snapshot"
         | "minikit_stack_snapshot"
-        | "onpkg_stack_snapshot"
         | "kit_stack_export"
-        | "minikit_stack_export"
-        | "onpkg_stack_export"
-        | "onpkg_sync" => ToolSafetyLevel::Mutating,
+        | "minikit_stack_export" => ToolSafetyLevel::Mutating,
 
         // Multi-Agent & Reasoning Inspection
         "explore_hypotheses"
@@ -420,6 +428,9 @@ impl ToolCapabilities {
     pub const CONTENT_READER: u16 = 1 << 4;
     pub const CONTROL_BARRIER: u16 = 1 << 5;
     pub const SUBAGENT_DISPATCH: u16 = 1 << 6;
+    pub const SKILL_LOADER: u16 = 1 << 7;
+    pub const SKILL_UNLOADER: u16 = 1 << 8;
+    pub const PHASE_BOUNDARY: u16 = 1 << 9;
 
     #[inline]
     #[must_use]
@@ -443,6 +454,24 @@ impl ToolCapabilities {
     #[must_use]
     pub const fn is_content_reader(self) -> bool {
         self.has(Self::CONTENT_READER)
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_skill_loader(self) -> bool {
+        self.has(Self::SKILL_LOADER)
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_skill_unloader(self) -> bool {
+        self.has(Self::SKILL_UNLOADER)
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn is_phase_boundary(self) -> bool {
+        self.has(Self::PHASE_BOUNDARY)
     }
 }
 
@@ -482,6 +511,23 @@ pub fn tool_capabilities(name: &str) -> ToolCapabilities {
     }
     if is_subagent_dispatch_tool(canonical) {
         bits |= ToolCapabilities::SUBAGENT_DISPATCH;
+    }
+    if matches!(
+        canonical,
+        "vault_show" | "vault_load" | "kit_skill_show" | "kit_skill_install"
+    ) {
+        bits |= ToolCapabilities::SKILL_LOADER;
+    }
+    if matches!(
+        canonical,
+        "vault_unload" | "vault_delete" | "kit_skill_remove"
+    ) {
+        bits |= ToolCapabilities::SKILL_UNLOADER;
+    }
+    if (bits & ToolCapabilities::VERIFICATION) != 0
+        || matches!(canonical, "update_progress" | "archive_plan" | "git_commit")
+    {
+        bits |= ToolCapabilities::PHASE_BOUNDARY;
     }
     ToolCapabilities(bits)
 }

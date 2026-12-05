@@ -327,10 +327,39 @@ impl WorkingMemory {
         )
     }
 
-    /// Checks whether a candidate file exists on disk with non-empty, non-starter-template content.
+    /// Returns `true` when `path` already existed before the active plan began and its byte length
+    /// and content hash are still unchanged since plan initialization (preventing brownfield plans
+    /// from cascade-completing unedited pre-existing components).
+    pub(crate) fn is_unmodified_pre_plan_file(&self, path: &Path) -> bool {
+        let baseline_path = self.baseline_files_path();
+        if !baseline_path.is_file() {
+            return false;
+        }
+        let Ok(rel) = path.strip_prefix(&self.workspace_root) else {
+            return false;
+        };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let Ok(raw) = fs::read_to_string(&baseline_path) else {
+            return false;
+        };
+        let Ok(map) = serde_json::from_str::<std::collections::BTreeMap<String, (u64, u64)>>(&raw)
+        else {
+            return false;
+        };
+        let Some(&(base_len, base_hash)) = map.get(&rel_str) else {
+            return false;
+        };
+        let Ok(bytes) = fs::read(path) else {
+            return false;
+        };
+        bytes.len() as u64 == base_len && Self::fnv1a_64(&bytes) == base_hash
+    }
+
+    /// Checks whether a candidate file exists on disk with non-empty, non-starter-template content
+    /// and (for brownfield plans) has actually been created or modified since the plan began.
     pub(super) fn is_candidate_completed_on_disk(&self, candidate: &str) -> bool {
         self.resolve_candidate_on_disk(candidate)
-            .map(|p| !self.is_unmodified_scaffold_file(&p))
+            .map(|p| !self.is_unmodified_scaffold_file(&p) && !self.is_unmodified_pre_plan_file(&p))
             .unwrap_or(false)
     }
 
@@ -796,7 +825,7 @@ impl WorkingMemory {
             if !fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false) {
                 continue;
             }
-            if self.is_unmodified_scaffold_file(path) {
+            if self.is_unmodified_scaffold_file(path) || self.is_unmodified_pre_plan_file(path) {
                 continue;
             }
             let Ok(rel) = path.strip_prefix(&self.workspace_root) else {
@@ -1085,7 +1114,6 @@ impl WorkingMemory {
                     | "node_modules"
                     | "__pycache__"
                     | "minikit_docs"
-                    | "onpkg_docs"
                     | "task_plan"
                     | "auto_skills"
                     | "skill_telemetry"
@@ -2353,7 +2381,6 @@ impl WorkingMemory {
                 || rel.starts_with(".minicode/")
                 || rel.contains("/.minicode/")
                 || rel.starts_with("minikit_docs/")
-                || rel.starts_with("onpkg_docs/")
                 || rel.starts_with("screenshots/")
             {
                 return None;
@@ -2766,11 +2793,9 @@ impl WorkingMemory {
 
         // Immediate scaffold substep / step completion when `kit_stack_add` succeeds and the
         // project manifest is present on disk (e.g. `"Run kit_stack_add stack_name=react-vite"`).
-        if matches!(
-            tool_name,
-            "kit_stack_add" | "minikit_stack_add" | "onpkg_stack_add"
-        ) && crate::agent::orchestrator::WorkflowRouter::project_manifest(&self.workspace_root)
-            .is_some()
+        if matches!(tool_name, "kit_stack_add" | "minikit_stack_add")
+            && crate::agent::orchestrator::WorkflowRouter::project_manifest(&self.workspace_root)
+                .is_some()
         {
             let tasks = self.read_parsed_tasks();
             if let Some(active_idx) = tasks
@@ -2782,7 +2807,7 @@ impl WorkingMemory {
                 let is_pure_scaffold_step = Self::extract_candidate_files(active_title).is_empty()
                     && !Self::step_requires_runtime_verification(active_title)
                     && (lower.contains("kit_stack_add")
-                        || lower.contains("onpkg")
+                        || lower.contains("minikit")
                         || (active_idx == 0
                             && !Self::task_declares_verifiable_deliverables(active_title)
                             && self.is_step_deliverables_satisfied_on_disk(active_idx, &tasks)));
@@ -4687,7 +4712,7 @@ impl WorkingMemory {
         if candidates.is_empty()
             && !Self::step_requires_runtime_verification(&task.title)
             && !Self::is_remediation_fix_step(&task.title)
-            && (lower_title.contains("kit_stack_add") || lower_title.contains("onpkg stack add"))
+            && (lower_title.contains("kit_stack_add") || lower_title.contains("minikit stack add"))
             && crate::agent::orchestrator::WorkflowRouter::project_manifest(&self.workspace_root)
                 .is_some()
         {

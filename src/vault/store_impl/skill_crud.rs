@@ -395,7 +395,7 @@ impl VaultStore {
     }
 
     /// Unloads/removes a skill from the active Project workspace (including `.minicode/skills/`,
-    /// legacy `.skills/`, `minikit_docs`/`onpkg_docs/skills/`, `minikit.json` manifest, and
+    /// legacy `.skills/`, `minikit_docs/skills/`, `minikit.json` manifest, and
     /// `auto_skills.json`), recording an unload suppression so auto-sync does not immediately re-pin it.
     pub fn unload_from_project(&self, name: &str) -> Result<()> {
         let clean = sanitize_skill_name(name);
@@ -967,10 +967,10 @@ impl VaultStore {
         self.create_skill_from_frontmatter(target_scope, fm, &instructions)
     }
 
-    /// Resolves `active_skills` list from `minikit.json` or `onpkg.json`.
+    /// Resolves `active_skills` list from `minikit.json` or `minicode.json`.
     pub fn get_manifest_active_skills(&self) -> Vec<String> {
         let mut list = Vec::new();
-        for fname in &["minikit.json", "onpkg.json"] {
+        for fname in &["minikit.json", "minicode.json"] {
             let manifest_path = self.workspace_root.join(fname);
             if let Ok(content) = fs::read_to_string(&manifest_path) {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
@@ -994,7 +994,7 @@ impl VaultStore {
     where
         F: FnOnce(&mut Vec<serde_json::Value>) -> bool,
     {
-        let manifest_file = ["minikit.json", "onpkg.json"]
+        let manifest_file = ["minikit.json", "minicode.json"]
             .into_iter()
             .map(|name| self.workspace_root.join(name))
             .find(|p| p.exists());

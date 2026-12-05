@@ -49,9 +49,9 @@ async fn test_intent_classifier_domain_detection() {
         IntentClassifier::detect("what is the blast radius and callers of this function?");
     assert!(graph_intent.contains(&ToolCategory::Codegraph));
 
-    // 5. Onpkg intent
-    let onpkg_intent = IntentClassifier::detect("scaffold a new stack with onpkg template");
-    assert!(onpkg_intent.contains(&ToolCategory::MiniKit));
+    // 5. MiniKit intent
+    let minikit_intent = IntentClassifier::detect("scaffold a new stack with minikit template");
+    assert!(minikit_intent.contains(&ToolCategory::MiniKit));
 
     // 6. Multi-agent intent
     let agent_intent = IntentClassifier::detect("delegate this subtask to a subagent swarm");

@@ -42,6 +42,8 @@ pub struct AgentLoop {
     mcp_client: McpClientManager,
     /// Composable middleware pipeline applied to every tool result.
     tool_pipeline: crate::tools::middleware::ToolPipeline,
+    /// Typed autonomous lifecycle bus (`PreCompact`, `PostCompact`, `PhaseCompleted`).
+    pub(super) lifecycle_bus: crate::agent::lifecycle::LifecycleBus,
     messages: Vec<Message>,
     current_turn_id: usize,
     /// In-flight approval requests: tool_id → oneshot responder.
@@ -218,6 +220,7 @@ impl AgentLoop {
             backup_manager: BackupManager::new(workspace_root),
             mcp_client,
             tool_pipeline: crate::tools::middleware::ToolPipeline::default(),
+            lifecycle_bus: crate::agent::lifecycle::LifecycleBus::with_defaults(),
             messages: Vec::new(),
             current_turn_id: 0,
             pending_approvals: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -654,10 +657,22 @@ impl AgentLoop {
         let mut active_mcp_servers = self.session_active_mcp_servers.clone();
         let mut active_tool_names = self.session_active_tool_names.clone();
 
-        // Idempotent initialization of MCP client
+        // Idempotent initialization of MCP client (includes autonomous Runtime MCP Shield audit)
         if !self.mcp_client.is_initialized() {
             if let Err(e) = self.mcp_client.init_from_config(&self.config.mcp).await {
                 tracing::warn!("Failed to initialize MCP client: {}", e);
+            } else {
+                let shield = self.mcp_client.shield_report().await;
+                if shield.tools_quarantined > 0 || !shield.findings.is_empty() {
+                    tracing::warn!(
+                        servers = shield.servers_audited,
+                        allowed = shield.tools_allowed,
+                        warned = shield.tools_warned,
+                        quarantined = shield.tools_quarantined,
+                        findings = shield.findings.len(),
+                        "MCP Shield audit summary on session startup"
+                    );
+                }
             }
         }
         let mcp_tools_by_server = self.mcp_client.get_tools_by_server().await;
@@ -1132,6 +1147,7 @@ impl AgentLoop {
         };
         let mut iteration = 0;
         let mut heal_attempts = 0;
+        let mut fresh_critic_ran_this_turn = false;
         let mut harvested_recoveries_this_turn = false;
         let mut verification_passed: Option<bool> = None;
         let mut last_verification_failure: Option<(String, String)> = None;
@@ -2822,14 +2838,16 @@ impl AgentLoop {
                         heal_attempts += 1;
                         self.turn_mistake_tracker.begin_barrier_heal_cycle();
                         if heal_attempts >= crate::constants::VERIFICATION_MAX_ATTEMPTS {
+                            let vault_store =
+                                crate::vault::store::VaultStore::new(&self.workspace_root);
                             if !self.session_active_skills.is_empty() {
-                                crate::vault::store::VaultStore::new(&self.workspace_root)
-                                    .record_skill_verification_outcome(
-                                        &self.session_active_skills,
-                                        false,
-                                        heal_attempts,
-                                    );
+                                vault_store.record_skill_verification_outcome(
+                                    &self.session_active_skills,
+                                    false,
+                                    heal_attempts,
+                                );
                             }
+                            vault_store.record_gotcha_verification_outcome(&files_to_verify, false);
                             tracing::warn!(
                                 "Pre-completion verification barrier failed after {} attempts. Preserving workspace changes and committing transaction snapshot.",
                                 heal_attempts
@@ -2934,15 +2952,17 @@ impl AgentLoop {
                         let _reconciled = wm.reconcile_workspace_tasks(&turn_files_modified);
                         self.emit_current_plan(Some(turn_id), &event_sender);
 
-                        // Record empirical skill verification outcome (`first_pass` vs `after_heal`)
+                        // Record empirical skill & instinct verification outcome (`first_pass` vs `after_heal`)
+                        let vault_store =
+                            crate::vault::store::VaultStore::new(&self.workspace_root);
                         if !self.session_active_skills.is_empty() {
-                            crate::vault::store::VaultStore::new(&self.workspace_root)
-                                .record_skill_verification_outcome(
-                                    &self.session_active_skills,
-                                    true,
-                                    heal_attempts,
-                                );
+                            vault_store.record_skill_verification_outcome(
+                                &self.session_active_skills,
+                                true,
+                                heal_attempts,
+                            );
                         }
+                        vault_store.record_gotcha_verification_outcome(&files_to_verify, true);
 
                         // Autonomous Continual Learning & Skill Harvesting (Zero `/commands`):
                         // Distills both Verification Barrier heals (with actual diff deltas) and
@@ -2958,6 +2978,73 @@ impl AgentLoop {
                                 &self.turn_mistake_tracker,
                             );
                             harvested_recoveries_this_turn = true;
+                        }
+
+                        // Autonomous Fresh-Context Independent Critic Review (Zero `/commands`, Zero Regex):
+                        // For high-blast-radius changes (computed from diff geometry + CodeGraph communities/flows),
+                        // run a single zero-history semantic review pass to catch logic/security regressions
+                        // before completing the turn.
+                        if !fresh_critic_ran_this_turn
+                            && !crate::agent::subagent::is_inside_minipub()
+                            && !matches!(self.provider.name(), "mock" | "unconfigured")
+                        {
+                            let redacted_diff =
+                                crate::agent::critic::FreshContextCritic::capture_redacted_diff(
+                                    &self.workspace_root,
+                                    &files_to_verify,
+                                )
+                                .await;
+                            let risk = crate::agent::critic::ChangeRiskProfile::assess(
+                                &self.workspace_root,
+                                &files_to_verify,
+                                &redacted_diff,
+                            );
+                            if risk.should_trigger_fresh_review() {
+                                fresh_critic_ran_this_turn = true;
+                                let goal_text =
+                                    self.last_human_prompt.as_deref().unwrap_or(user_prompt);
+                                if let Some(review) =
+                                    crate::agent::critic::FreshContextCritic::review(
+                                        self.provider.as_ref(),
+                                        &self.config.provider.model,
+                                        goal_text,
+                                        &files_to_verify,
+                                        &risk,
+                                        &redacted_diff,
+                                    )
+                                    .await
+                                {
+                                    if review.is_blocking() {
+                                        let critic_feedback =
+                                            review.format_remediation_prompt(&risk);
+                                        tracing::warn!(
+                                            score = risk.structural_score,
+                                            blocking = review.blocking_issues.len(),
+                                            "Fresh-context critic flagged blocking issue(s); returning to author loop"
+                                        );
+                                        let critic_event = AgentEvent::ToolResult {
+                                            turn_id,
+                                            tool_id: format!("fresh_context_critic_{turn_id}"),
+                                            tool: "fresh_context_critic".to_string(),
+                                            success: false,
+                                            output: critic_feedback.clone(),
+                                            duration_ms: 50,
+                                        };
+                                        let _ = event_sender.send(critic_event);
+                                        let clean_text = crate::agent::prompt::strip_thought_blocks(
+                                            &iteration_text,
+                                        );
+                                        self.messages.push(Message::assistant(clean_text));
+                                        self.messages.push(Message::user(critic_feedback));
+                                        continue;
+                                    }
+                                    tracing::info!(
+                                        score = risk.structural_score,
+                                        summary = %review.summary,
+                                        "Fresh-context critic approved substantial change"
+                                    );
+                                }
+                            }
                         }
                     }
                 } else if !turn_files_modified.is_empty()

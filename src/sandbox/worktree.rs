@@ -113,8 +113,6 @@ impl GitWorktreeManager {
         ".env",
         "minikit.json",
         "minikit_docs",
-        "onpkg.json",
-        "onpkg_docs",
         "screenshots",
     ];
 
@@ -367,8 +365,6 @@ impl GitWorktreeManager {
                 ".minicode",
                 "minikit.json",
                 "minikit_docs",
-                "onpkg.json",
-                "onpkg_docs",
                 "screenshots",
             ])
             .current_dir(worktree_path)

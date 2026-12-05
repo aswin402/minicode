@@ -12,13 +12,15 @@
 //!
 //! Computes all 6 NVIDIA SkillEvaluator dimensions (`goal_accuracy`, `skill_execution`,
 //! `behavior_check`, `skill_efficiency`, `token_efficiency`, `security`), the exact unbiased
-//! `pass@k` estimator $1 - \binom{n-c}{k}/\binom{n}{k}$, and typed [`LiftVerdict`].
+//! `pass@k` capability estimator $1 - \binom{n-c}{k}/\binom{n}{k}$, the `pass^k` consistency
+//! estimator $(c/n)^k$, and typed [`LiftVerdict`].
 
 use crate::agent::provider::{CompletionOptions, Provider, StreamChunk};
 use crate::agent::subagent::types::{SubagentConfig, SubagentRole};
 use crate::agent::subagent::worker::SubagentWorker;
 use crate::agent::types::Message;
 use crate::constants::SKILL_EVAL_LIFT_THRESHOLD;
+use crate::vault::evaluator::stats::{compute_lift_statistics, LiftStatistics};
 use crate::vault::models::{format_skill_markdown, sanitize_skill_name, VaultSkill};
 use crate::vault::ranking::tokenize_with_stems;
 use serde::{Deserialize, Serialize};
@@ -126,6 +128,10 @@ pub struct TaskLiftOutcome {
     pub treatment_passes: usize,
     pub baseline_pass_at_k: f64,
     pub treatment_pass_at_k: f64,
+    #[serde(default)]
+    pub baseline_pass_pow_k: f64,
+    #[serde(default)]
+    pub treatment_pass_pow_k: f64,
     pub baseline_composite: f64,
     pub treatment_composite: f64,
     pub skill_lift: f64,
@@ -141,10 +147,16 @@ pub struct Tier3LiftReport {
     pub tasks_evaluated: usize,
     pub baseline_pass_at_k: f64,
     pub treatment_pass_at_k: f64,
+    #[serde(default)]
+    pub baseline_pass_pow_k: f64,
+    #[serde(default)]
+    pub treatment_pass_pow_k: f64,
     pub mean_baseline_composite: f64,
     pub mean_treatment_composite: f64,
     pub composite_skill_lift: f64,
     pub verdict: LiftVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statistics: Option<LiftStatistics>,
     pub task_outcomes: Vec<TaskLiftOutcome>,
 }
 
@@ -186,7 +198,7 @@ pub fn load_eval_suite_in_dir(dir: &Path) -> Option<SkillEvalSuite> {
     None
 }
 
-/// Exact unbiased Chen et al. `pass@k` estimator:
+/// Exact unbiased Chen et al. `pass@k` capability estimator:
 /// $1 - \prod_{i=0}^{k-1} \frac{n - c - i}{n - i}$ (equals `1.0` when $n - c < k$).
 #[must_use]
 pub fn compute_pass_at_k(n: usize, c: usize, k: usize) -> f64 {
@@ -202,6 +214,22 @@ pub fn compute_pass_at_k(n: usize, c: usize, k: usize) -> f64 {
         fail_prob *= (n - c - i) as f64 / (n - i) as f64;
     }
     (1.0 - fail_prob).clamp(0.0, 1.0)
+}
+
+/// Consistency / reliability estimator `pass^k` = $(c / n)^k$:
+/// probability that **all** $k$ independent trials succeed.
+/// A high `pass@k` paired with a low `pass^k` flags flaky or nondeterministic policies.
+#[must_use]
+pub fn compute_pass_pow_k(n: usize, c: usize, k: usize) -> f64 {
+    if n == 0 || k == 0 || c == 0 {
+        return 0.0;
+    }
+    if c >= n {
+        return 1.0;
+    }
+    let p = (c as f64 / n as f64).clamp(0.0, 1.0);
+    let exp = i32::try_from(k).unwrap_or(i32::MAX);
+    p.powi(exp).clamp(0.0, 1.0)
 }
 
 /// RAII temporary sandbox directory cleaned up automatically when dropped.
@@ -259,6 +287,8 @@ pub async fn run_live_skill_lift(
         .collect();
 
     let mut task_outcomes = Vec::with_capacity(suite.tasks.len());
+    let mut paired_observations: Vec<(bool, bool, f64)> =
+        Vec::with_capacity(suite.tasks.len().saturating_mul(k));
 
     for task in &suite.tasks {
         let mut base_passes = 0usize;
@@ -281,12 +311,19 @@ pub async fn run_live_skill_lift(
             let base_sig = score_trial(task, &base_out, &skill_stems, base_out.tokens, false);
             let treat_sig = score_trial(task, &treat_out, &skill_stems, base_out.tokens, true);
 
-            if base_sig.goal_accuracy >= 1.0 {
+            let base_passed = base_sig.goal_accuracy >= 1.0;
+            let treat_passed = treat_sig.goal_accuracy >= 1.0;
+            if base_passed {
                 base_passes += 1;
             }
-            if treat_sig.goal_accuracy >= 1.0 {
+            if treat_passed {
                 treat_passes += 1;
             }
+            paired_observations.push((
+                base_passed,
+                treat_passed,
+                treat_sig.composite - base_sig.composite,
+            ));
             base_composites.push(base_sig.composite);
             treat_composites.push(treat_sig.composite);
             token_deltas.push(treat_out.tokens as i64 - base_out.tokens as i64);
@@ -294,6 +331,8 @@ pub async fn run_live_skill_lift(
 
         let base_pak = compute_pass_at_k(k, base_passes, k);
         let treat_pak = compute_pass_at_k(k, treat_passes, k);
+        let base_ppk = compute_pass_pow_k(k, base_passes, k);
+        let treat_ppk = compute_pass_pow_k(k, treat_passes, k);
         let base_mean = mean(&base_composites);
         let treat_mean = mean(&treat_composites);
         let avg_tok_delta = if token_deltas.is_empty() {
@@ -310,6 +349,8 @@ pub async fn run_live_skill_lift(
             treatment_passes: treat_passes,
             baseline_pass_at_k: round3(base_pak),
             treatment_pass_at_k: round3(treat_pak),
+            baseline_pass_pow_k: round3(base_ppk),
+            treatment_pass_pow_k: round3(treat_ppk),
             baseline_composite: round3(base_mean),
             treatment_composite: round3(treat_mean),
             skill_lift: round3(treat_mean - base_mean),
@@ -329,6 +370,18 @@ pub async fn run_live_skill_lift(
             .map(|t| t.treatment_pass_at_k)
             .collect::<Vec<_>>(),
     );
+    let mean_base_ppk = mean(
+        &task_outcomes
+            .iter()
+            .map(|t| t.baseline_pass_pow_k)
+            .collect::<Vec<_>>(),
+    );
+    let mean_treat_ppk = mean(
+        &task_outcomes
+            .iter()
+            .map(|t| t.treatment_pass_pow_k)
+            .collect::<Vec<_>>(),
+    );
     let mean_base_comp = mean(
         &task_outcomes
             .iter()
@@ -342,6 +395,7 @@ pub async fn run_live_skill_lift(
             .collect::<Vec<_>>(),
     );
     let lift = round3(mean_treat_comp - mean_base_comp);
+    let statistics = Some(compute_lift_statistics(&paired_observations));
 
     Some(Tier3LiftReport {
         skill_name: skill.name.clone(),
@@ -350,10 +404,13 @@ pub async fn run_live_skill_lift(
         tasks_evaluated: task_outcomes.len(),
         baseline_pass_at_k: round3(mean_base_pak),
         treatment_pass_at_k: round3(mean_treat_pak),
+        baseline_pass_pow_k: round3(mean_base_ppk),
+        treatment_pass_pow_k: round3(mean_treat_ppk),
         mean_baseline_composite: round3(mean_base_comp),
         mean_treatment_composite: round3(mean_treat_comp),
         composite_skill_lift: lift,
         verdict: LiftVerdict::from_delta(lift),
+        statistics,
         task_outcomes,
     })
 }

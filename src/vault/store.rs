@@ -297,7 +297,7 @@ fn should_runtime_scan_skill(skill: &VaultSkill) -> bool {
     if skill.scope == SkillScope::Builtin {
         return false;
     }
-    // Workspace project spec docs under `minikit_docs/core/` or `onpkg_docs/core/` are PRDs/specs,
+    // Workspace project spec docs under `minikit_docs/core/` are PRDs/specs,
     // not third-party skills. Root `DESIGN.md` / `SKILL.md` and all skill/package/runtime folders ARE scanned.
     if skill
         .frontmatter
@@ -490,7 +490,7 @@ impl VaultStore {
         self.global_vault_dir().map(|v| v.join("skills"))
     }
 
-    /// Legacy global skills directories (`~/.config/minicode/skills`, `~/.minikit/skills`, `~/.onpkg/skills`).
+    /// Legacy global skills directories (`~/.config/minicode/skills`, `~/.minikit/skills`).
     pub fn legacy_global_skills_dirs(&self) -> Vec<PathBuf> {
         if self.custom_global_vault_dir.is_some() {
             return Vec::new();
@@ -503,7 +503,6 @@ impl VaultStore {
                 .join(crate::constants::CONFIG_DIR_NAME)
                 .join("skills"),
             home.join(".minikit").join("skills"),
-            home.join(".onpkg").join("skills"),
         ]
     }
 
@@ -994,120 +993,330 @@ impl VaultStore {
             .collect()
     }
 
-    /// Loads universal cross-project learned gotchas from `gotchas.json` (plus any workspace-local `.minicode/vault/gotchas.json`).
-    pub fn load_global_gotchas(&self) -> Vec<GlobalGotcha> {
-        let mut combined: Vec<GlobalGotcha> = Vec::new();
-        if let Some(path) = self.global_gotchas_file() {
-            if path.exists() {
-                if let Ok(data) = fs::read_to_string(&path) {
-                    if let Ok(list) = serde_json::from_str::<Vec<GlobalGotcha>>(&data) {
-                        combined.extend(list);
-                    }
-                }
-            }
+    /// Computes a deterministic, privacy-preserving 64-bit FNV-1a repository fingerprint derived
+    /// from the Git `origin` remote URL (if available) or the canonicalized workspace root path.
+    #[must_use]
+    pub fn workspace_repo_fingerprint(workspace_root: &Path) -> String {
+        let identity = std::process::Command::new("git")
+            .args(["config", "--get", "remote.origin.url"])
+            .current_dir(workspace_root)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                fs::canonicalize(workspace_root)
+                    .unwrap_or_else(|_| workspace_root.to_path_buf())
+                    .to_string_lossy()
+                    .to_string()
+            });
+
+        let mut hash = crate::constants::FNV_OFFSET_BASIS;
+        for b in identity.as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(crate::constants::FNV_PRIME);
         }
-        let proj_path = self.project_gotchas_file();
-        if proj_path.exists() {
-            if let Ok(data) = fs::read_to_string(&proj_path) {
-                if let Ok(list) = serde_json::from_str::<Vec<GlobalGotcha>>(&data) {
-                    for g in list {
-                        if !combined
-                            .iter()
-                            .any(|c| c.trigger.eq_ignore_ascii_case(&g.trigger))
-                        {
-                            combined.push(g);
-                        }
-                    }
+        format!("{hash:016x}")
+    }
+
+    fn now_epoch_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn load_gotchas_from_file(path: &Path) -> Vec<GlobalGotcha> {
+        if !path.is_file() {
+            return Vec::new();
+        }
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|data| serde_json::from_str::<Vec<GlobalGotcha>>(&data).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_gotchas_to_file(path: &Path, gotchas: &[GlobalGotcha]) -> Result<()> {
+        let content = serde_json::to_string_pretty(gotchas)
+            .map_err(|e| VaultError::InvalidSkill(e.to_string()))?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| VaultError::Io {
+                path: parent.display().to_string(),
+                source: e,
+            })?;
+        }
+        fs::write(path, content).map_err(|e| VaultError::Io {
+            path: path.display().to_string(),
+            source: e,
+        })?;
+        Ok(())
+    }
+
+    fn gotcha_matches_existing(existing: &GlobalGotcha, incoming: &GlobalGotcha) -> bool {
+        if !existing
+            .context_scope
+            .eq_ignore_ascii_case(incoming.context_scope.trim())
+        {
+            return false;
+        }
+        let ex_lower = existing.trigger.to_lowercase();
+        let in_lower = incoming.trigger.trim().to_lowercase();
+        ex_lower == in_lower
+            || ex_lower.contains(&in_lower)
+            || in_lower.contains(&ex_lower)
+            || crate::vault::ranking::jaccard_stem_similarity(&existing.trigger, &incoming.trigger)
+                >= 0.60
+    }
+
+    /// Loads active learned instincts/gotchas for this workspace by merging project-local
+    /// `.minicode/vault/gotchas.json` with promoted/compatible global `gotchas.json`.
+    pub fn load_global_gotchas(&self) -> Vec<GlobalGotcha> {
+        let repo_fp = Self::workspace_repo_fingerprint(&self.workspace_root);
+        let mut combined: Vec<GlobalGotcha> =
+            Self::load_gotchas_from_file(&self.project_gotchas_file());
+
+        if let Some(global_path) = self.global_gotchas_file() {
+            for g in Self::load_gotchas_from_file(&global_path) {
+                let belongs_here = g.promoted_global
+                    || g.origin_repos.is_empty()
+                    || g.origin_repos.iter().any(|r| r == &repo_fp);
+                if !belongs_here {
+                    continue;
+                }
+                if !combined
+                    .iter()
+                    .any(|c| c.trigger.eq_ignore_ascii_case(&g.trigger))
+                {
+                    combined.push(g);
                 }
             }
         }
         combined
     }
 
-    /// Saves universal gotchas to `gotchas.json` (falling back to `.minicode/vault/gotchas.json` if global config is read-only/sandboxed).
+    /// Saves universal gotchas to global `gotchas.json` (falling back to `.minicode/vault/gotchas.json`
+    /// if global config is read-only/sandboxed).
     pub fn save_global_gotchas(&self, gotchas: &[GlobalGotcha]) -> Result<()> {
-        let content = serde_json::to_string_pretty(gotchas)
-            .map_err(|e| VaultError::InvalidSkill(e.to_string()))?;
-
         if let Some(path) = self.global_gotchas_file() {
-            let can_write_global = path
-                .parent()
-                .map(|p| fs::create_dir_all(p).is_ok())
-                .unwrap_or(false)
-                && fs::write(&path, &content).is_ok();
-            if can_write_global {
+            if Self::write_gotchas_to_file(&path, gotchas).is_ok() {
                 return Ok(());
             }
         }
-
-        let proj_path = self.project_gotchas_file();
-        if let Some(parent) = proj_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| VaultError::Io {
-                path: parent.display().to_string(),
-                source: e,
-            })?;
-        }
-        fs::write(&proj_path, content).map_err(|e| VaultError::Io {
-            path: proj_path.display().to_string(),
-            source: e,
-        })?;
-        Ok(())
+        Self::write_gotchas_to_file(&self.project_gotchas_file(), gotchas)
     }
 
-    /// Adds or updates a universal gotcha. Caps at 50 to prevent unbounded bloat.
+    /// Adds or updates a learned instinct/gotcha. Caps at 50 per scope to prevent unbounded bloat.
     pub fn add_or_update_global_gotcha(&self, gotcha: GlobalGotcha) -> Result<()> {
         self.upsert_global_gotcha(gotcha).map(|_| ())
     }
 
-    /// Upserts a universal gotcha and returns the persisted record (including updated `occurrence_count`).
-    /// Deduplicates by exact/substring trigger OR digit-insensitive Jaccard stem similarity (`>= 0.60`)
-    /// within the same scope so line-number shifts coalesce rather than creating duplicates.
+    /// Upserts a repo-scoped Bayesian instinct/gotcha with cross-repo auto-promotion:
+    /// - Always stamps the current repository fingerprint into `origin_repos` and reinforces
+    ///   `confirmation_count` + `last_reinforced_epoch_secs`.
+    /// - Persists project-scoped instincts locally in `.minicode/vault/gotchas.json` so repo-specific
+    ///   quirks never contaminate unrelated repositories.
+    /// - Automatically promotes instincts verified across `>= 2` distinct repos at Bayesian confidence
+    ///   `>= 0.70` into global `gotchas.json`.
     pub fn upsert_global_gotcha(&self, mut gotcha: GlobalGotcha) -> Result<GlobalGotcha> {
-        let mut gotchas = self.load_global_gotchas();
-        let trigger_lower = gotcha.trigger.trim().to_lowercase();
-        let scope_lower = gotcha.context_scope.trim().to_lowercase();
+        let now = Self::now_epoch_secs();
+        let repo_fp = Self::workspace_repo_fingerprint(&self.workspace_root);
 
-        let persisted = if let Some(existing) = gotchas.iter_mut().find(|g| {
-            if !g.context_scope.eq_ignore_ascii_case(&scope_lower) {
-                return false;
-            }
-            let ex_lower = g.trigger.to_lowercase();
-            ex_lower == trigger_lower
-                || ex_lower.contains(&trigger_lower)
-                || trigger_lower.contains(&ex_lower)
-                || crate::vault::ranking::jaccard_stem_similarity(&g.trigger, &gotcha.trigger)
-                    >= 0.60
-        }) {
-            existing.failed_attempt = gotcha.failed_attempt;
-            existing.verified_fix = gotcha.verified_fix;
+        if !gotcha.origin_repos.iter().any(|r| r == &repo_fp) {
+            gotcha.origin_repos.push(repo_fp.clone());
+        }
+        gotcha.last_reinforced_epoch_secs = now;
+        gotcha.occurrence_count = gotcha.occurrence_count.max(1);
+        gotcha.confirmation_count = gotcha.confirmation_count.max(gotcha.occurrence_count);
+
+        let mut project_list = Self::load_gotchas_from_file(&self.project_gotchas_file());
+        let mut global_list = self
+            .global_gotchas_file()
+            .map(|p| Self::load_gotchas_from_file(&p))
+            .unwrap_or_default();
+
+        // Check if this instinct already exists in global or project storage so cross-repo hits coalesce.
+        let mut merged = if let Some(existing) = global_list
+            .iter_mut()
+            .find(|g| Self::gotcha_matches_existing(g, &gotcha))
+        {
+            existing.failed_attempt = gotcha.failed_attempt.clone();
+            existing.verified_fix = gotcha.verified_fix.clone();
             existing.occurrence_count = existing.occurrence_count.saturating_add(1);
+            existing.confirmation_count = existing.confirmation_count.saturating_add(1);
+            existing.last_reinforced_epoch_secs = now;
+            if !existing.origin_repos.iter().any(|r| r == &repo_fp) {
+                existing.origin_repos.push(repo_fp.clone());
+            }
+            if existing.is_eligible_for_global_promotion(now) {
+                existing.promoted_global = true;
+            }
+            existing.clone()
+        } else if let Some(existing) = project_list
+            .iter_mut()
+            .find(|g| Self::gotcha_matches_existing(g, &gotcha))
+        {
+            existing.failed_attempt = gotcha.failed_attempt.clone();
+            existing.verified_fix = gotcha.verified_fix.clone();
+            existing.occurrence_count = existing.occurrence_count.saturating_add(1);
+            existing.confirmation_count = existing.confirmation_count.saturating_add(1);
+            existing.last_reinforced_epoch_secs = now;
+            for r in &gotcha.origin_repos {
+                if !existing.origin_repos.iter().any(|e| e == r) {
+                    existing.origin_repos.push(r.clone());
+                }
+            }
+            if existing.is_eligible_for_global_promotion(now) {
+                existing.promoted_global = true;
+            }
             existing.clone()
         } else {
-            gotcha.occurrence_count = gotcha.occurrence_count.max(1);
-            let snapshot = gotcha.clone();
-            gotchas.push(gotcha);
-            snapshot
+            if gotcha.is_eligible_for_global_promotion(now) {
+                gotcha.promoted_global = true;
+            }
+            gotcha.clone()
         };
 
-        // Keep at most 50 gotchas (sorted by occurrence_count desc, then created_at desc)
-        if gotchas.len() > 50 {
-            gotchas.sort_by(|a, b| b.occurrence_count.cmp(&a.occurrence_count));
-            gotchas.truncate(50);
+        if merged.is_eligible_for_global_promotion(now) {
+            merged.promoted_global = true;
         }
 
-        self.save_global_gotchas(&gotchas)?;
-        Ok(persisted)
+        // Sync merged record into project-local store
+        if let Some(pos) = project_list
+            .iter()
+            .position(|g| Self::gotcha_matches_existing(g, &merged))
+        {
+            project_list[pos] = merged.clone();
+        } else {
+            project_list.push(merged.clone());
+        }
+        if project_list.len() > 50 {
+            project_list.sort_by(|a, b| {
+                b.bayesian_confidence(now)
+                    .total_cmp(&a.bayesian_confidence(now))
+                    .then_with(|| b.occurrence_count.cmp(&a.occurrence_count))
+            });
+            project_list.truncate(50);
+        }
+        let _ = Self::write_gotchas_to_file(&self.project_gotchas_file(), &project_list);
+
+        // Sync into global store ONLY when promoted globally (or already tracking cross-repo candidates)
+        if let Some(global_path) = self.global_gotchas_file() {
+            if let Some(pos) = global_list
+                .iter()
+                .position(|g| Self::gotcha_matches_existing(g, &merged))
+            {
+                global_list[pos] = merged.clone();
+            } else {
+                // Store with explicit `origin_repos` + `promoted_global = false` so a second repo can
+                // corroborate & auto-promote it, while `load_global_gotchas` strictly filters out
+                // unpromoted foreign-repo records!
+                global_list.push(merged.clone());
+            }
+            if global_list.len() > 50 {
+                global_list.sort_by(|a, b| {
+                    b.promoted_global
+                        .cmp(&a.promoted_global)
+                        .then_with(|| {
+                            b.bayesian_confidence(now)
+                                .total_cmp(&a.bayesian_confidence(now))
+                        })
+                        .then_with(|| b.occurrence_count.cmp(&a.occurrence_count))
+                });
+                global_list.truncate(50);
+            }
+            let _ = Self::write_gotchas_to_file(&global_path, &global_list);
+        }
+
+        Ok(merged)
     }
 
-    /// Finds relevant universal gotchas via Okapi BM25 + stem matching weighted by
-    /// `1.0 + ln(occurrence_count)` over `trigger`, `context_scope`, `failed_attempt`, and `verified_fix`.
+    /// Updates Bayesian confirmation/contradiction telemetry for instincts matching the dominant
+    /// technology scopes of `modified_files` after a verification barrier pass or failure.
+    pub fn record_gotcha_verification_outcome(&self, modified_files: &[String], verified_ok: bool) {
+        if modified_files.is_empty() {
+            return;
+        }
+        let now = Self::now_epoch_secs();
+        let scopes: std::collections::HashSet<String> = modified_files
+            .iter()
+            .map(|p| {
+                crate::context::workspace_profile::WorkspaceProfile::language_label_for_path(
+                    Path::new(p),
+                )
+                .to_ascii_lowercase()
+            })
+            .filter(|l| !l.is_empty() && l != "general")
+            .collect();
+        if scopes.is_empty() {
+            return;
+        }
+
+        let update_list = |list: &mut [GlobalGotcha]| -> bool {
+            let mut dirty = false;
+            for g in list.iter_mut() {
+                let g_scope = g.context_scope.to_ascii_lowercase();
+                if !scopes
+                    .iter()
+                    .any(|s| g_scope.contains(s) || s.contains(&g_scope))
+                {
+                    continue;
+                }
+                if verified_ok {
+                    g.confirmation_count = g.confirmation_count.saturating_add(1);
+                    g.last_reinforced_epoch_secs = now;
+                    if g.is_eligible_for_global_promotion(now) {
+                        g.promoted_global = true;
+                    }
+                } else {
+                    g.contradiction_count = g.contradiction_count.saturating_add(1);
+                    if g.bayesian_confidence(now) < GlobalGotcha::MIN_ACTIVE_CONFIDENCE {
+                        g.promoted_global = false;
+                    }
+                }
+                dirty = true;
+            }
+            dirty
+        };
+
+        let proj_path = self.project_gotchas_file();
+        let mut proj = Self::load_gotchas_from_file(&proj_path);
+        if update_list(&mut proj) {
+            let _ = Self::write_gotchas_to_file(&proj_path, &proj);
+        }
+        if let Some(global_path) = self.global_gotchas_file() {
+            let mut glob = Self::load_gotchas_from_file(&global_path);
+            if update_list(&mut glob) {
+                let _ = Self::write_gotchas_to_file(&global_path, &glob);
+            }
+        }
+    }
+
+    /// Finds relevant active instincts/gotchas via Okapi BM25 + stem matching weighted by
+    /// Bayesian posterior confidence and `(1.0 + ln(occurrence_count))`. Automatically suppresses
+    /// contradicted/decayed instincts (`conf < 0.35`) and foreign unpromoted project instincts.
     pub fn find_relevant_gotchas(&self, query_or_tech: &str) -> Vec<GlobalGotcha> {
-        let gotchas = self.load_global_gotchas();
+        let now = Self::now_epoch_secs();
+        let repo_fp = Self::workspace_repo_fingerprint(&self.workspace_root);
+        let gotchas: Vec<GlobalGotcha> = self
+            .load_global_gotchas()
+            .into_iter()
+            .filter(|g| g.is_active_for_repo(Some(&repo_fp), now))
+            .collect();
         if gotchas.is_empty() {
             return Vec::new();
         }
         if query_or_tech.trim().is_empty() {
-            return gotchas.into_iter().take(5).collect();
+            let mut ranked = gotchas;
+            ranked.sort_by(|a, b| {
+                b.bayesian_confidence(now)
+                    .total_cmp(&a.bayesian_confidence(now))
+            });
+            return ranked.into_iter().take(5).collect();
         }
 
         let lower = query_or_tech.to_lowercase();
@@ -1177,7 +1386,8 @@ impl VaultStore {
                 }
                 let base = if exact_match { bm25 + 2.5 } else { bm25 };
                 let freq_weight = 1.0 + (g.occurrence_count.max(1) as f64).ln();
-                Some((base * freq_weight, g))
+                let confidence_weight = g.bayesian_confidence(now);
+                Some((base * freq_weight * confidence_weight, g))
             })
             .collect();
 
@@ -1399,8 +1609,8 @@ impl VaultStore {
         let mut global_dirty = false;
         let mut global_live_keys = std::collections::HashSet::new();
 
-        // 0. Legacy Global Skills (`~/.onpkg/skills`, `~/.minikit/skills`, `~/.config/minicode/skills`)
-        // Scanned FIRST (lowest precedence, reversed so `~/.config/minicode/skills` beats `~/.onpkg/skills`)
+        // 0. Legacy Global Skills (`~/.minikit/skills`, `~/.config/minicode/skills`)
+        // Scanned FIRST (lowest precedence, reversed so `~/.config/minicode/skills` beats `~/.minikit/skills`)
         // so stale external legacy skills never silently clobber curated Built-in skills OR explicit
         // Global Vault CRUD writes in `~/.config/minicode/vault/skills/`.
         for legacy_dir in self.legacy_global_skills_dirs().into_iter().rev() {
@@ -1487,7 +1697,7 @@ impl VaultStore {
             &mut proj_live_keys,
         );
 
-        // 3b. Structured project documentation directory (minikit_docs/ or onpkg_docs/)
+        // 3b. Structured project documentation directory (minikit_docs/)
         let docs_dir = crate::tools::minikit::resolve_docs_dir(&self.workspace_root);
         if docs_dir.exists() {
             let docs_skills_dir = docs_dir.join("skills");
@@ -1652,7 +1862,7 @@ impl VaultStore {
             save_mmap_vault_index(&proj_idx_path, &proj_index);
         }
 
-        // Mark active status based on manifest (minikit.json / onpkg.json), auto_skills.json, or presence in .minicode/skills/
+        // Mark active status based on manifest (minikit.json), auto_skills.json, or presence in .minicode/skills/
         let unloaded = Self::read_tombstone_set(&self.project_unloaded_skills_file());
         let mut active_set: std::collections::HashSet<String> = self
             .get_manifest_active_skills()

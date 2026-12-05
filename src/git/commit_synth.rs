@@ -473,10 +473,7 @@ impl SemanticCommitSynthesizer {
     }
 
     fn is_doc_file(f: &str) -> bool {
-        f.ends_with(".md")
-            || f.starts_with("docs/")
-            || f.starts_with("minikit_docs/")
-            || f.starts_with("onpkg_docs/")
+        f.ends_with(".md") || f.starts_with("docs/") || f.starts_with("minikit_docs/")
     }
 
     fn is_build_file(f: &str) -> bool {

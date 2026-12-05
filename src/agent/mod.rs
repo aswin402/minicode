@@ -10,6 +10,7 @@ pub mod focus;
 pub mod hypothesis;
 pub mod inquiry;
 pub mod intent;
+pub mod lifecycle;
 pub mod r#loop;
 pub mod minipower;
 pub mod mock_provider;
@@ -43,6 +44,12 @@ pub use orchestrator::MultiAgentOrchestrator;
 #[allow(unused_imports)]
 pub use provider::*;
 pub use r#loop::AgentLoop;
+#[allow(unused_imports)]
+pub use replay::{
+    CapsuleEvalResult, EvalAssertion, EvalCapsule, EvalJournalEntry, EvalRegression,
+    EvalSuiteReport, RecordedToolCall, ReplayHarness, ReplayReport, SessionTape, TapeTurn,
+    TrialOutcome, WorkspaceEvalSummary,
+};
 #[allow(unused_imports)]
 pub use reproducer_guard::{ReproducerGuard, ReproducerPhase, ReproducerRecord, ReproducerReport};
 #[allow(unused_imports)]

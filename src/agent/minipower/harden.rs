@@ -52,11 +52,17 @@ pub struct HardeningFinding {
     pub fix_hint: String,
 }
 
+fn default_score_kind() -> String {
+    "static_structural_estimate".to_string()
+}
+
 /// Complete deterministic Counter-REA release hardening report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HardeningAuditReport {
     pub hardened: bool,
     pub score: u8,
+    #[serde(default = "default_score_kind")]
+    pub score_kind: String,
     pub artifacts_scanned: usize,
     pub sourcemap_files: usize,
     pub findings: Vec<HardeningFinding>,
@@ -73,6 +79,42 @@ const SECRET_PREFIXES: &[&str] = &[
     "-----begin private key-----",
     "-----begin rsa private key-----",
 ];
+
+const SINGLE_POINT_AUTH_GATE_CUES: &[&str] = &[
+    "islicensed === true",
+    "islicensed===true",
+    "checklicense() === true",
+    "checklicense()===true",
+    "return true; // license",
+    "keysha256 ===",
+    "validlicense === true",
+    "validlicense===true",
+];
+
+fn is_shipped_hygiene_leak(lower_rel: &str) -> bool {
+    let in_build_output = lower_rel.starts_with("dist/")
+        || lower_rel.starts_with("build/")
+        || lower_rel.starts_with("out/")
+        || lower_rel.contains("/dist/");
+    if !in_build_output {
+        return false;
+    }
+    let file_name = lower_rel.rsplit('/').next().unwrap_or(lower_rel);
+    matches!(
+        file_name,
+        ".env"
+            | ".env.local"
+            | ".env.production"
+            | ".env.staging"
+            | "id_rsa"
+            | "id_ed25519"
+            | "solution.md"
+    ) || file_name.ends_with(".pem")
+        || file_name.ends_with(".key")
+        || file_name.ends_with(".p12")
+        || file_name.ends_with(".pfx")
+        || file_name.ends_with(".bak")
+}
 
 /// Runs the native Counter-REA & release exposure audit across configs and build outputs.
 #[must_use]
@@ -125,9 +167,9 @@ pub fn audit_release_hardening(workspace_root: &Path) -> HardeningAuditReport {
         }
     }
 
-    // 3. Walk workspace (incl. dist/build/out) for shipped maps, Electron fuse flaws, plaintext secrets, and WASM/ASAR exposure
+    // 3. Walk workspace (incl. dist/build/out & dotfiles like leaked dist/.env) for shipped maps, Electron fuse flaws, plaintext secrets, and WASM/ASAR exposure
     let walker = ignore::WalkBuilder::new(workspace_root)
-        .hidden(true)
+        .hidden(false)
         .git_ignore(false)
         .max_depth(Some(6))
         .build();
@@ -170,6 +212,19 @@ pub fn audit_release_hardening(workspace_root: &Path) -> HardeningAuditReport {
                     fix_hint: "Strip `*.map` files from public deploy artifacts and remove `//# sourceMappingURL=` trailers.".to_string(),
                 });
             }
+            continue;
+        }
+
+        // Shipped hygiene leak (.env, private keys, backups, solution notes inside build output)
+        if is_shipped_hygiene_leak(&lower_rel) {
+            artifacts_scanned += 1;
+            findings.push(HardeningFinding {
+                severity: HardeningSeverity::High,
+                rule_id: "shipped-hygiene-leak".to_string(),
+                path: rel.clone(),
+                message: "Sensitive environment, private key, backup, or internal solution artifact leaked inside build output directory.".to_string(),
+                fix_hint: "Purge `.env*`, `*.pem`/`*.key`/`*.p12`, `*.bak`, and internal notes from `dist/`/`build/`/`out/` before packaging.".to_string(),
+            });
             continue;
         }
 
@@ -248,6 +303,21 @@ pub fn audit_release_hardening(workspace_root: &Path) -> HardeningAuditReport {
                 });
             }
 
+            if let Some(&cue) = SINGLE_POINT_AUTH_GATE_CUES
+                .iter()
+                .find(|c| lower.contains(**c))
+            {
+                findings.push(HardeningFinding {
+                    severity: HardeningSeverity::Medium,
+                    rule_id: "single-point-auth-gate".to_string(),
+                    path: rel.clone(),
+                    message: format!(
+                        "Client-side single-point license/entitlement boolean gate (`{cue}`) is trivially patchable by binary/JS inspection."
+                    ),
+                    fix_hint: "Move authorization/entitlement verification to signed server-side tokens or server-enforced APIs instead of client boolean gates.".to_string(),
+                });
+            }
+
             if let Some(&prefix) = SECRET_PREFIXES.iter().find(|p| lower.contains(**p)) {
                 findings.push(HardeningFinding {
                     severity: HardeningSeverity::High,
@@ -278,6 +348,7 @@ pub fn audit_release_hardening(workspace_root: &Path) -> HardeningAuditReport {
     HardeningAuditReport {
         hardened: high_count == 0 && score >= 80,
         score,
+        score_kind: default_score_kind(),
         artifacts_scanned,
         sourcemap_files,
         findings,
@@ -293,9 +364,11 @@ pub fn format_hardening_audit_markdown(report: &HardeningAuditReport) -> String 
         "EXPOSED"
     };
     let mut out = format!(
-        "### 🛡️ Release Exposure & Counter-REA Hardening Audit (`qybaihe/bla`): **{verdict}** (Score: {}/100)\n\
-         - **Artifacts/Configs Scanned:** {} | **Shipped SourceMaps:** {} | **Findings:** {}\n",
+        "### 🛡️ Release Exposure & Counter-REA Hardening Audit (`qybaihe/bla`): **{verdict}** (Score: {}/100 — `{}`)\n\
+         - **Artifacts/Configs Scanned:** {} | **Shipped SourceMaps:** {} | **Findings:** {}\n\
+         - *Note: Static structural estimate only — pair with adversarial verification before claiming full resistance.*\n",
         report.score,
+        report.score_kind,
         report.artifacts_scanned,
         report.sourcemap_files,
         report.findings.len()
@@ -352,5 +425,38 @@ mod tests {
         assert!(ids.contains(&"bundler-public-sourcemap"));
         assert!(ids.contains(&"shipped-sourcemap-artifact"));
         assert!(ids.contains(&"electron-insecure-renderer"));
+        assert_eq!(report.score_kind, "static_structural_estimate");
+    }
+
+    #[test]
+    fn test_hardening_audit_detects_hygiene_leak_and_single_point_auth_gate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("dist")).expect("mkdir dist");
+        fs::write(
+            dir.path().join("dist/.env.production"),
+            "DB_URL=postgres://x\n",
+        )
+        .expect("write leaked env");
+        fs::write(
+            dir.path().join("dist/license.js"),
+            "export function unlock(user) { if (user.isLicensed === true) return true; }\n",
+        )
+        .expect("write license js");
+
+        let report = audit_release_hardening(dir.path());
+        assert!(!report.hardened);
+        let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+        assert!(
+            ids.contains(&"shipped-hygiene-leak"),
+            "Expected shipped-hygiene-leak in {:?}",
+            ids
+        );
+        assert!(
+            ids.contains(&"single-point-auth-gate"),
+            "Expected single-point-auth-gate in {:?}",
+            ids
+        );
+        let md = format_hardening_audit_markdown(&report);
+        assert!(md.contains("static_structural_estimate"));
     }
 }

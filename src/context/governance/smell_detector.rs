@@ -29,6 +29,8 @@ pub enum SmellCategory {
     SpeculativeAbstraction,
     /// Empty catch/except/Err handler silently swallowing errors (detected via structural `ast-grep`)
     SwallowedError,
+    /// Idiomatic Rust & safety craft defect (`BeautifulRust`: `&String`/`&Vec<T>` params, `#![deny(warnings)]`, undocumented `unsafe`)
+    RustIdiom,
 }
 
 /// Structured entry in the Ponytail-inspired `shortcut:` technical debt ledger.
@@ -54,6 +56,7 @@ impl SmellCategory {
             Self::TrivialWrapper => "🪆 Trivial Pass-Through Wrapper",
             Self::SpeculativeAbstraction => "🏗️ Speculative Abstraction",
             Self::SwallowedError => "🫣 Swallowed Error",
+            Self::RustIdiom => "🦀 Rust Idiom & Safety",
         }
     }
 }
@@ -356,7 +359,99 @@ impl AstSmellDetector {
         //     single-caller pass-through wrappers — purely structural, zero regexes)
         Self::collect_ast_yagni_bloat_smells(file_path, content, &lines, graph, &mut smells);
 
+        // (h) Idiomatic Rust & Safety Craft checks (`morganlinton/BeautifulRust`, non-test `.rs` only)
+        if file_path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && !path_display.contains("test")
+        {
+            Self::collect_rust_idiom_smells(&path_display, &lines, &mut smells);
+        }
+
         smells
+    }
+
+    /// Scans non-test Rust source lines for high-signal `BeautifulRust` idiom & safety anti-patterns
+    /// (`#![deny(warnings)]`, `&String`/`&Vec<T>` parameter slices, and `unsafe {` lacking `// SAFETY:`).
+    fn collect_rust_idiom_smells(path_display: &str, lines: &[&str], smells: &mut Vec<CodeSmell>) {
+        let mut reported_borrowed_owned = 0usize;
+        let mut reported_undoc_unsafe = 0usize;
+
+        for (idx, raw) in lines.iter().enumerate() {
+            let trimmed = raw.trim();
+            // Stop before inline test modules so test helpers never trigger production craft warnings.
+            if trimmed.starts_with("#[cfg(test)]") {
+                break;
+            }
+            if trimmed.is_empty()
+                || trimmed.starts_with("//")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with('*')
+            {
+                continue;
+            }
+            let line_no = idx + 1;
+
+            if trimmed.contains("#![deny(warnings)]") {
+                smells.push(CodeSmell {
+                    id: format!("rust-deny-warnings-{}", uuid::Uuid::new_v4().simple()),
+                    category: SmellCategory::RustIdiom,
+                    severity: "WARNING".to_string(),
+                    symbol_name: None,
+                    file_path: path_display.to_string(),
+                    start_line: line_no,
+                    end_line: line_no,
+                    message: "Crate-level `#![deny(warnings)]` breaks downstream builds when rustc adds new lints.".to_string(),
+                    remediation: "Remove `#![deny(warnings)]` from source and enforce `-D warnings` in CI (`RUSTFLAGS='-D warnings'` or `cargo clippy -- -D warnings`).".to_string(),
+                });
+            }
+
+            if reported_borrowed_owned < 3
+                && (trimmed.starts_with("fn ")
+                    || trimmed.starts_with("pub fn ")
+                    || trimmed.starts_with("pub(crate) fn ")
+                    || trimmed.starts_with("pub async fn ")
+                    || trimmed.starts_with("async fn "))
+                && (trimmed.contains(": &String") || trimmed.contains(": &Vec<"))
+            {
+                reported_borrowed_owned += 1;
+                smells.push(CodeSmell {
+                    id: format!("rust-borrowed-slice-{}", uuid::Uuid::new_v4().simple()),
+                    category: SmellCategory::RustIdiom,
+                    severity: "INFO".to_string(),
+                    symbol_name: None,
+                    file_path: path_display.to_string(),
+                    start_line: line_no,
+                    end_line: line_no,
+                    message: "Function accepts `&String` or `&Vec<T>` instead of a borrowed slice (`&str` / `&[T]`).".to_string(),
+                    remediation: "Prefer `&str` over `&String` and `&[T]` over `&Vec<T>` in parameters so callers aren't forced to allocate.".to_string(),
+                });
+            }
+
+            let is_unsafe_block = (trimmed.starts_with("unsafe {")
+                || trimmed.contains(" unsafe {")
+                || trimmed.contains("(unsafe {"))
+                && !trimmed.contains('"');
+            if reported_undoc_unsafe < 3 && is_unsafe_block {
+                let start_lookback = idx.saturating_sub(3);
+                let has_safety_comment = lines[start_lookback..=idx].iter().any(|l| {
+                    let upper = l.to_ascii_uppercase();
+                    upper.contains("SAFETY:")
+                });
+                if !has_safety_comment {
+                    reported_undoc_unsafe += 1;
+                    smells.push(CodeSmell {
+                        id: format!("rust-undoc-unsafe-{}", uuid::Uuid::new_v4().simple()),
+                        category: SmellCategory::RustIdiom,
+                        severity: "WARNING".to_string(),
+                        symbol_name: None,
+                        file_path: path_display.to_string(),
+                        start_line: line_no,
+                        end_line: line_no,
+                        message: "Undocumented `unsafe` block lacks a `// SAFETY:` invariant justification comment.".to_string(),
+                        remediation: "Add a `// SAFETY: ...` comment immediately above the `unsafe` block explaining why all soundness preconditions hold.".to_string(),
+                    });
+                }
+            }
+        }
     }
 
     /// Computes true Tree-sitter AST control-flow nesting depth (`>= 5`) and boolean condition
@@ -1678,5 +1773,42 @@ export function render(p: SectionProps, n: DagNode) {
             "Behavioral TS interface with <=1 ref should still be detected: {:?}",
             spec_abs
         );
+    }
+
+    #[test]
+    fn test_rust_idiom_smells_detect_deny_warnings_borrowed_owned_and_undoc_unsafe() {
+        let rs_code = r#"#![deny(warnings)]
+
+pub fn process(name: &String, items: &Vec<u8>) -> usize {
+    let raw = unsafe { items.len() };
+    // SAFETY: pointer invariant documented immediately above
+    let ok = unsafe { name.len() };
+    raw + ok
+}
+
+#[cfg(test)]
+mod tests {
+    fn helper(s: &String) {
+        let _ = unsafe { s.len() };
+    }
+}
+"#;
+        let path = Path::new("src/processor.rs");
+        let smells = AstSmellDetector::scan_code(path, rs_code, &[], None);
+        let rust_smells: Vec<_> = smells
+            .iter()
+            .filter(|s| s.category == SmellCategory::RustIdiom)
+            .collect();
+        assert_eq!(
+            rust_smells.len(),
+            3,
+            "Expected exactly 3 production RustIdiom smells (ignoring #[cfg(test)] and SAFETY-documented unsafe), got: {:?}",
+            rust_smells
+        );
+        assert!(rust_smells
+            .iter()
+            .any(|s| s.message.contains("#![deny(warnings)]")));
+        assert!(rust_smells.iter().any(|s| s.message.contains("&String")));
+        assert!(rust_smells.iter().any(|s| s.message.contains("// SAFETY:")));
     }
 }

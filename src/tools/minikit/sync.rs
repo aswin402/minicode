@@ -1,13 +1,10 @@
 use crate::error::Result;
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Native engine for scanning workspace dependencies, updating `minikit.json`/`onpkg.json`, and refreshing `AGENTS.md`.
+/// Native engine for scanning workspace dependencies, updating `minikit.json`, and refreshing `AGENTS.md`.
 pub struct MiniKitSyncEngine;
-
-#[allow(dead_code)]
-pub type OnpkgSyncEngine = MiniKitSyncEngine;
 
 impl MiniKitSyncEngine {
     /// Detects project runtime and primary configuration files from the declarative `RUNTIME_DESCRIPTORS` table.
@@ -117,12 +114,40 @@ impl MiniKitSyncEngine {
 
     /// Excludes minicode's transient local paths (`.minicode/`, `screenshots/`, generated package
     /// docs) silently via `.git/info/exclude` whenever inside a git repo — even when a tracked root
+    /// Resolves `.git/info/exclude` for both regular git repositories and git worktrees
+    /// (where `.git` is a file containing `gitdir: <path>`).
+    fn resolve_git_local_exclude_path(workspace_root: &Path) -> Option<PathBuf> {
+        let dot_git = workspace_root.join(".git");
+        let git_dir = if dot_git.is_dir() {
+            dot_git
+        } else if dot_git.is_file() {
+            let raw = fs::read_to_string(&dot_git).ok()?;
+            let rel_or_abs = raw
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("gitdir:"))
+                .map(str::trim)?;
+            let candidate = Path::new(rel_or_abs);
+            if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else {
+                workspace_root.join(candidate)
+            }
+        } else {
+            return None;
+        };
+        let info_dir = git_dir.join("info");
+        if info_dir.is_dir() || fs::create_dir_all(&info_dir).is_ok() {
+            Some(info_dir.join("exclude"))
+        } else {
+            None
+        }
+    }
+
     /// `.gitignore` already exists — so read-only sessions, transaction commits, and post-commit
     /// refreshes never dirty `.gitignore` or trigger spurious extra commits.
-    /// Outside a git repo (no `.git/info`), delegates to `ensure_gitignore`.
+    /// Outside a git repo (no `.git`), delegates to `ensure_gitignore`.
     pub fn ensure_git_local_exclude(workspace_root: &Path) {
-        let git_exclude_path = workspace_root.join(".git").join("info").join("exclude");
-        if git_exclude_path.parent().is_some_and(Path::is_dir) {
+        if let Some(git_exclude_path) = Self::resolve_git_local_exclude_path(workspace_root) {
             let existing = fs::read_to_string(&git_exclude_path).unwrap_or_default();
             let rules = [
                 ".minicode/",
@@ -170,10 +195,14 @@ impl MiniKitSyncEngine {
         if let Ok(content) = fs::read_to_string(&gitignore_path) {
             let has_dir_rule = |dir: &str| {
                 let slash = format!("{}/", dir);
-                let leading_slash = format!("/{}", dir);
+                let leading = format!("/{}", dir);
+                let leading_slash = format!("/{}/", dir);
                 content.lines().any(|l| {
                     let t = l.trim();
-                    t == dir || t == slash || t.starts_with(&slash) || t.contains(&leading_slash)
+                    if t.is_empty() || t.starts_with('#') || t.starts_with('!') {
+                        return false;
+                    }
+                    t == dir || t == slash || t == leading || t == leading_slash
                 })
             };
             let has_exact_rule = |rule: &str| {
@@ -182,6 +211,9 @@ impl MiniKitSyncEngine {
                 let leading_slash = format!("/{rule}");
                 content.lines().any(|l| {
                     let t = l.trim();
+                    if t.is_empty() || t.starts_with('#') || t.starts_with('!') {
+                        return false;
+                    }
                     t == rule || t == trimmed_rule || t == leading || t == leading_slash
                 })
             };
@@ -226,7 +258,7 @@ impl MiniKitSyncEngine {
     }
 
     /// Collects the canonical `minikit_<slug>.md` filenames for packages explicitly declared
-    /// in the workspace's `minikit.json`, `onpkg.json`, or `package.json`.
+    /// in the workspace's `minikit.json` or `package.json`.
     fn collect_declared_package_doc_filenames(
         workspace_root: &Path,
     ) -> std::collections::HashSet<String> {
@@ -242,7 +274,7 @@ impl MiniKitSyncEngine {
 
         for manifest_name in &[
             crate::constants::MINIKIT_MANIFEST_FILE,
-            crate::constants::ONPKG_MANIFEST_FILE,
+            crate::constants::MINICODE_MANIFEST_FILE,
         ] {
             let path = workspace_root.join(manifest_name);
             if let Ok(content) = fs::read_to_string(&path) {
@@ -295,7 +327,9 @@ impl MiniKitSyncEngine {
         fs::create_dir_all(&core_dir).ok();
         fs::create_dir_all(&packages_dir).ok();
 
-        // --- Automated Migration of Legacy skills/ directory into packages/ ---
+        // --- Non-Destructive Migration of Legacy Package Docs (`minikit_*.md` only) ---
+        // Preserve user/Vault folder-based skills in `minikit_docs/skills/<slug>/SKILL.md`
+        // (never delete `legacy_skills_dir` or clobber custom skill files).
         if legacy_skills_dir.exists() {
             if let Ok(skill_entries) = fs::read_dir(&legacy_skills_dir) {
                 for entry in skill_entries.flatten() {
@@ -306,16 +340,22 @@ impl MiniKitSyncEngine {
                             .unwrap_or_default()
                             .to_string_lossy()
                             .to_string();
-                        let target = packages_dir.join(&file_name);
-                        if !target.exists() {
-                            let _ = fs::rename(&path, &target);
-                        } else {
-                            let _ = fs::remove_file(&path);
+                        if file_name.starts_with("minikit_") && file_name.ends_with(".md") {
+                            let target = packages_dir.join(&file_name);
+                            if !target.exists() {
+                                let _ = fs::rename(&path, &target);
+                            }
                         }
                     }
                 }
             }
-            let _ = fs::remove_dir_all(&legacy_skills_dir);
+            // Only remove `skills/` if it is now completely empty
+            let is_empty = fs::read_dir(&legacy_skills_dir)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(false);
+            if is_empty {
+                let _ = fs::remove_dir(&legacy_skills_dir);
+            }
         }
 
         // --- Automated Migration of Legacy Flat Docs without Data Loss ---
@@ -660,9 +700,13 @@ impl MiniKitSyncEngine {
             let _ = fs::remove_file(root_todo);
         }
 
-        // 9. packages/miniblocks.md (MiniBlocks Native UI Component & Design Warehouse)
+        // 9. packages/miniblocks.md (MiniBlocks Native UI Component & Design Warehouse — UI stacks only)
+        let is_ui_runtime = matches!(
+            runtime,
+            "bun" | "node" | "npm" | "pnpm" | "yarn" | "static" | "flutter"
+        );
         let miniblocks_path = packages_dir.join("miniblocks.md");
-        if !miniblocks_path.exists() {
+        if is_ui_runtime && !miniblocks_path.exists() {
             let miniblocks_content = "---\ntype: Package\ntitle: \"MiniBlocks Native UI Component & Design Warehouse\"\ndescription: \"Local-first UI component and design token warehouse reference\"\nstatus: stable\n---\n\n\
                 # MiniBlocks Native UI Component & Design Warehouse 🎨\n\n\
                 ## Overview\n\
@@ -781,14 +825,8 @@ impl MiniKitSyncEngine {
         let manifest_json = serde_json::to_string_pretty(&manifest).unwrap_or_default();
         fs::write(&manifest_path, &manifest_json).ok();
 
-        // Also sync onpkg.json if it already exists for backward compatibility
-        let onpkg_json_path = workspace_root.join(crate::constants::ONPKG_MANIFEST_FILE);
-        if onpkg_json_path.exists() {
-            fs::write(&onpkg_json_path, &manifest_json).ok();
-        }
-
-        // 2. Ensure .gitignore protects .minicode/ local runtime & transient memory
-        Self::ensure_gitignore(workspace_root);
+        // 2. Ensure git exclude / .gitignore protects .minicode/ local runtime & transient memory
+        Self::ensure_git_local_exclude(workspace_root);
 
         // 3. Refresh .minicode/minicode.md if missing
         let docs_dir = super::resolve_docs_dir(workspace_root);
@@ -835,26 +873,36 @@ impl MiniKitSyncEngine {
         // 4. Ensure docs directory exists and synchronize the 8 core workflow documents
         Self::ensure_workflow_docs_with_arch(&docs_dir, project_name, runtime, Some(&arch));
 
-        // Also ensure onpkg_docs exists for backward compatibility if configured
-        let onpkg_docs = workspace_root.join(crate::constants::ONPKG_DOCS_DIR);
-        if onpkg_docs.exists() {
-            Self::ensure_workflow_docs_with_arch(&onpkg_docs, project_name, runtime, Some(&arch));
-        }
-
         // 5. Wire AST CodeGraph & synthesize clean architecture documentation into core/architecture.md
-        let arch_options = crate::context::governance::doc_synthesizer::ArchitectureDocOptions {
-            include_mermaid: true,
-            include_symbol_catalog: true,
-            write_to_file: false,
+        //    ONLY when missing or machine-managed (never overwrite hand-authored custom architecture docs).
+        let arch_file = docs_dir.join("core").join("architecture.md");
+        let should_write_arch = match fs::read_to_string(&arch_file) {
+            Err(_) => true,
+            Ok(existing) => {
+                let body = Self::strip_yaml_frontmatter(&existing);
+                body.is_empty()
+                    || body.starts_with("# Clean Architecture & AST CodeGraph Overview:")
+                    || body.starts_with("# Architecture & CodeGraph:")
+                    || body.contains("Starter Architecture")
+                    || body
+                        .contains("Automatically synthesized by `minicode` AST & CodeGraph Engine")
+            }
         };
-        if let Ok(arch_report) =
-            crate::context::governance::doc_synthesizer::ArchitectureDocSynthesizer::synthesize(
-                workspace_root,
-                arch_options,
-            )
-        {
-            let arch_file = docs_dir.join("core").join("architecture.md");
-            fs::write(&arch_file, arch_report.markdown_content).ok();
+        if should_write_arch {
+            let arch_options =
+                crate::context::governance::doc_synthesizer::ArchitectureDocOptions {
+                    include_mermaid: true,
+                    include_symbol_catalog: true,
+                    write_to_file: false,
+                };
+            if let Ok(arch_report) =
+                crate::context::governance::doc_synthesizer::ArchitectureDocSynthesizer::synthesize(
+                    workspace_root,
+                    arch_options,
+                )
+            {
+                fs::write(&arch_file, arch_report.markdown_content).ok();
+            }
         }
 
         crate::context::okf::OkfManager::generate_index_md(&docs_dir).ok();
@@ -986,7 +1034,6 @@ impl MiniKitSyncEngine {
             ".git",
             ".minicode",
             "minikit_docs",
-            "onpkg_docs",
             "vendor",
             ".venv",
             "venv",
@@ -1567,86 +1614,105 @@ impl MiniKitSyncEngine {
             }
         }
 
-        let Some((_rel_css, raw_css)) = candidates.into_iter().find_map(|rel| {
-            let full = workspace_root.join(&rel);
-            let text = fs::read_to_string(full).ok()?;
-            (!super::scaffolder::MiniKitScaffolder::is_scaffold_file_content(
-                Some(workspace_root),
-                &rel,
-                text.trim(),
-            ))
-            .then_some((rel, text))
-        }) else {
-            return HashMap::new();
-        };
-
-        // Strip `/* ... */` block comments cleanly before line scanning
-        let mut stripped = String::with_capacity(raw_css.len());
-        let mut rest = raw_css.as_str();
-        while let Some(start) = rest.find("/*") {
-            stripped.push_str(&rest[..start]);
-            match rest[(start + 2)..].find("*/") {
-                Some(end) => rest = &rest[(start + 2 + end + 2)..],
-                None => {
-                    rest = "";
-                    break;
-                }
-            }
-        }
-        stripped.push_str(rest);
-
         let html_is_dark = fs::read_to_string(workspace_root.join("index.html"))
             .is_ok_and(|h| h.contains("class=\"dark") || h.contains("class='dark"));
 
         let mut vars = HashMap::new();
-        let mut selector_buf = String::new();
-        let mut in_standalone_dark_block = false;
-        let mut brace_depth = 0usize;
 
-        for line in stripped.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
+        for rel in candidates {
+            let full = workspace_root.join(&rel);
+            let Ok(raw_css) = fs::read_to_string(full) else {
+                continue;
+            };
+            if super::scaffolder::MiniKitScaffolder::is_scaffold_file_content(
+                Some(workspace_root),
+                &rel,
+                raw_css.trim(),
+            ) {
                 continue;
             }
-            if brace_depth == 0 {
-                if let Some((sel_part, _)) = trimmed.split_once('{') {
-                    selector_buf.push(' ');
-                    selector_buf.push_str(sel_part.trim());
-                    let sel = selector_buf.trim();
-                    in_standalone_dark_block = sel.contains(".dark") && !sel.contains(":root");
-                    selector_buf.clear();
-                } else {
-                    selector_buf.push(' ');
-                    selector_buf.push_str(trimmed);
+
+            // Strip `/* ... */` block comments cleanly before block scanning
+            let mut stripped = String::with_capacity(raw_css.len());
+            let mut rest = raw_css.as_str();
+            while let Some(start) = rest.find("/*") {
+                stripped.push_str(&rest[..start]);
+                match rest[(start + 2)..].find("*/") {
+                    Some(end) => rest = &rest[(start + 2 + end + 2)..],
+                    None => {
+                        rest = "";
+                        break;
+                    }
                 }
-            } else if let Some(rest_decl) = trimmed.strip_prefix("--") {
-                if let Some((raw_k, raw_v)) = rest_decl.split_once(':') {
-                    let prop_name = format!("--{}", raw_k.trim().to_ascii_lowercase());
-                    let prop_val = raw_v.split(';').next().unwrap_or(raw_v).trim();
-                    if !prop_val.is_empty() {
-                        if in_standalone_dark_block && !html_is_dark {
-                            vars.entry(prop_name)
-                                .or_insert_with(|| prop_val.to_string());
+            }
+            stripped.push_str(rest);
+
+            // Tokenize CSS by `{` and `}` so single-line `:root { --a: 1; --b: 2; }` blocks work identically to multi-line CSS
+            let mut selector_buf = String::new();
+            let mut decl_buf = String::new();
+            let mut in_standalone_dark_block = false;
+            let mut brace_depth = 0usize;
+
+            let flush_decls = |buf: &mut String, dark: bool, out: &mut HashMap<String, String>| {
+                for stmt in buf.split(';') {
+                    let s = stmt.trim();
+                    if let Some(rest_decl) = s.strip_prefix("--") {
+                        if let Some((raw_k, raw_v)) = rest_decl.split_once(':') {
+                            let prop_name = format!("--{}", raw_k.trim().to_ascii_lowercase());
+                            let prop_val = raw_v.trim();
+                            if !prop_val.is_empty() {
+                                if dark && !html_is_dark {
+                                    out.entry(prop_name).or_insert_with(|| prop_val.to_string());
+                                } else {
+                                    out.insert(prop_name, prop_val.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                buf.clear();
+            };
+
+            for ch in stripped.chars() {
+                match ch {
+                    '{' => {
+                        if brace_depth == 0 {
+                            let sel = selector_buf.trim();
+                            in_standalone_dark_block =
+                                sel.contains(".dark") && !sel.contains(":root");
+                            selector_buf.clear();
                         } else {
-                            vars.insert(prop_name, prop_val.to_string());
+                            flush_decls(&mut decl_buf, in_standalone_dark_block, &mut vars);
+                        }
+                        brace_depth += 1;
+                    }
+                    '}' => {
+                        if brace_depth > 0 {
+                            flush_decls(&mut decl_buf, in_standalone_dark_block, &mut vars);
+                            brace_depth -= 1;
+                            if brace_depth == 0 {
+                                in_standalone_dark_block = false;
+                                selector_buf.clear();
+                            }
+                        }
+                    }
+                    _ => {
+                        if brace_depth == 0 {
+                            selector_buf.push(ch);
+                        } else {
+                            decl_buf.push(ch);
                         }
                     }
                 }
             }
 
-            for ch in trimmed.chars() {
-                match ch {
-                    '{' => brace_depth += 1,
-                    '}' => {
-                        brace_depth = brace_depth.saturating_sub(1);
-                        if brace_depth == 0 {
-                            in_standalone_dark_block = false;
-                            selector_buf.clear();
-                        }
-                    }
-                    _ => {}
-                }
+            if !vars.is_empty() {
+                break;
             }
+        }
+
+        if vars.is_empty() {
+            return vars;
         }
 
         // Fixed-point relaxation across `var(--...)` dependency edges (bounded by 8 hops)
@@ -2168,9 +2234,10 @@ impl MiniKitSyncEngine {
             }
         }
 
-        Self::sync_unmodified_scaffold_readme(workspace_root, &bullets);
+        let manifest_already_synced =
+            Self::sync_unmodified_scaffold_readme(workspace_root, &bullets);
 
-        if Self::completed_plan_tasks(workspace_root).is_some() {
+        if !manifest_already_synced && Self::completed_plan_tasks(workspace_root).is_some() {
             let resolved_heading = Self::resolve_completed_project_heading(workspace_root);
             let (live_packages, live_dev_packages) =
                 super::scaffolder::MiniKitScaffolder::extract_dependencies_from_workspace(
@@ -2508,25 +2575,25 @@ impl MiniKitSyncEngine {
     /// generic starter boilerplate (`<h1>minitest...</h1>` / `Clean Minimal Starter`), enriches
     /// the header title/subtitle from `index.html` or `implementation.md` and appends the
     /// completed roadmap milestones and recorded user decisions.
-    fn sync_unmodified_scaffold_readme(workspace_root: &Path, decision_bullets: &str) {
+    fn sync_unmodified_scaffold_readme(workspace_root: &Path, decision_bullets: &str) -> bool {
         let readme_path = workspace_root.join("README.md");
         let Ok(mut readme) = fs::read_to_string(&readme_path) else {
-            return;
+            return false;
         };
         if !super::scaffolder::MiniKitScaffolder::is_scaffold_file_content(
             Some(workspace_root),
             "README.md",
             readme.trim(),
         ) {
-            return;
+            return false;
         }
 
         let Some(tasks) = Self::completed_plan_tasks(workspace_root) else {
-            return;
+            return false;
         };
         let resolved_heading = Self::resolve_completed_project_heading(workspace_root);
         if resolved_heading.is_none() && tasks.is_empty() && decision_bullets.is_empty() {
-            return;
+            return false;
         }
 
         let original_readme = readme.clone();
@@ -2785,6 +2852,7 @@ impl MiniKitSyncEngine {
         if modified && readme != original_readme {
             let _ = fs::write(&readme_path, readme);
         }
+        true
     }
 
     /// Renders the `## Directory Structure` tree block dynamically filtered by `.gitignore` rules
@@ -3042,10 +3110,17 @@ impl MiniKitSyncEngine {
         }
 
         // Propagate resolved project identity (`ws_name` -> `display_h1`) across all core spec docs
+        // Guard against corrupting common generic directory names (`app`, `api`, `web`, `ui`, `core`, `src`, `test`, `rust`, `lib`)
+        const GENERIC_DIR_NAMES: &[&str] = &[
+            "app", "api", "web", "ui", "core", "src", "lib", "test", "tests", "rust", "go", "docs",
+            "pkg", "cmd", "client", "server", "frontend", "backend",
+        ];
         if let (Some(ws_n), Some(h1)) = (ws_name, display_h1) {
             if ws_n != h1 {
                 let yaml_proj_old = format!("project: \"{ws_n}\"");
                 let yaml_proj_new = format!("project: \"{h1}\"");
+                let allow_backtick_replace = ws_n.len() >= 4
+                    && !GENERIC_DIR_NAMES.contains(&ws_n.to_ascii_lowercase().as_str());
                 let backtick_old = format!("`{ws_n}`");
                 let backtick_new = format!("`{h1}`");
                 let todo_h1_old = format!("# Tasks & Todo: {ws_n}");
@@ -3060,10 +3135,12 @@ impl MiniKitSyncEngine {
                         let Ok(existing_doc) = fs::read_to_string(&path) else {
                             continue;
                         };
-                        let updated_doc = existing_doc
+                        let mut updated_doc = existing_doc
                             .replace(&yaml_proj_old, &yaml_proj_new)
-                            .replace(&backtick_old, &backtick_new)
                             .replace(&todo_h1_old, &todo_h1_new);
+                        if allow_backtick_replace {
+                            updated_doc = updated_doc.replace(&backtick_old, &backtick_new);
+                        }
                         if updated_doc != existing_doc {
                             let _ = fs::write(&path, updated_doc);
                         }
@@ -3187,9 +3264,14 @@ mod tests {
             );
         }
 
-        // Verify packages/miniblocks.md was generated and skills/ directory does not exist
-        assert!(docs.join("packages").join("miniblocks.md").exists());
+        // Verify non-UI runtimes (rust) do NOT get React UI miniblocks.md polluted into packages/,
+        // and skills/ directory does not exist (empty/not created)
+        assert!(!docs.join("packages").join("miniblocks.md").exists());
         assert!(!docs.join("skills").exists());
+
+        // Verify UI runtimes (bun/node) DO receive packages/miniblocks.md
+        MiniKitSyncEngine::ensure_workflow_docs(&docs, "my_web_app", "bun");
+        assert!(docs.join("packages").join("miniblocks.md").exists());
     }
 
     #[test]

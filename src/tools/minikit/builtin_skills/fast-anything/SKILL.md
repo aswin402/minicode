@@ -1,6 +1,6 @@
 ---
 name: "fast-anything"
-description: "Core proof-driven performance optimization & targeted micro-porting superpower (EL4CTEO/fast-anything): static hotspot/portability scanning (power_perf scan), behavioral parity verification (verify_parity), and interleaved A/B benchmark proofs (bench -> NET_WIN/NO_SPEEDUP/REGRESSION)."
+description: "Core proof-driven performance optimization & targeted micro-porting superpower (EL4CTEO/fast-anything): representative-workload profiling, 2% runtime ROI floor, 20% unseen holdout parity verification, A/A noise-controlled interleaved benchmarks (power_perf -> NET_WIN/NOISY/REGRESSION), and reversible kill-switch cut-over."
 category: "orchestrator"
 kind: "workflow"
 globs: []
@@ -11,15 +11,21 @@ always_apply: false
 
 # Proof-Driven Performance Optimization (`EL4CTEO/fast-anything`)
 
-Optimize the **5% of hot code** that actually dominates runtime — never rewrite whole apps blindly, and enforce **Proof, Not Vibes** via `power_perf`.
+Optimize the **5% of hot code** that dominates real runtime — never rewrite whole apps blindly, and enforce **Proof, Not Vibes** via `power_perf` (and external `fast-anything` CLI/MCP when installed).
 
-## 4-Stage Proof-Driven Optimization Loop
-1. **Scan & Rank Hotspots (`power_perf(action="scan")`)**:
-   - Run `power_perf(action="scan")` to surface nested loops (`O(N^2)+`), inner-loop regex compilation, repeated JSON parsing, `.iterrows()`, and pure CPU-bound data-in/data-out functions ranked by `hotspot_score` and `portability_score`.
-   - Fix algorithmic / I/O-in-loop bottlenecks first; consider targeted native/Rust micro-ports only for pure CPU-bound functions with low FFI crossing overhead.
-2. **Implement Reversible Optimization or Micro-Port**:
-   - Keep the optimization behind a clean, reversible boundary (or env-var kill switch like `FAST_OPT_DISABLE=1`) so fallback to the original path stays trivial.
-3. **Prove Behavioral Parity (`power_perf(action="verify_parity")`)**:
-   - Run `power_perf(action="verify_parity", baseline_cmd="...", candidate_cmd="...", float_tol=1e-6)` across realistic inputs and edge cases (empty inputs, zeros, extremes, errors) before keeping any optimization.
-4. **Prove Real Net Speedup (`power_perf(action="bench")`)**:
-   - Run interleaved A/B timing via `power_perf(action="bench", baseline_cmd="...", candidate_cmd="...", runs=5)`. Ship ONLY on **`NET_WIN`** (`>= 1.05x` median speedup); if verdict is `NO_SPEEDUP` or `REGRESSION`, revert cleanly and keep the simpler code.
+## 5-Stage Proof-Driven Optimization Loop
+1. **Profile a Representative Workload (Never the Unit Test Suite)**:
+   - Run `power_perf(action="scan")` plus the language's real profiler (`py-spy`/`cProfile`, `node --cpu-prof`, `go test -cpuprofile`, `perf`) on a realistic workload.
+   - **2% Runtime ROI Floor**: Skip any function consuming `< 2%` of total runtime — optimizing it cannot deliver visible end-to-end speedup.
+   - Flag I/O-bound, random, global-stateful, or entry-script inline code as unportable until pure compute logic is extracted cleanly.
+2. **Capture Real Calls + 20% Unseen Holdout Split**:
+   - Record real call inputs/outputs and keep **20% held out** (unseen while implementing) plus boundary edge cases (`NaN`, `+-Infinity`, `-0.0`, empty inputs, non-ASCII Unicode like `"İstanbul🚀"`, large sizes) to prevent overfitting or special-casing.
+   - Never modify the original source function or recorded corpus while prototyping.
+3. **Implement Reversible Optimization or Micro-Port**:
+   - Preserve exact source semantics (UTF-16 vs Unicode scalar `.chars()`, integer overflow ranges, float op order, error paths) while eliminating allocations (`with_capacity`, borrowing, ASCII fast paths).
+   - Keep the cut-over reversible behind an instant kill switch (e.g., `FAST_ANYTHING_DISABLE=1`).
+4. **Prove Behavioral Parity (`power_perf(action="verify_parity")`)**:
+   - Compile in `--release` and verify 100% parity across all recorded, holdout, and synthetic edge cases, confirming net per-call win *after* FFI/marshaling overhead.
+5. **Prove Net Speedup With A/A Noise Control (`power_perf(action="bench")`)**:
+   - Run interleaved rounds with A/A baseline control (`A1, B, A2`) measuring end-to-end time.
+   - Ship **ONLY** on **`NET_WIN`** (`>= 1.05x` speedup exceeding A/A noise floor). If verdict is `NO_SPEEDUP`, `NOISY_ENVIRONMENT`, or `REGRESSION`, revert cleanly and keep the simpler code.

@@ -15,51 +15,23 @@ fn test_minikit_schemas_registered_in_registry() {
     let schemas = minikit_tools::get_schemas();
     let names: Vec<String> = schemas.into_iter().map(|s| s.name).collect();
 
-    assert!(
-        names.contains(&"kit_stack_list".to_string())
-            || names.contains(&"onpkg_stack_list".to_string())
-    );
-    assert!(
-        names.contains(&"kit_stack_show".to_string())
-            || names.contains(&"onpkg_stack_show".to_string())
-    );
-    assert!(
-        names.contains(&"kit_stack_add".to_string())
-            || names.contains(&"onpkg_stack_add".to_string())
-    );
-    assert!(
-        names.contains(&"kit_skill_list".to_string())
-            || names.contains(&"onpkg_skill_list".to_string())
-    );
-    assert!(
-        names.contains(&"kit_skill_install".to_string())
-            || names.contains(&"onpkg_skill_install".to_string())
-    );
-    assert!(names.contains(&"kit_sync".to_string()) || names.contains(&"onpkg_sync".to_string()));
-    assert!(
-        names.contains(&"kit_doctor".to_string()) || names.contains(&"onpkg_doctor".to_string())
-    );
-    assert!(
-        names.contains(&"kit_stack_snapshot".to_string())
-            || names.contains(&"minikit_stack_snapshot".to_string())
-            || names.contains(&"onpkg_stack_snapshot".to_string())
-    );
-    assert!(
-        names.contains(&"kit_block_list".to_string())
-            || names.contains(&"onpkg_block_list".to_string())
-    );
-    assert!(
-        names.contains(&"kit_block_add".to_string())
-            || names.contains(&"onpkg_block_add".to_string())
-    );
+    assert!(names.contains(&"kit_stack_list".to_string()));
+    assert!(names.contains(&"kit_stack_show".to_string()));
+    assert!(names.contains(&"kit_stack_add".to_string()));
+    assert!(names.contains(&"kit_skill_list".to_string()));
+    assert!(names.contains(&"kit_skill_install".to_string()));
+    assert!(names.contains(&"kit_sync".to_string()));
+    assert!(names.contains(&"kit_doctor".to_string()));
+    assert!(names.contains(&"kit_outdated".to_string()));
+    assert!(names.contains(&"kit_stack_snapshot".to_string()));
+    assert!(names.contains(&"kit_block_list".to_string()));
+    assert!(names.contains(&"kit_block_add".to_string()));
 
     // Global ToolRegistry check
     let global_schemas = ToolRegistry::get_tool_schemas();
     let global_names: Vec<String> = global_schemas.into_iter().map(|s| s.name).collect();
-    assert!(
-        global_names.contains(&"kit_stack_add".to_string())
-            || global_names.contains(&"onpkg_stack_add".to_string())
-    );
+    assert!(global_names.contains(&"kit_stack_add".to_string()));
+    assert!(global_names.contains(&"kit_outdated".to_string()));
     assert!(global_names.contains(&"kit_stack_snapshot".to_string()));
     assert!(global_names.contains(&"kit_block_list".to_string()));
     assert!(global_names.contains(&"kit_block_add".to_string()));
@@ -83,7 +55,7 @@ fn test_native_builtin_stacks_catalogue() {
     assert!(names.contains(&"mern".to_string()));
     assert!(names.contains(&"pern".to_string()));
     assert!(names.contains(&"flutter-riverpod-my_app".to_string()));
-    // Check 3 newly ported stacks from onpkg / minikit
+    // Check built-in CLI, static, and API stacks in MiniKit
     assert!(names.contains(&"rust-cli".to_string()));
     assert!(names.contains(&"static-website".to_string()));
     assert!(names.contains(&"express-api".to_string()));
@@ -105,11 +77,11 @@ async fn test_native_scaffolding_end_to_end() {
     assert!(api_dir.join("app/main.py").exists());
     assert!(api_dir.join("alembic.ini").exists());
     assert!(api_dir.join("justfile").exists());
+    assert!(api_dir.join("pyproject.toml").exists());
     assert!(api_dir.join("minikit.json").exists());
-    assert!(api_dir.join("onpkg.json").exists());
-    assert!(api_dir.join("AGENTS.md").exists());
-    assert!(api_dir.join("minikit_docs/prd.md").exists());
-    assert!(api_dir.join("minikit_docs/todo.md").exists());
+    assert!(api_dir.join(minicode::constants::MINICODE_MD_FILE).exists());
+    assert!(api_dir.join("minikit_docs/core/prd.md").exists());
+    assert!(api_dir.join("minikit_docs/core/todo.md").exists());
 }
 
 #[test]
@@ -127,8 +99,9 @@ fn test_native_runtime_detection_and_sync() {
     let sync_res = MiniKitSyncEngine::sync(workspace).unwrap();
     assert!(sync_res.contains("Synchronized `"));
     assert!(workspace.join("minikit.json").exists());
-    assert!(workspace.join("onpkg.json").exists());
-    assert!(workspace.join("AGENTS.md").exists());
+    assert!(workspace
+        .join(minicode::constants::MINICODE_MD_FILE)
+        .exists());
 }
 
 #[test]
@@ -150,7 +123,8 @@ fn test_slash_commands_contain_stack_plan_goal() {
 
 #[test]
 fn test_stack_select_modal_state_and_filter() {
-    let mut modal = ModalState::new_stack_select();
+    let temp = tempdir().unwrap();
+    let mut modal = ModalState::new_stack_select(temp.path());
     match modal {
         ModalState::StackSelect {
             ref stacks,
@@ -170,10 +144,22 @@ fn test_stack_select_modal_state_and_filter() {
 
     match modal {
         ModalState::StackSelect {
+            ref stacks,
             ref filtered_indices,
             ..
         } => {
-            assert_eq!(filtered_indices.len(), 1);
+            assert!(
+                filtered_indices.len() >= 3,
+                "Expected fastapi, fastapi-minimal, fastapi-ai matches, got {}",
+                filtered_indices.len()
+            );
+            for &idx in filtered_indices {
+                assert!(
+                    stacks[idx].name.contains("fastapi"),
+                    "Unexpected filtered stack: {}",
+                    stacks[idx].name
+                );
+            }
         }
         _ => panic!("Expected ModalState::StackSelect"),
     }
@@ -181,10 +167,7 @@ fn test_stack_select_modal_state_and_filter() {
 
 #[test]
 fn test_system_prompt_autonomous_protocols() {
-    assert!(
-        DEFAULT_SYSTEM_PROMPT.contains("kit_stack_add")
-            || DEFAULT_SYSTEM_PROMPT.contains("onpkg_stack_add")
-    );
+    assert!(DEFAULT_SYSTEM_PROMPT.contains("kit_stack_add"));
     assert!(DEFAULT_SYSTEM_PROMPT.contains("todo.md"));
     assert!(
         DEFAULT_SYSTEM_PROMPT.contains("locate_symbol")
@@ -319,9 +302,8 @@ async fn test_scaffold_new_stacks_and_drift_healing() {
     let cli_dir = workspace.join("my_cli");
     assert!(cli_dir.join("Cargo.toml").exists());
     assert!(cli_dir.join("src/main.rs").exists());
-    assert!(cli_dir.join("AGENTS.md").exists());
+    assert!(cli_dir.join(minicode::constants::MINICODE_MD_FILE).exists());
     assert!(cli_dir.join("minikit.json").exists());
-    assert!(cli_dir.join("onpkg.json").exists());
 
     // 2. Check architecture drift: should be in sync (0 missing)
     let drift_clean = minicode::tools::minikit::diff::diff_stack(&cli_dir, None, false).unwrap();
@@ -580,7 +562,7 @@ async fn test_snapshot_stack_tool_dispatch_and_scaffold_cycle() {
     assert!(stack.files.iter().any(|f| f.path == "src/index.ts"));
     assert!(stack.files.iter().any(|f| f.path == "src/routes.ts"));
 
-    // 5. Test alias dispatch (minikit_stack_snapshot or onpkg_stack_snapshot)
+    // 5. Test alias dispatch (minikit_stack_snapshot)
     let alias_args = json!({
         "name": "alias-stack",
         "global": false
@@ -588,7 +570,7 @@ async fn test_snapshot_stack_tool_dispatch_and_scaffold_cycle() {
     let alias_res = ToolRegistry::dispatch(
         workspace,
         "call_snap_2",
-        "onpkg_stack_snapshot",
+        "minikit_stack_snapshot",
         &alias_args,
         None,
         1,
@@ -738,10 +720,14 @@ async fn test_remote_stack_scaffolding_and_dispatch() {
     assert!(workspace.join("app1").join("package.json").exists());
     assert!(workspace.join("app1").join("src").join("index.ts").exists());
     assert!(workspace.join("app1").join("minikit.json").exists());
-    assert!(workspace.join("app1").join("AGENTS.md").exists());
+    assert!(workspace
+        .join("app1")
+        .join(minicode::constants::MINICODE_MD_FILE)
+        .exists());
     assert!(workspace
         .join("app1")
         .join("minikit_docs")
+        .join("core")
         .join("prd.md")
         .exists());
     assert!(!workspace.join("app1").join(".git").exists());

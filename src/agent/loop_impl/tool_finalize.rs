@@ -101,7 +101,7 @@ impl AgentLoop {
             }
             if matches!(
                 tool_call.name.as_str(),
-                "kit_stack_add" | "minikit_stack_add" | "onpkg_stack_add"
+                "kit_stack_add" | "minikit_stack_add"
             ) {
                 let manifest_skills: Vec<String> =
                     std::fs::read_to_string(self.workspace_root.join("minikit.json"))
@@ -180,7 +180,7 @@ impl AgentLoop {
                         "vault_skill_show",
                         "skill_show",
                         "kit_skill_show",
-                        "onpkg_skill_show",
+                        "minikit_skill_show",
                     ],
                     "using",
                     &["name", "skill_name"],
@@ -191,7 +191,7 @@ impl AgentLoop {
                         "vault_skill_load",
                         "skill_load",
                         "kit_skill_install",
-                        "onpkg_skill_install",
+                        "minikit_skill_install",
                         "vault_bundle_load",
                         "vault_ingest",
                         "vault_source_ingest",
@@ -221,7 +221,7 @@ impl AgentLoop {
                     &[
                         "vault_unload",
                         "kit_skill_remove",
-                        "onpkg_skill_remove",
+                        "minikit_skill_remove",
                         "vault_bundle_unload",
                         "vault_delete",
                     ],
@@ -1226,15 +1226,63 @@ impl AgentLoop {
 
         let is_noop_progress_call =
             tool_call.name == "update_progress" && tool_result.output.contains("(auto-reconciled");
+        let caps = crate::tools::concurrency::tool_capabilities(&tool_call.name);
         if !plan_emitted
             && tool_result.success
             && !is_noop_progress_call
             && (tool_call.name.contains("plan")
                 || tool_call.name == "update_progress"
-                || crate::tools::concurrency::tool_capabilities(&tool_call.name).is_verification()
+                || caps.is_verification()
                 || tool_call.arguments.to_string().contains("todo.md"))
         {
             self.emit_current_plan(Some(turn_id), event_sender);
+        }
+
+        // Phase-boundary strategic soft compaction: when a verified check or milestone finishes
+        // cleanly and utilization sits in the soft band, reclaim uncached suffix tokens cleanly
+        // between phases without breaking KV cache prefixes or interrupting mid-edit work.
+        let is_passing_test_cmd = caps.is_shell_exec()
+            && tool_result.success
+            && tool_call
+                .arguments
+                .get("command")
+                .and_then(|v| v.as_str())
+                .is_some_and(
+                    crate::agent::verification_barrier::TestFreshnessState::is_test_runner_command,
+                );
+        if tool_result.success && (caps.is_phase_boundary() || is_passing_test_cmd) {
+            let (_, _, util_ratio) = self.compactor.peek_utilization(&self.messages);
+            let directive =
+                self.lifecycle_bus
+                    .emit(&crate::agent::lifecycle::LifecycleEvent::PhaseCompleted {
+                        workspace_root: &self.workspace_root,
+                        session_id: &self.session_id,
+                        turn_id,
+                        phase_label: &tool_call.name,
+                        tests_clean: tool_result.success,
+                        utilization_ratio: util_ratio,
+                        compaction_config: self.compactor.compaction_config(),
+                    });
+            if let crate::agent::lifecycle::LifecycleDirective::RequestSoftCompact { reason } =
+                directive
+            {
+                if let Some(m) = self
+                    .compactor
+                    .compact_phase_boundary(&mut self.messages, self.kv_watermark_idx)
+                {
+                    let saved = m.tokens_before.saturating_sub(m.tokens_after);
+                    if saved > 0 {
+                        self.turn_pruned_tokens_saved
+                            .fetch_add(saved, std::sync::atomic::Ordering::Relaxed);
+                        tracing::info!(
+                            phase = %tool_call.name,
+                            reason = %reason,
+                            tokens_saved = saved,
+                            "Applied phase-boundary strategic soft compaction"
+                        );
+                    }
+                }
+            }
         }
 
         self.session_active_categories.clone_from(active_categories);

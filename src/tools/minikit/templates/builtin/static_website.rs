@@ -6,8 +6,8 @@ pub fn static_website() -> Stack {
     Stack {
         hooks: vec![],
         name: "static-website".into(),
-        runtime: "bun".into(),
-        description: "Minimal modern HTML5 + CSS3 + JS static website".into(),
+        runtime: "static".into(),
+        description: "Minimal modern HTML5 + CSS3 + JS static website (zero build step)".into(),
         packages: vec![],
         dev_packages: vec![],
         transitive_packages: vec![],
@@ -19,7 +19,7 @@ pub fn static_website() -> Stack {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Modern Static Website</title>
+  <title>{{project_name}}</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>

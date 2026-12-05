@@ -1,5 +1,6 @@
 #![allow(clippy::all, unused)]
 
+use crate::tools::minikit::stacks::layers;
 use crate::tools::minikit::stacks::{Stack, StackFile};
 
 pub fn next_template() -> Stack {
@@ -7,7 +8,7 @@ pub fn next_template() -> Stack {
         hooks: vec![],
         name: "next-template".into(),
         runtime: "bun".into(),
-        description: "Upgraded Next.js 16 + Bun + Tailwind CSS v4 + Prisma 7 + Professional Backend".into(),
+        description: "Next.js App Router + Bun + Tailwind v4 + Prisma + Oxlint & Oxfmt + Full Backend".into(),
         packages: vec![
             "@hookform/resolvers".into(),
             "@tanstack/react-query".into(),
@@ -46,8 +47,8 @@ pub fn next_template() -> Stack {
             "@types/node".into(),
             "@types/react".into(),
             "@types/react-dom".into(),
-            "eslint".into(),
-            "eslint-config-next".into(),
+            "oxlint".into(),
+            "oxfmt".into(),
             "tailwindcss".into(),
             "@tailwindcss/postcss".into(),
             "@types/pg".into(),
@@ -485,7 +486,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { ThemeToggle } from './ThemeToggle';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
-import { LogOut, User as UserIcon, Shield, Loader2, Home, Newspaper } from 'lucide-react';
+import { LogOut, Shield, Loader2, Home, Newspaper } from 'lucide-react';
 import { LoginFormSchema, RegisterFormSchema } from '@/types/schema';
 
 export function Navbar() {
@@ -624,7 +625,7 @@ export function Navbar() {
                   <label className="text-xs font-semibold text-muted-foreground">Full Name</label>
                   <Input
                     type="text"
-                    placeholder="Aswin Dev"
+                    placeholder="Alex Taylor"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
@@ -701,15 +702,17 @@ export function Navbar() {
 import { useTheme } from 'next-themes';
 import { Sun, Moon } from 'lucide-react';
 import { Button } from './ui/button';
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
+
+const emptySubscribe = () => () => {};
 
 export function ThemeToggle() {
   const { setTheme, resolvedTheme } = useTheme();
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
 
   if (!mounted) {
     return <div className="w-10 h-10 rounded-md bg-muted/40" />;
@@ -736,33 +739,9 @@ export function ThemeToggle() {
                 binary_content: None,
             },
             StackFile {
-                path: "eslint.config.mjs".into(),
-                content: r###"import { defineConfig, globalIgnores } from "eslint/config";
-import nextVitals from "eslint-config-next/core-web-vitals";
-import nextTs from "eslint-config-next/typescript";
-
-const eslintConfig = defineConfig([
-  ...nextVitals,
-  ...nextTs,
-  // Override default ignores of eslint-config-next.
-  globalIgnores([
-    // Default ignores of eslint-config-next:
-    ".next/**",
-    "out/**",
-    "build/**",
-    "next-env.d.ts",
-  ]),
-]);
-
-export default eslintConfig;
-"###.into(),
-                binary_content: None,
-            },
-            StackFile {
                 path: "app/globals.css".into(),
                 content: r###"@import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -963,7 +942,6 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter }
 import {
   Zap,
   ShieldCheck,
-  Package,
   Database,
   Flame,
   ArrowRight,
@@ -1302,7 +1280,7 @@ import bcrypt from 'bcryptjs';
 import { logger } from '@/lib/logger';
 import { withLogging } from '@/lib/api-logger';
 
-async function seedHandler(request: NextRequest) {
+async function seedHandler(_request: NextRequest) {
   if (process.env.NODE_ENV === 'production') {
     return NextResponse.json(
       { success: false, error: 'Seeding API disabled in production' },
@@ -1331,7 +1309,7 @@ async function seedHandler(request: NextRequest) {
     const user1 = await prisma.user.create({
       data: {
         email: 'user1@example.com',
-        name: 'Aswin Dev',
+        name: 'Alex Taylor',
         password: userPassword,
         role: 'USER',
       },
@@ -1406,7 +1384,8 @@ import { withLogging } from '@/lib/api-logger';
 async function getHandler(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get('limit') || '10', 10);
+    const rawLimit = Number.parseInt(searchParams.get('limit') || '10', 10);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 10;
 
     const posts = await prisma.post.findMany({
       take: limit,
@@ -1782,73 +1761,74 @@ export const POST = withLogging(loginHandler);
             StackFile {
                 path: "package.json".into(),
                 content: r###"{
-  "name": "minikit_next",
+  "name": "{{project_slug}}",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "typecheck": "tsc --noEmit",
     "db:migrate": "prisma migrate dev",
     "db:generate": "prisma generate",
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1063.0",
-    "@aws-sdk/s3-request-presigner": "^3.1063.0",
-    "@hookform/resolvers": "^5.4.0",
-    "@prisma/adapter-pg": "^7.8.0",
-    "@prisma/client": "^7.8.0",
-    "@tanstack/react-query": "^5.101.0",
-    "axios": "^1.17.0",
-    "bcryptjs": "^3.0.3",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "cors": "^2.8.6",
-    "ioredis": "^5.11.1",
-    "jsonwebtoken": "^9.0.3",
-    "lucide-react": "^1.17.0",
-    "next": "16.2.7",
-    "next-themes": "^0.4.6",
-    "node-cron": "^4.2.1",
-    "nodemailer": "^8.0.10",
-    "pg": "^8.21.0",
-    "pino": "^10.3.1",
-    "radix-ui": "^1.5.0",
-    "react": "19.2.4",
-    "react-dom": "19.2.4",
-    "react-hook-form": "^7.77.0",
-    "shadcn": "^4.10.0",
-    "superjson": "^2.2.6",
-    "tailwind-merge": "^3.6.0",
-    "tw-animate-css": "^1.4.0",
-    "zod": "^4.4.3",
-    "zustand": "^5.0.14"
+    "@aws-sdk/client-s3": "{{pkg:@aws-sdk/client-s3:^3}}",
+    "@aws-sdk/s3-request-presigner": "{{pkg:@aws-sdk/s3-request-presigner:^3}}",
+    "@hookform/resolvers": "{{pkg:@hookform/resolvers:^5}}",
+    "@prisma/adapter-pg": "{{pkg:@prisma/adapter-pg:^7}}",
+    "@prisma/client": "{{pkg:@prisma/client:^7}}",
+    "@tanstack/react-query": "{{pkg:@tanstack/react-query:^5}}",
+    "axios": "{{pkg:axios:^1}}",
+    "bcryptjs": "{{pkg:bcryptjs:^3}}",
+    "class-variance-authority": "{{pkg:class-variance-authority}}",
+    "clsx": "{{pkg:clsx}}",
+    "cors": "{{pkg:cors}}",
+    "dotenv": "{{pkg:dotenv}}",
+    "ioredis": "{{pkg:ioredis:^5}}",
+    "jsonwebtoken": "{{pkg:jsonwebtoken:^9}}",
+    "lucide-react": "{{pkg:lucide-react}}",
+    "next": "{{pkg:next}}",
+    "next-themes": "{{pkg:next-themes}}",
+    "node-cron": "{{pkg:node-cron}}",
+    "nodemailer": "{{pkg:nodemailer}}",
+    "pg": "{{pkg:pg:^8}}",
+    "pino": "{{pkg:pino}}",
+    "radix-ui": "{{pkg:radix-ui}}",
+    "react": "{{pkg:react:^19}}",
+    "react-dom": "{{pkg:react-dom:^19}}",
+    "react-hook-form": "{{pkg:react-hook-form:^7}}",
+    "shadcn": "{{pkg:shadcn}}",
+    "superjson": "{{pkg:superjson}}",
+    "tailwind-merge": "{{pkg:tailwind-merge}}",
+    "tw-animate-css": "{{pkg:tw-animate-css}}",
+    "zod": "{{pkg:zod}}",
+    "zustand": "{{pkg:zustand:^5}}"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4",
-    "@types/bcryptjs": "^3.0.0",
-    "@types/cors": "^2.8.19",
-    "@types/jsonwebtoken": "^9.0.10",
-    "@types/node": "^20",
-    "@types/node-cron": "^3.0.11",
-    "@types/nodemailer": "^8.0.0",
-    "@types/pg": "^8.20.0",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    "eslint": "^9",
-    "eslint-config-next": "16.2.7",
-    "pino-pretty": "^13.1.3",
-    "prisma": "^7.8.0",
-    "tailwindcss": "^4",
-    "typescript": "^5"
+    "@tailwindcss/postcss": "{{pkg:@tailwindcss/postcss:^4}}",
+    "@types/bcryptjs": "{{pkg:@types/bcryptjs}}",
+    "@types/cors": "{{pkg:@types/cors}}",
+    "@types/jsonwebtoken": "{{pkg:@types/jsonwebtoken}}",
+    "@types/node": "{{pkg:@types/node}}",
+    "@types/node-cron": "{{pkg:@types/node-cron}}",
+    "@types/nodemailer": "{{pkg:@types/nodemailer}}",
+    "@types/pg": "{{pkg:@types/pg}}",
+    "@types/react": "{{pkg:@types/react:^19}}",
+    "@types/react-dom": "{{pkg:@types/react-dom:^19}}",
+    "oxfmt": "{{pkg:oxfmt}}",
+    "oxlint": "{{pkg:oxlint}}",
+    "pino-pretty": "{{pkg:pino-pretty}}",
+    "prisma": "{{pkg:prisma:^7}}",
+    "tailwindcss": "{{pkg:tailwindcss:^4}}",
+    "typescript": "{{pkg:typescript:^5}}"
   },
-  "ignoreScripts": [
-    "sharp",
-    "unrs-resolver"
-  ],
   "trustedDependencies": [
     "sharp",
     "unrs-resolver"
@@ -1858,6 +1838,11 @@ export const POST = withLogging(loginHandler);
   }
 }
 "###.into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: ".env.example".into(),
+                content: "DATABASE_URL=\"postgresql://postgres:CHANGE_ME@localhost:5432/{{project_ident}}\"\nJWT_SECRET=\"CHANGE_ME\"\nREDIS_URL=\"redis://localhost:6379\"\n".into(),
                 binary_content: None,
             },
             StackFile {
@@ -2076,7 +2061,7 @@ export function cn(...inputs: ClassValue[]) {
                 path: "lib/jwt.ts".into(),
                 content: r###"import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-key-change-me';
+const JWT_SECRET = process.env.JWT_SECRET || '{{jwt_secret}}';
 
 interface TokenPayload {
   userId: string;
@@ -2553,7 +2538,7 @@ export const useAuth = () => {
           return data.data;
         }
         return null;
-      } catch (error) {
+      } catch {
         logger.debug('No active session found');
         setUser(null);
         return null;
@@ -3207,7 +3192,7 @@ async function main() {
   const user1 = await prisma.user.create({
     data: {
       email: 'user1@example.com',
-      name: 'Aswin Dev',
+      name: 'Alex Taylor',
       password: userPassword,
       role: 'USER',
     },
@@ -3327,18 +3312,16 @@ export type CreatePostValues = z.infer<typeof CreatePostSchema>;
             },
             StackFile {
                 path: "docker-compose.yml".into(),
-                content: r###"version: '3.8'
-
-services:
+                content: r###"services:
   postgres:
     image: postgres:16-alpine
-    container_name: minikit-postgres
+    container_name: {{project_slug}}-postgres
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: minikit_db
+      POSTGRES_PASSWORD: '{{db_password}}'
+      POSTGRES_DB: '{{project_ident}}'
     ports:
-      - '5434:5432'
+      - '5432:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     restart: always
@@ -3360,6 +3343,440 @@ export default config;
 "###.into(),
                 binary_content: None,
             },
+            StackFile {
+                path: ".oxlintrc.json".into(),
+                content: layers::oxc_config_files(&["typescript", "react", "nextjs"])[0]
+                    .content
+                    .clone(),
+                binary_content: None,
+            },
+            StackFile {
+                path: ".oxfmtrc.json".into(),
+                content: layers::oxc_config_files(&["typescript", "react", "nextjs"])[1]
+                    .content
+                    .clone(),
+                binary_content: None,
+            },
         ],
+    }
+}
+
+/// Clean minimal Next.js App Router + React 19 + Tailwind v4 + Oxlint & Oxfmt (zero DB/S3/Redis bloat).
+pub fn next_minimal() -> Stack {
+    let mut files = vec![
+        StackFile {
+            path: "package.json".into(),
+            content: r##"{
+  "name": "{{project_slug}}",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "typecheck": "tsc --noEmit",
+    "check": "oxfmt --check && oxlint && tsc --noEmit"
+  },
+  "dependencies": {
+    "lucide-react": "{{pkg:lucide-react}}",
+    "next": "{{pkg:next}}",
+    "react": "{{pkg:react:^19}}",
+    "react-dom": "{{pkg:react-dom:^19}}"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "{{pkg:@tailwindcss/postcss:^4}}",
+    "@types/node": "{{pkg:@types/node}}",
+    "@types/react": "{{pkg:@types/react:^19}}",
+    "@types/react-dom": "{{pkg:@types/react-dom:^19}}",
+    "oxfmt": "{{pkg:oxfmt}}",
+    "oxlint": "{{pkg:oxlint}}",
+    "tailwindcss": "{{pkg:tailwindcss:^4}}",
+    "typescript": "{{pkg:typescript:^5}}"
+  }
+}
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "next.config.ts".into(),
+            content: r##"import type { NextConfig } from 'next';
+
+const nextConfig: NextConfig = {};
+
+export default nextConfig;
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "postcss.config.mjs".into(),
+            content: r##"const config = {
+  plugins: {
+    '@tailwindcss/postcss': {},
+  },
+};
+
+export default config;
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "tsconfig.json".into(),
+            content: r##"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": { "@/*": ["./*"] }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "app/globals.css".into(),
+            content: "@import \"tailwindcss\";\n".into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "app/layout.tsx".into(),
+            content: r##"import type { Metadata } from 'next';
+import type { ReactNode } from 'react';
+import './globals.css';
+
+export const metadata: Metadata = {
+  title: '{{project_name}}',
+  description: 'Minimal Next.js App Router starter powered by MiniKit + Oxc',
+};
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <body className="bg-zinc-950 text-zinc-100 antialiased">{children}</body>
+    </html>
+  );
+}
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "app/page.tsx".into(),
+            content: r##"export default function HomePage() {
+  return (
+    <main className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center">
+      <h1 className="text-4xl font-semibold tracking-tight">{{project_name}}</h1>
+      <p className="max-w-md text-zinc-400">
+        Next.js App Router + Tailwind CSS v4 + Oxlint &amp; Oxfmt (Rust).
+      </p>
+    </main>
+  );
+}
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: ".gitignore".into(),
+            content: "node_modules/\n.next/\nout/\n.env\n.env.local\n".into(),
+            binary_content: None,
+        },
+    ];
+    files.extend(layers::oxc_config_files(&["typescript", "react", "nextjs"]));
+
+    Stack {
+        hooks: vec![],
+        name: "next-minimal".into(),
+        runtime: "bun".into(),
+        description: "Minimal Next.js App Router + React 19 + Tailwind v4 + Oxlint & Oxfmt (Rust)"
+            .into(),
+        packages: vec![
+            "lucide-react".into(),
+            "next".into(),
+            "react".into(),
+            "react-dom".into(),
+        ],
+        dev_packages: vec![
+            "@tailwindcss/postcss".into(),
+            "@types/node".into(),
+            "@types/react".into(),
+            "@types/react-dom".into(),
+            "oxfmt".into(),
+            "oxlint".into(),
+            "tailwindcss".into(),
+            "typescript".into(),
+        ],
+        transitive_packages: vec![],
+        files,
+    }
+}
+
+/// Next.js App Router + Drizzle ORM + PostgreSQL + Zod + Tailwind v4 + Biome v2.
+pub fn next_drizzle() -> Stack {
+    let files = vec![
+        StackFile {
+            path: "package.json".into(),
+            content: r##"{
+  "name": "{{project_slug}}",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "db:generate": "drizzle-kit generate",
+    "db:push": "drizzle-kit push",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "typecheck": "tsc --noEmit",
+    "check": "biome check . && tsc --noEmit"
+  },
+  "dependencies": {
+    "dotenv": "{{pkg:dotenv}}",
+    "drizzle-orm": "{{pkg:drizzle-orm}}",
+    "lucide-react": "{{pkg:lucide-react}}",
+    "next": "{{pkg:next}}",
+    "postgres": "{{pkg:postgres}}",
+    "react": "{{pkg:react:^19}}",
+    "react-dom": "{{pkg:react-dom:^19}}",
+    "zod": "{{pkg:zod}}"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "{{pkg:@biomejs/biome:^2}}",
+    "@tailwindcss/postcss": "{{pkg:@tailwindcss/postcss:^4}}",
+    "@types/node": "{{pkg:@types/node}}",
+    "@types/react": "{{pkg:@types/react:^19}}",
+    "@types/react-dom": "{{pkg:@types/react-dom:^19}}",
+    "drizzle-kit": "{{pkg:drizzle-kit}}",
+    "tailwindcss": "{{pkg:tailwindcss:^4}}",
+    "typescript": "{{pkg:typescript:^5}}"
+  }
+}
+"##
+            .into(),
+            binary_content: None,
+        },
+        layers::biome_config_file(),
+        StackFile {
+            path: "next.config.ts".into(),
+            content: "import type { NextConfig } from 'next';\n\nconst nextConfig: NextConfig = {};\n\nexport default nextConfig;\n".into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "postcss.config.mjs".into(),
+            content: "const config = {\n  plugins: {\n    '@tailwindcss/postcss': {},\n  },\n};\n\nexport default config;\n".into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "tsconfig.json".into(),
+            content: r##"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": { "@/*": ["./*"] }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "drizzle.config.ts".into(),
+            content: r##"import 'dotenv/config';
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  schema: './db/schema.ts',
+  out: './drizzle',
+  dialect: 'postgresql',
+  dbCredentials: {
+    url: process.env.DATABASE_URL ?? '',
+  },
+});
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "db/schema.ts".into(),
+            content: r##"import { pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+
+export const notes = pgTable('notes', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  body: text('body').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export type Note = typeof notes.$inferSelect;
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "db/index.ts".into(),
+            content: r##"import { drizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+import * as schema from './schema';
+
+const connectionString =
+  process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@localhost:5432/{{project_ident}}';
+
+const client = postgres(connectionString, { prepare: false });
+export const db = drizzle(client, { schema });
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "app/globals.css".into(),
+            content: "@import \"tailwindcss\";\n".into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "app/layout.tsx".into(),
+            content: r##"import type { Metadata } from 'next';
+import type { ReactNode } from 'react';
+import './globals.css';
+
+export const metadata: Metadata = {
+  title: '{{project_name}}',
+  description: 'Next.js App Router + Drizzle ORM + Tailwind v4 + Biome v2',
+};
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <body className="bg-zinc-950 text-zinc-100 antialiased">{children}</body>
+    </html>
+  );
+}
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "app/page.tsx".into(),
+            content: r##"export default function HomePage() {
+  return (
+    <main className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center">
+      <h1 className="text-4xl font-semibold tracking-tight">{{project_name}}</h1>
+      <p className="max-w-md text-zinc-400">
+        Next.js App Router + Drizzle ORM + PostgreSQL + Biome v2.
+      </p>
+    </main>
+  );
+}
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "app/api/health/route.ts".into(),
+            content: r##"import { NextResponse } from 'next/server';
+
+export async function GET() {
+  return NextResponse.json({ status: 'ok', stack: 'next-drizzle' });
+}
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: "docker-compose.yml".into(),
+            content: r##"services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: '{{db_password}}'
+      POSTGRES_DB: '{{project_ident}}'
+    ports:
+      - '5432:5432'
+"##
+            .into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: ".env".into(),
+            content: "DATABASE_URL=\"postgresql://postgres:{{db_password}}@localhost:5432/{{project_ident}}\"\n".into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: ".env.example".into(),
+            content: "DATABASE_URL=\"postgresql://postgres:CHANGE_ME@localhost:5432/{{project_ident}}\"\n".into(),
+            binary_content: None,
+        },
+        StackFile {
+            path: ".gitignore".into(),
+            content: "node_modules/\n.next/\nout/\n.env\n.env.local\n".into(),
+            binary_content: None,
+        },
+    ];
+
+    Stack {
+        hooks: vec![],
+        name: "next-drizzle".into(),
+        runtime: "bun".into(),
+        description: "Next.js App Router + Drizzle ORM + PostgreSQL + Zod + Tailwind v4 + Biome v2"
+            .into(),
+        packages: vec![
+            "dotenv".into(),
+            "drizzle-orm".into(),
+            "lucide-react".into(),
+            "next".into(),
+            "postgres".into(),
+            "react".into(),
+            "react-dom".into(),
+            "zod".into(),
+        ],
+        dev_packages: vec![
+            "@biomejs/biome".into(),
+            "@tailwindcss/postcss".into(),
+            "@types/node".into(),
+            "@types/react".into(),
+            "@types/react-dom".into(),
+            "drizzle-kit".into(),
+            "tailwindcss".into(),
+            "typescript".into(),
+        ],
+        transitive_packages: vec![],
+        files,
     }
 }

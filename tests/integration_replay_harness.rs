@@ -1,5 +1,8 @@
-use minicode::agent::replay::{RecordedToolCall, ReplayHarness, SessionTape};
+use minicode::agent::replay::{
+    EvalAssertion, EvalCapsule, EvalSuiteReport, RecordedToolCall, ReplayHarness, SessionTape,
+};
 use minicode::config::Config;
+use std::collections::BTreeMap;
 use std::fs;
 use tempfile::tempdir;
 
@@ -66,4 +69,74 @@ async fn test_full_session_replay_with_tool_invocations() {
     );
     assert_eq!(report.passed_turns, 2);
     assert_eq!(report.matched_tool_calls, 2);
+}
+
+#[tokio::test]
+async fn test_eval_capsule_pass_at_k_pass_pow_k_and_journal_roundtrip() {
+    let dir = tempdir().unwrap();
+    let workspace = dir.path();
+
+    let mut setup_files = BTreeMap::new();
+    setup_files.insert("notes.txt".to_string(), "Line 1\n".to_string());
+
+    let mut tape = SessionTape::new("capsule_read_write", "mock-eval");
+    tape.add_turn(
+        1,
+        "Read notes.txt and write summary.txt".to_string(),
+        "Wrote summary.txt cleanly.".to_string(),
+        vec![
+            RecordedToolCall {
+                id: "call_1".to_string(),
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({ "path": "notes.txt" }),
+                output: String::new(),
+                success: true,
+            },
+            RecordedToolCall {
+                id: "call_2".to_string(),
+                name: "write_file".to_string(),
+                arguments: serde_json::json!({
+                    "path": "summary.txt",
+                    "content": "Summary of Line 1\n"
+                }),
+                output: String::new(),
+                success: true,
+            },
+        ],
+    );
+
+    let capsule = EvalCapsule {
+        id: "read-write-capsule-v1".to_string(),
+        description: "End-to-end isolated read/write verification".to_string(),
+        setup_files,
+        tape,
+        assertions: vec![
+            EvalAssertion::AllTurnsPassed,
+            EvalAssertion::ToolSequenceMatches,
+            EvalAssertion::NoToolFailures,
+            EvalAssertion::FileContains {
+                path: "summary.txt".to_string(),
+                needle: "Summary of Line 1".to_string(),
+            },
+        ],
+    };
+
+    let capsule_path = workspace
+        .join(".minicode/evals/capsules")
+        .join("read-write-capsule-v1.json");
+    capsule.save_to_file(&capsule_path).unwrap();
+
+    let suite = ReplayHarness::run_workspace_capsules(workspace, 3, 2, Config::default())
+        .await
+        .unwrap();
+    assert_eq!(suite.capsules_evaluated, 1);
+    assert_eq!(suite.mean_pass_at_1, 1.0);
+    assert_eq!(suite.mean_pass_at_k, 1.0);
+    assert_eq!(suite.mean_pass_pow_k, 1.0);
+    assert!(!suite.results[0].is_flaky());
+
+    let journal = EvalSuiteReport::load_journal(workspace);
+    assert_eq!(journal.len(), 1);
+    assert_eq!(journal[0].capsule_id, "read-write-capsule-v1");
+    assert!(suite.detect_regressions(&journal, 0.05).is_empty());
 }

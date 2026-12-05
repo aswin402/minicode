@@ -106,6 +106,20 @@ impl AgentLoop {
         self.intent_ledger.as_ref()
     }
 
+    /// Exports the persisted event stream of the current session into a secret-redacted,
+    /// deterministic [`crate::agent::replay::SessionTape`] suitable for `pass@k` / `pass^k`
+    /// replay regression capsules.
+    pub fn export_replay_tape(&self) -> Result<crate::agent::replay::SessionTape> {
+        let (_, events) = self
+            .session_store
+            .load_session_with_metadata(&self.session_id)?;
+        Ok(crate::agent::replay::SessionTape::from_agent_events(
+            self.session_id.clone(),
+            self.config.provider.model.clone(),
+            &events,
+        ))
+    }
+
     /// Returns a mutable reference to the living execution ledger, if active.
     #[allow(dead_code)]
     pub fn intent_ledger_mut(
@@ -351,7 +365,23 @@ impl AgentLoop {
             self.kv_watermark_idx,
         );
 
-        // 2. CAPC KV-cache break-even 4-tier progressive auto-compaction
+        // 2. Emit PreCompact strictly BEFORE compaction mutates or drops conversation tokens
+        let (tokens_before_compact, _, utilization_ratio) =
+            self.compactor.peek_utilization(&self.messages);
+        if tokens_before_compact > self.compactor.effective_tier1_threshold() {
+            let _ = self
+                .lifecycle_bus
+                .emit(&crate::agent::lifecycle::LifecycleEvent::PreCompact {
+                    workspace_root: &self.workspace_root,
+                    session_id: &self.session_id,
+                    turn_id: self.current_turn_id,
+                    utilization_ratio,
+                    tokens_before: tokens_before_compact,
+                    anchor: self.compactor.anchor(),
+                });
+        }
+
+        // 3. CAPC KV-cache break-even 4-tier progressive auto-compaction
         let prev_wm = self.kv_watermark_idx;
         let metrics = self.compactor.compact_with_kv_watermark(
             &mut self.messages,
@@ -371,57 +401,16 @@ impl AgentLoop {
             }
             self.compactor
                 .write_continuity_ledger(&self.workspace_root, &self.session_id);
-            if m.tier >= 2 {
-                // Senior Engineer Pre/PostCompact Hook: persist critical context to .minicode/NOTES.md
-                let wm = crate::context::working_memory::WorkingMemory::new(&self.workspace_root);
-                for d in &self.compactor.anchor().key_decisions {
-                    let _ = wm.append_note(
-                        crate::context::memory::working_memory::NoteSection::Invariants,
-                        d,
-                    );
-                }
-                for e in &self.compactor.anchor().unresolved_errors {
-                    let _ = wm.append_note(
-                        crate::context::memory::working_memory::NoteSection::NegativeKnowledge,
-                        e,
-                    );
-                }
-
-                // Pre-Compaction Operational Anchor: append deterministic operational state into .minicode/notepads/session_wisdom.md
-                let wisdom_path = self
-                    .workspace_root
-                    .join(crate::constants::WORKSPACE_DIR_NAME)
-                    .join(crate::constants::SESSION_WISDOM_FILE);
-                if let Some(parent) = wisdom_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let anchor = self.compactor.anchor();
-                let mod_files: Vec<String> =
-                    anchor.files_modified.iter().take(8).cloned().collect();
-                let mod_str = if mod_files.is_empty() {
-                    "none".to_string()
-                } else {
-                    mod_files.join(", ")
-                };
-                let mut existing = std::fs::read_to_string(&wisdom_path).unwrap_or_else(|_| {
-                    "# MiniPub Session Wisdom Notepad\n\n> Automatically accumulated across MiniPub subagent runs in this workspace.\n\n".to_string()
-                });
-                existing.push_str(&format!(
-                    "\n#### Pre-Compaction Operational Checkpoint (Turn #{}, Tier {})\n- **Active Files Modified**: `{}`\n",
-                    self.current_turn_id, m.tier, mod_str
-                ));
-                if let Some(last_dec) = anchor.key_decisions.last() {
-                    existing.push_str(&format!("- **Latest Decision**: {}\n", last_dec));
-                }
-                if existing.len() > 6_000 {
-                    let keep_from = existing.floor_char_boundary(existing.len() - 4_800);
-                    existing = format!(
-                        "# MiniPub Session Wisdom Notepad (Recent Entries)\n\n...\n{}",
-                        &existing[keep_from..]
-                    );
-                }
-                let _ = std::fs::write(&wisdom_path, existing);
-            }
+            let _ =
+                self.lifecycle_bus
+                    .emit(&crate::agent::lifecycle::LifecycleEvent::PostCompact {
+                        workspace_root: &self.workspace_root,
+                        session_id: &self.session_id,
+                        turn_id: self.current_turn_id,
+                        tier: m.tier,
+                        tokens_before: m.tokens_before,
+                        tokens_after: m.tokens_after,
+                    });
         }
 
         metrics
@@ -1629,20 +1618,39 @@ impl AgentLoop {
                             ) {
                                 executed_mutating = true;
                                 saved_count += 1;
-                                let target = tc
-                                    .arguments
-                                    .get("name")
-                                    .or_else(|| tc.arguments.get("trigger"))
-                                    .and_then(|v| v.as_str())
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(tc.name.as_str())
-                                    .to_string();
-                                let detail = format!("Hermes post-turn reflection ({})", tc.name);
+                                let (skills, detail) = if tc.name == "vault_gotcha_add" {
+                                    let (badges, summary) =
+                                        super::tool_finalize::format_gotcha_skill_activity(
+                                            &tc.arguments,
+                                        );
+                                    let det = match summary {
+                                        Some(s) => format!("Hermes reflection: {s}"),
+                                        None => {
+                                            format!("Hermes post-turn reflection ({})", tc.name)
+                                        }
+                                    };
+                                    (badges, det)
+                                } else {
+                                    let target = tc
+                                        .arguments
+                                        .get("name")
+                                        .or_else(|| tc.arguments.get("trigger"))
+                                        .and_then(|v| v.as_str())
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(tc.name.as_str())
+                                        .to_string();
+                                    (
+                                        vec![target],
+                                        format!("Hermes post-turn reflection ({})", tc.name),
+                                    )
+                                };
+                                let toast_label =
+                                    skills.first().cloned().unwrap_or_else(|| tc.name.clone());
                                 let skill_event = AgentEvent::SkillActivity {
                                     turn_id,
                                     action: "saved".to_string(),
-                                    skills: vec![target.clone()],
+                                    skills,
                                     detail: Some(detail),
                                 };
                                 let _ = self
@@ -1654,7 +1662,7 @@ impl AgentLoop {
                                     timestamp: chrono::Utc::now().to_rfc3339(),
                                     status: format!(
                                         "toast:skill\tSelf-Improved Knowledge\tSaved `{}` via {}",
-                                        target, tc.name
+                                        toast_label, tc.name
                                     ),
                                 });
                             }

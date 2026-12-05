@@ -23,9 +23,6 @@ static STACK_DIR_CACHE: LazyLock<RwLock<HashMap<PathBuf, DirectoryStackCache>>> 
 /// Native engine for scaffolding application stacks, generating manifests, and auto-installing packages.
 pub struct MiniKitScaffolder;
 
-#[allow(dead_code)]
-pub type OnpkgScaffolder = MiniKitScaffolder;
-
 impl MiniKitScaffolder {
     /// Clears the directory stack cache (useful for testing and post-mutation invalidation).
     pub fn clear_cache() {
@@ -36,8 +33,54 @@ impl MiniKitScaffolder {
     }
 
     /// Returns the path to the user-level global stack template database (`~/.config/minicode/stacks`).
+    /// Can be overridden via `MINIKIT_STACKS_DIR` (useful for CI and isolated tests).
     pub fn global_stacks_db_dir() -> Option<PathBuf> {
+        if let Some(override_dir) = std::env::var_os("MINIKIT_STACKS_DIR") {
+            if !override_dir.is_empty() {
+                return Some(PathBuf::from(override_dir));
+            }
+        }
         dirs::home_dir().map(|h| h.join(".config").join("minicode").join("stacks"))
+    }
+
+    /// Deterministic 64-bit FNV-1a hex digest used to detect whether a seeded built-in stack JSON
+    /// on disk is still unmodified (safe to auto-upgrade) or user-customized (never overwrite).
+    fn fnv1a_64_hex(bytes: &[u8]) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    fn load_builtin_hashes(dir: &Path) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        if let Ok(raw) = fs::read_to_string(dir.join(".builtin_hashes")) {
+            for line in raw.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    let k = k.trim();
+                    let v = v.trim();
+                    if !k.is_empty() && !v.is_empty() {
+                        map.insert(k.to_string(), v.to_string());
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    fn save_builtin_hashes(dir: &Path, hashes: &HashMap<String, String>) {
+        let mut pairs: Vec<(&String, &String)> = hashes.iter().collect();
+        pairs.sort_by(|a, b| a.0.cmp(b.0));
+        let mut out = String::new();
+        for (k, v) in pairs {
+            out.push_str(k);
+            out.push('=');
+            out.push_str(v);
+            out.push('\n');
+        }
+        let _ = fs::write(dir.join(".builtin_hashes"), out);
     }
 
     /// Computes a lightweight `(latest_mtime, json_file_count)` fingerprint for a stack directory
@@ -74,8 +117,19 @@ impl MiniKitScaffolder {
         let norm = name.trim().to_lowercase();
         let alias = match norm.as_str() {
             "rust" | "cargo" => "rust-cli",
+            "wasm" => "rust-wasm",
             "express" => "express-api",
+            "elysia" => "elysia-api",
+            "worker" | "cloudflare" | "cf-worker" => "cloudflare-worker",
             "static" | "html" | "web" => "static-website",
+            "scss" | "sass" | "html-scss" | "vanilla-scss" => "html-scss-ts",
+            "html-tailwind" | "vanilla-ts" => "html-tailwind-ts",
+            "vue" => "vue-vite",
+            "solid" | "solidjs" => "solid-vite",
+            "mcp" | "mcp-ts" => "mcp-server-ts",
+            "mcp-py" | "mcp-python" => "mcp-server-py",
+            "lib" | "npm-lib" => "ts-lib",
+            "extension" | "chrome" | "browser-ext" => "chrome-extension",
             "flutter" | "flutter-riverpod" | "riverpod" => "flutter-riverpod-my_app",
             "react" => "react-vite",
             "next" | "nextjs" => "next-template",
@@ -124,6 +178,12 @@ impl MiniKitScaffolder {
             None => None,
         };
 
+        let hash_manifest_path = target_dir.join(".builtin_hashes");
+        let has_hash_manifest = hash_manifest_path.is_file();
+        let has_legacy_seed_version = target_dir.join(".seed_version").is_file();
+        let mut recorded_hashes = Self::load_builtin_hashes(target_dir);
+        let mut hashes_dirty = !has_hash_manifest;
+
         let mut written = Vec::new();
         for stack in BUILTIN_STACKS_CACHE.iter() {
             if let Some(target_name) = resolved_filter {
@@ -132,19 +192,54 @@ impl MiniKitScaffolder {
                 }
             }
             let file_path = target_dir.join(format!("{}.json", stack.name));
-            if !overwrite && file_path.exists() {
-                continue;
-            }
             let json =
                 serde_json::to_string_pretty(stack).map_err(|e| ToolError::InvalidArguments {
                     name: "kit_stack_reset".to_string(),
                     reason: format!("Failed to serialize built-in stack `{}`: {}", stack.name, e),
                 })?;
-            fs::write(&file_path, json).map_err(|e| ToolError::FileOp {
+            let canonical_hash = Self::fnv1a_64_hex(json.as_bytes());
+
+            let should_write = if overwrite || !file_path.exists() {
+                true
+            } else {
+                let disk_content = fs::read_to_string(&file_path).unwrap_or_default();
+                let disk_hash = Self::fnv1a_64_hex(disk_content.as_bytes());
+                if disk_hash == canonical_hash {
+                    // Already up to date on disk; ensure hash manifest records it.
+                    if recorded_hashes.get(&stack.name) != Some(&canonical_hash) {
+                        recorded_hashes.insert(stack.name.clone(), canonical_hash.clone());
+                        hashes_dirty = true;
+                    }
+                    false
+                } else if let Some(prev_hash) = recorded_hashes.get(&stack.name) {
+                    // Auto-upgrade ONLY if the user has never modified the previously seeded file.
+                    *prev_hash == disk_hash
+                } else if !has_hash_manifest && has_legacy_seed_version {
+                    // One-time migration for legacy pre-hash ~/.config/minicode/stacks/ seeds
+                    // (e.g. old onpkg-branded or hardcoded-version built-ins without `{{pkg:...}}`).
+                    disk_content.contains("onpkg")
+                        || (json.contains("{{pkg:") && !disk_content.contains("{{pkg:"))
+                        || (disk_content.contains("\"eslint\"") && !json.contains("\"eslint\""))
+                } else {
+                    false
+                }
+            };
+
+            if !should_write {
+                continue;
+            }
+
+            fs::write(&file_path, &json).map_err(|e| ToolError::FileOp {
                 path: file_path.display().to_string(),
                 source: e,
             })?;
+            recorded_hashes.insert(stack.name.clone(), canonical_hash);
+            hashes_dirty = true;
             written.push(file_path);
+        }
+
+        if hashes_dirty {
+            Self::save_builtin_hashes(target_dir, &recorded_hashes);
         }
 
         let version_stamp = target_dir.join(".seed_version");
@@ -157,9 +252,10 @@ impl MiniKitScaffolder {
         Ok(written)
     }
 
-    /// Ensures the global stack database (`~/.config/minicode/stacks/*.json`) is seeded with all
-    /// built-in templates at least once per process, refreshing built-in templates when the
-    /// `minicode` binary version advances.
+    /// Ensures the global stack database (`~/.config/minicode/stacks/*.json`) has all built-in
+    /// templates seeded and safely auto-upgrades unmodified built-in JSONs when `minicode` ships
+    /// updated templates, while preserving any user-customized stack JSONs untouched.
+    /// Users can also explicitly force-refresh via `kit_stack_reset` / `minicode stack reset`.
     pub fn ensure_global_stack_db_seeded() {
         if GLOBAL_DB_SEEDED.swap(true, Ordering::SeqCst) {
             return;
@@ -167,15 +263,7 @@ impl MiniKitScaffolder {
         let Some(global_dir) = Self::global_stacks_db_dir() else {
             return;
         };
-        let all_present = BUILTIN_STACKS_CACHE
-            .iter()
-            .all(|s| global_dir.join(format!("{}.json", s.name)).exists());
-        let version_matches = fs::read_to_string(global_dir.join(".seed_version"))
-            .map(|v| v.trim() == env!("CARGO_PKG_VERSION"))
-            .unwrap_or(false);
-        if !all_present || !version_matches {
-            let _ = Self::seed_builtin_stacks_to_dir(&global_dir, None, !version_matches);
-        }
+        let _ = Self::seed_builtin_stacks_to_dir(&global_dir, None, false);
     }
 
     /// Resets one or all built-in stack templates in `~/.config/minicode/stacks/` back to their
@@ -199,7 +287,8 @@ impl MiniKitScaffolder {
         stack_name: &str,
     ) -> Option<PathBuf> {
         Self::ensure_global_stack_db_seeded();
-        let filename = format!("{}.json", stack_name.trim().to_lowercase());
+        let safe = super::validate_safe_identifier(stack_name, "stack", "kit_stack_show").ok()?;
+        let filename = format!("{}.json", safe.to_lowercase());
         if let Some(ws) = workspace_root {
             for sub in &[".minicode", ".minikit"] {
                 let candidate = ws.join(sub).join("stacks").join(&filename);
@@ -228,6 +317,9 @@ impl MiniKitScaffolder {
         let trimmed = pkg_name.trim();
         if trimmed.is_empty() {
             return false;
+        }
+        if trimmed.to_ascii_lowercase().starts_with("minikit-") {
+            return true;
         }
         BUILTIN_STACKS_CACHE.iter().any(|stack| {
             stack.name.eq_ignore_ascii_case(trimmed)
@@ -339,16 +431,17 @@ impl MiniKitScaffolder {
 
         let mut search_dirs = Vec::new();
         if let Some(ws) = workspace_root {
-            let s1 = ws.join(".minicode").join("stacks");
-            let s2 = ws.join(".minikit").join("stacks");
-            if !search_dirs.contains(&s1) {
-                search_dirs.push(s1);
+            if !ws.as_os_str().is_empty() {
+                let s1 = ws.join(".minicode").join("stacks");
+                let s2 = ws.join(".minikit").join("stacks");
+                if !search_dirs.contains(&s1) {
+                    search_dirs.push(s1);
+                }
+                if !search_dirs.contains(&s2) {
+                    search_dirs.push(s2);
+                }
             }
-            if !search_dirs.contains(&s2) {
-                search_dirs.push(s2);
-            }
-        }
-        if let Ok(cwd) = std::env::current_dir() {
+        } else if let Ok(cwd) = std::env::current_dir() {
             let s1 = cwd.join(".minicode").join("stacks");
             let s2 = cwd.join(".minikit").join("stacks");
             if !search_dirs.contains(&s1) {
@@ -358,18 +451,15 @@ impl MiniKitScaffolder {
                 search_dirs.push(s2);
             }
         }
-        if let Some(home) = dirs::home_dir() {
-            let s1 = home.join(".config").join("minicode").join("stacks");
-            let s2 = home.join(".minikit").join("stacks");
-            let s3 = home.join(".onpkg").join("stacks");
-            if !search_dirs.contains(&s1) {
-                search_dirs.push(s1);
+        if let Some(global_dir) = Self::global_stacks_db_dir() {
+            if !search_dirs.contains(&global_dir) {
+                search_dirs.push(global_dir);
             }
+        }
+        if let Some(home) = dirs::home_dir() {
+            let s2 = home.join(".minikit").join("stacks");
             if !search_dirs.contains(&s2) {
                 search_dirs.push(s2);
-            }
-            if !search_dirs.contains(&s3) {
-                search_dirs.push(s3);
             }
         }
 
@@ -659,30 +749,74 @@ impl MiniKitScaffolder {
             }
         }
 
-        // 4. Check requirements.txt (Python)
-        let req_txt = workspace_root.join("requirements.txt");
-        if req_txt.exists() {
-            if let Ok(content) = fs::read_to_string(&req_txt) {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
-                        continue;
+        // 3. Check pyproject.toml (Python / UV)
+        let pyproject = workspace_root.join("pyproject.toml");
+        if pyproject.exists() {
+            had_lang_manifest = true;
+            if let Ok(content) = fs::read_to_string(&pyproject) {
+                if let Ok(val) = toml::from_str::<toml::Value>(&content) {
+                    if let Some(deps) = val
+                        .get("project")
+                        .and_then(|p| p.get("dependencies"))
+                        .and_then(|d| d.as_array())
+                    {
+                        for item in deps.iter().filter_map(|v| v.as_str()) {
+                            let clean = item
+                                .split(['=', '<', '>', '~', '!', ';', '['])
+                                .next()
+                                .unwrap_or("")
+                                .trim();
+                            if !clean.is_empty() {
+                                push_unique(&mut packages, clean);
+                            }
+                        }
                     }
-                    let pkg_name = trimmed
-                        .split(&['=', '<', '>', '~', '!'][..])
-                        .next()
-                        .unwrap_or("")
-                        .trim();
-                    if !pkg_name.is_empty() {
-                        packages.push(pkg_name.to_string());
+                    if let Some(dev_deps) = val
+                        .get("dependency-groups")
+                        .and_then(|g| g.get("dev"))
+                        .and_then(|d| d.as_array())
+                    {
+                        for item in dev_deps.iter().filter_map(|v| v.as_str()) {
+                            let clean = item
+                                .split(['=', '<', '>', '~', '!', ';', '['])
+                                .next()
+                                .unwrap_or("")
+                                .trim();
+                            if !clean.is_empty() {
+                                push_unique(&mut dev_packages, clean);
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // 5. Check pubspec.yaml (Flutter/Dart)
+        // 4. Check requirements.txt (Python)
+        let req_txt = workspace_root.join("requirements.txt");
+        if req_txt.exists() {
+            had_lang_manifest = true;
+            if let Ok(content) = fs::read_to_string(&req_txt) {
+                for line in content.lines() {
+                    let trimmed = line.split('#').next().unwrap_or("").trim();
+                    if trimmed.is_empty() || trimmed.starts_with('-') {
+                        continue;
+                    }
+                    let pkg_name = trimmed
+                        .split(['=', '<', '>', '~', '!', ';', '['])
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if !pkg_name.is_empty() {
+                        push_unique(&mut packages, pkg_name);
+                    }
+                }
+            }
+        }
+
+        // 5. Check pubspec.yaml (Flutter/Dart) — only 2-space indented dependency keys
         let pubspec = workspace_root.join("pubspec.yaml");
         if pubspec.exists() {
+            had_lang_manifest = true;
             if let Ok(content) = fs::read_to_string(&pubspec) {
                 let mut in_deps = false;
                 let mut in_dev_deps = false;
@@ -704,15 +838,19 @@ impl MiniKitScaffolder {
                         in_dev_deps = false;
                     }
 
-                    if (in_deps || in_dev_deps) && !trimmed.is_empty() && !trimmed.starts_with('#')
+                    if (in_deps || in_dev_deps)
+                        && line.starts_with("  ")
+                        && !line.starts_with("    ")
+                        && !trimmed.is_empty()
+                        && !trimmed.starts_with('#')
                     {
                         if let Some((k, _)) = trimmed.split_once(':') {
                             let k = k.trim();
                             if k != "flutter" && k != "sdk" {
                                 if in_deps {
-                                    packages.push(k.to_string());
+                                    push_unique(&mut packages, k);
                                 } else if in_dev_deps {
-                                    dev_packages.push(k.to_string());
+                                    push_unique(&mut dev_packages, k);
                                 }
                             }
                         }
@@ -721,12 +859,11 @@ impl MiniKitScaffolder {
             }
         }
 
-        // Fallback: Check minikit.json or onpkg.json only when no native language manifest exists
+        // Fallback: Check minikit.json or minicode.json only when no native language manifest exists
         if !had_lang_manifest && packages.is_empty() && dev_packages.is_empty() {
             for manifest_name in &[
                 crate::constants::MINIKIT_MANIFEST_FILE,
                 crate::constants::MINICODE_MANIFEST_FILE,
-                crate::constants::ONPKG_MANIFEST_FILE,
             ] {
                 let manifest_path = workspace_root.join(manifest_name);
                 if manifest_path.exists() {
@@ -767,7 +904,7 @@ impl MiniKitScaffolder {
         const EXCLUDED_DIRS: &[&str] = &[
             ".git",
             ".minicode",
-            ".onpkg",
+            ".minikit",
             "node_modules",
             "target",
             "dist",
@@ -814,8 +951,22 @@ impl MiniKitScaffolder {
 
             let rel_str = rel.to_string_lossy().replace('\\', "/");
 
-            // Exclude meta-files and lockfiles
-            let should_exclude = rel_str.ends_with(".lock")
+            // Exclude meta-files, lockfiles, and secrets (.env*, private keys)
+            let file_name = rel
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let is_secret_env = file_name == ".env"
+                || (file_name.starts_with(".env.")
+                    && file_name != ".env.example"
+                    && file_name != ".env.sample"
+                    && file_name != ".env.template");
+            let should_exclude = is_secret_env
+                || file_name.ends_with(".pem")
+                || file_name.ends_with(".key")
+                || file_name.ends_with(".p12")
+                || rel_str.ends_with(".lock")
                 || rel_str == "package-lock.json"
                 || rel_str == "pnpm-lock.yaml"
                 || rel_str == "yarn.lock"
@@ -905,38 +1056,71 @@ impl MiniKitScaffolder {
 
     /// Finds a stack by name, prioritizing workspace-specific stacks in `.minicode/stacks`, with alias resolution.
     pub fn find_stack_in_workspace(workspace_root: &Path, name: &str) -> Option<Stack> {
-        let norm = name.trim().to_lowercase();
+        let raw_norm = name.trim().to_lowercase();
+        let norm = raw_norm.replace(':', "-");
         let all = Self::get_all_stacks_for(if workspace_root.as_os_str().is_empty() {
             None
         } else {
             Some(workspace_root)
         });
 
-        // 1. Exact match
-        if let Some(s) = all.iter().find(|s| s.name.to_lowercase() == norm) {
+        // 1. Exact match (also handles `stack:variant` shorthand normalized to `stack-variant`)
+        if let Some(s) = all
+            .iter()
+            .find(|s| s.name.to_lowercase() == norm || s.name.to_lowercase() == raw_norm)
+        {
             return Some(s.clone());
         }
 
-        // 2. Canonical technology aliases
+        // 2. Canonical technology & variant aliases
         let alias = match norm.as_str() {
-            "rust" | "cargo" => "rust-cli",
+            "rust" | "cargo" | "rust-default" => "rust-cli",
+            "axum" | "rust-api" | "rust-web" => "rust-axum",
+            "tui" | "ratatui" => "rust-tui",
+            "wasm" | "wasm-bindgen" => "rust-wasm",
+            "rust-ws" | "cargo-workspace" => "rust-workspace",
+            "go" | "golang" | "go-http" => "go-api",
+            "fiber" => "go-fiber",
             "express" => "express-api",
+            "elysia" => "elysia-api",
+            "worker" | "workers" | "cloudflare" | "cf-worker" => "cloudflare-worker",
             "static" | "html" | "web" => "static-website",
+            "scss" | "sass" | "html-scss" | "vanilla-scss" => "html-scss-ts",
+            "html-tailwind" | "vanilla-ts" => "html-tailwind-ts",
+            "vue" | "vue3" => "vue-vite",
+            "solid" | "solidjs" => "solid-vite",
+            "mcp" | "mcp-ts" => "mcp-server-ts",
+            "mcp-py" | "mcp-python" => "mcp-server-py",
+            "lib" | "npm-lib" | "tsdown" => "ts-lib",
+            "extension" | "chrome" | "mv3" | "browser-ext" => "chrome-extension",
             "flutter" | "flutter-riverpod" | "riverpod" => "flutter-riverpod-my_app",
             "react" => "react-vite",
-            "next" | "nextjs" => "next-template",
+            "biome" | "react-biome" => "react-vite-biome",
+            "tanstack" | "tanstack-router" => "tanstack-react",
+            "astro" => "astro-site",
+            "svelte" | "svelte5" => "sveltekit",
+            "next" | "nextjs" | "next-full" => "next-template",
+            "nextjs-minimal" => "next-minimal",
+            "nextjs-drizzle" => "next-drizzle",
             "hono" => "hono-full",
+            "drizzle" => "hono-drizzle",
+            "monorepo" | "turbo" | "turborepo" => "bun-monorepo",
+            "tauri" | "desktop" => "tauri-react",
             "python" | "py" => "fastapi",
+            "polars" | "data" => "python-data",
             _ => norm.as_str(),
         };
         if let Some(s) = all.iter().find(|s| s.name.to_lowercase() == alias) {
             return Some(s.clone());
         }
 
-        // 3. Prefix match
+        // 3. Guarded prefix match (requires >= 3 chars so empty or 1-char strings don't wildcard)
+        if norm.len() < 3 {
+            return None;
+        }
         all.into_iter().find(|s| {
             let sn = s.name.to_lowercase();
-            sn.starts_with(&norm) || norm.starts_with(&sn)
+            sn.starts_with(&norm)
         })
     }
 
@@ -951,12 +1135,33 @@ impl MiniKitScaffolder {
             .await
     }
 
-    /// Scaffolds a stack into `target_dir`.
+    /// Scaffolds a stack into `target_dir` with default safe collision handling.
     pub async fn scaffold(
         workspace_root: &Path,
         stack_name: &str,
         target_dir_opt: Option<&str>,
         no_install: bool,
+    ) -> Result<String> {
+        Self::scaffold_with_options(
+            workspace_root,
+            stack_name,
+            target_dir_opt,
+            no_install,
+            false,
+            false,
+        )
+        .await
+    }
+
+    /// Scaffolds a stack with 3-tier dynamic version resolution, strict workspace path sandboxing,
+    /// non-destructive collision guard (`force`), and optional `dry_run` preview.
+    pub async fn scaffold_with_options(
+        workspace_root: &Path,
+        stack_name: &str,
+        target_dir_opt: Option<&str>,
+        no_install: bool,
+        force: bool,
+        dry_run: bool,
     ) -> Result<String> {
         if Self::is_remote_spec(stack_name) {
             return crate::tools::minikit::remote::MiniKitRemoteManager::scaffold_remote(
@@ -969,8 +1174,10 @@ impl MiniKitScaffolder {
         }
 
         let stack = Self::find_stack_in_workspace(workspace_root, stack_name).ok_or_else(|| {
-            let available: Vec<String> =
-                Self::get_all_stacks().into_iter().map(|s| s.name).collect();
+            let available: Vec<String> = Self::get_all_stacks_for(Some(workspace_root))
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
             ToolError::InvalidArguments {
                 name: "kit_stack_add".to_string(),
                 reason: format!(
@@ -994,49 +1201,108 @@ impl MiniKitScaffolder {
         };
         let dest_dir = crate::sandbox::path::validate_path_in_workspace(workspace_root, &raw_dest)?;
 
-        fs::create_dir_all(&dest_dir).map_err(|e| ToolError::FileOp {
-            path: dest_dir.display().to_string(),
-            source: e,
-        })?;
-
-        let files_count = stack.files.len();
-
         let project_name = dest_dir
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("app")
             .to_string();
 
-        // 1. Write all template files
-        for f in &stack.files {
-            // Remap any legacy onpkg_docs/ path to minikit_docs/ so onpkg_docs is never created
-            let clean_rel_path = if f.path.starts_with(crate::constants::ONPKG_DOCS_DIR) {
-                f.path.replacen(
-                    crate::constants::ONPKG_DOCS_DIR,
-                    crate::constants::MINIKIT_DOCS_DIR,
-                    1,
-                )
-            } else {
-                f.path.clone()
-            };
-            // Normalize package documentation: documentation must always live in packages/ not skills/
-            let clean_rel_path = if clean_rel_path.contains("/skills/") {
-                clean_rel_path.replacen("/skills/", "/packages/", 1)
-            } else if clean_rel_path.starts_with("skills/") {
-                clean_rel_path.replacen("skills/", "packages/", 1)
-            } else {
-                clean_rel_path
-            };
-            let is_doc = clean_rel_path.starts_with(crate::constants::MINIKIT_DOCS_DIR);
-            let file_path = if is_doc {
-                workspace_root.join(&clean_rel_path)
-            } else {
-                dest_dir.join(&clean_rel_path)
-            };
+        // Build per-scaffold render context (3-tier live -> 24h cache -> single-source LKG fallback)
+        // Skip live network lookups when `no_install` is true (fast offline / test execution)
+        let render_ctx = super::versions::ScaffoldRenderContext::build(
+            &project_name,
+            &stack.runtime,
+            stack.files.iter().map(|f| f.content.as_str()),
+            !no_install,
+        )
+        .await;
 
-            // If it is a documentation file and already exists in workspace_root, preserve existing specs
+        // Pre-validate every template file path against path traversal before creating any directory or file
+        let mut planned_writes: Vec<(
+            &crate::tools::minikit::stacks::StackFile,
+            String,
+            PathBuf,
+            bool,
+        )> = Vec::with_capacity(stack.files.len());
+        for f in &stack.files {
+            let rendered_rel =
+                super::versions::ScaffoldRenderContext::render_rel_path(&f.path, &project_name);
+            let clean_rel_path = if rendered_rel.contains("/skills/") {
+                rendered_rel.replacen("/skills/", "/packages/", 1)
+            } else if rendered_rel.starts_with("skills/") {
+                rendered_rel.replacen("skills/", "packages/", 1)
+            } else {
+                rendered_rel
+            };
+            let is_doc =
+                clean_rel_path.starts_with(&format!("{}/", crate::constants::MINIKIT_DOCS_DIR));
+            let base = if is_doc { workspace_root } else { &dest_dir };
+            let file_path =
+                super::validate_template_rel_path(base, &clean_rel_path, "kit_stack_add")?;
+            planned_writes.push((f, clean_rel_path, file_path, is_doc));
+        }
+
+        if dry_run {
+            let mut preview = format!(
+                "🔍 **Dry-Run Preview: Stack `{}` -> `{}`**\n• Runtime: `{}`\n• Files planned: {}\n",
+                stack.name,
+                dest_dir.display(),
+                stack.runtime,
+                planned_writes.len()
+            );
+            if let Some(ver_summary) = render_ctx.resolution_summary() {
+                preview.push_str(&format!("• Version Resolution: {}\n", ver_summary));
+            }
+            for (_, rel, path, _) in planned_writes.iter().take(30) {
+                let status = if path.exists() {
+                    if force {
+                        "overwrite"
+                    } else {
+                        "exists (preserve)"
+                    }
+                } else {
+                    "create"
+                };
+                preview.push_str(&format!("  ├── `{}` [{}]\n", rel, status));
+            }
+            if planned_writes.len() > 30 {
+                preview.push_str(&format!(
+                    "  ╰── ... and {} more files\n",
+                    planned_writes.len() - 30
+                ));
+            }
+            return Ok(preview);
+        }
+
+        fs::create_dir_all(&dest_dir).map_err(|e| ToolError::FileOp {
+            path: dest_dir.display().to_string(),
+            source: e,
+        })?;
+
+        let files_count = planned_writes.len();
+        let mut skipped_collisions: Vec<String> = Vec::new();
+
+        // 1. Write all validated template files with dynamic token rendering & collision guard
+        for (f, clean_rel_path, file_path, is_doc) in planned_writes {
             if is_doc && file_path.exists() {
                 continue;
+            }
+            // Safe collision guard: if a non-doc file already exists and has custom user content,
+            // preserve it unless `force = true`.
+            if !force && file_path.exists() {
+                let is_untouched_starter =
+                    fs::read_to_string(&file_path).ok().is_some_and(|existing| {
+                        existing.trim().is_empty()
+                            || Self::is_scaffold_file_content(
+                                Some(workspace_root),
+                                &clean_rel_path,
+                                existing.trim(),
+                            )
+                    });
+                if !is_untouched_starter {
+                    skipped_collisions.push(clean_rel_path);
+                    continue;
+                }
             }
 
             if let Some(parent) = file_path.parent() {
@@ -1052,28 +1318,28 @@ impl MiniKitScaffolder {
                     source: e,
                 })?;
             } else {
+                let rendered = render_ctx.render(&f.content);
                 let content_to_write = if clean_rel_path.ends_with("index.html")
-                    && f.content.contains("<title>minikit ")
+                    && rendered.contains("<title>minikit ")
                 {
-                    if let (Some(t_start), Some(t_end)) = (
-                        f.content.find("<title>minikit "),
-                        f.content.find("</title>"),
-                    ) {
+                    if let (Some(t_start), Some(t_end)) =
+                        (rendered.find("<title>minikit "), rendered.find("</title>"))
+                    {
                         if t_start < t_end {
                             format!(
                                 "{}<title>{}</title>{}",
-                                &f.content[..t_start],
+                                &rendered[..t_start],
                                 project_name,
-                                &f.content[t_end + "</title>".len()..]
+                                &rendered[t_end + "</title>".len()..]
                             )
                         } else {
-                            f.content.clone()
+                            rendered
                         }
                     } else {
-                        f.content.clone()
+                        rendered
                     }
                 } else {
-                    f.content.clone()
+                    rendered
                 };
                 fs::write(&file_path, &content_to_write).map_err(|e| ToolError::FileOp {
                     path: file_path.display().to_string(),
@@ -1081,8 +1347,6 @@ impl MiniKitScaffolder {
                 })?;
             }
         }
-
-        // 2. Generate minikit.json manifest
 
         // 2. Dynamically resolve matching skills from the catalog using stack files & package dependencies
         let stack_file_paths: Vec<String> = stack.files.iter().map(|f| f.path.clone()).collect();
@@ -1096,20 +1360,15 @@ impl MiniKitScaffolder {
         active_skills.retain(|s| !s.starts_with("minikit-") && !s.starts_with("pkg-"));
 
         // Install resolved active workflow skills into target workspace .minicode/skills/
+        // Security: NEVER bypass VaultError::SecurityGateRejected!
         let vault_store = crate::vault::store::VaultStore::new(&dest_dir);
-        let skills_dir = dest_dir
-            .join(crate::constants::WORKSPACE_DIR_NAME)
-            .join("skills");
         for skill_name in &active_skills {
-            if vault_store.load_to_project(skill_name).is_err() {
-                if let Some(builtin) = super::builtin_skills::find_builtin_skill(skill_name) {
-                    let target_skill_dir = skills_dir.join(builtin.name);
-                    let _ = fs::create_dir_all(&target_skill_dir);
-                    let target_file = target_skill_dir.join(crate::constants::SKILL_MD_FILE);
-                    if !target_file.exists() {
-                        let _ = fs::write(&target_file, builtin.content);
-                    }
-                }
+            if let Err(err) = vault_store.load_to_project(skill_name) {
+                tracing::warn!(
+                    skill = %skill_name,
+                    error = %err,
+                    "Skipped installing skill during stack scaffold (respecting MiniVault / SkillSpector gate)"
+                );
             }
         }
 
@@ -1159,7 +1418,6 @@ impl MiniKitScaffolder {
             .filter(|f| {
                 f.binary_content.is_none()
                     && !f.path.starts_with("minikit_docs/")
-                    && !f.path.starts_with("onpkg_docs/")
                     && !f.path.starts_with(".minicode/")
             })
             .take(24)
@@ -1435,33 +1693,128 @@ minikit.json
             )
         };
 
+        let version_line = render_ctx
+            .resolution_summary()
+            .map(|s| format!("• Dependencies: {}\n", s))
+            .unwrap_or_default();
+        let collision_line = if skipped_collisions.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "• Preserved existing files ({} skipped; pass `force: true` to overwrite): {}\n",
+                skipped_collisions.len(),
+                skipped_collisions.join(", ")
+            )
+        };
+
         Ok(format!(
             "✔ Successfully scaffolded stack `{}` in `{}`\n\
             • Files created: {} files\n\
             • Manifest: minikit.json, .minicode/minicode.md, minikit_docs/\n\
             • Active Skills: {}\n\
-            • Runtime: {}\n{}{}",
+            • Runtime: {}\n{}{}{}{}",
             stack.name,
             dest_dir.display(),
-            files_count,
+            files_count.saturating_sub(skipped_collisions.len()),
             skills_summary,
             stack.runtime,
+            version_line,
+            collision_line,
             install_msg,
             layout_notice
         ))
     }
 
-    /// Automatically runs the best package installer for the runtime asynchronously with a timeout.
+    /// Automatically runs the best available package installer for the runtime with manifest checks
+    /// and fallback package-manager chains (`bun -> pnpm -> npm -> yarn`, `uv -> pip`).
     pub async fn run_package_installer(runtime: &str, dest_dir: &Path) -> String {
-        let (cmd, args) = match runtime {
-            "bun" => ("bun", vec!["install", "--no-progress"]),
-            "uv" => ("uv", vec!["sync"]),
-            "cargo" => ("cargo", vec!["check"]),
-            "flutter" => ("flutter", vec!["pub", "get"]),
-            "npm" => ("npm", vec!["install", "--no-audit", "--no-fund"]),
-            "pnpm" => ("pnpm", vec!["install"]),
-            "yarn" => ("yarn", vec!["install"]),
-            _ => return "\nℹ Skipped auto-install (unknown runtime)".to_string(),
+        if runtime.eq_ignore_ascii_case("static") || runtime.eq_ignore_ascii_case("none") {
+            return "• Package install: ℹ Static stack (zero build dependencies required)."
+                .to_string();
+        }
+
+        let candidates: Vec<(&str, Vec<&str>, &[&str])> = match runtime {
+            "bun" => vec![
+                ("bun", vec!["install", "--no-progress"], &["package.json"]),
+                ("pnpm", vec!["install"], &["package.json"]),
+                (
+                    "npm",
+                    vec!["install", "--no-audit", "--no-fund"],
+                    &["package.json"],
+                ),
+                ("yarn", vec!["install"], &["package.json"]),
+            ],
+            "pnpm" => vec![
+                ("pnpm", vec!["install"], &["package.json"]),
+                ("bun", vec!["install", "--no-progress"], &["package.json"]),
+                (
+                    "npm",
+                    vec!["install", "--no-audit", "--no-fund"],
+                    &["package.json"],
+                ),
+            ],
+            "yarn" => vec![
+                ("yarn", vec!["install"], &["package.json"]),
+                (
+                    "npm",
+                    vec!["install", "--no-audit", "--no-fund"],
+                    &["package.json"],
+                ),
+            ],
+            "npm" | "node" => vec![
+                (
+                    "npm",
+                    vec!["install", "--no-audit", "--no-fund"],
+                    &["package.json"],
+                ),
+                ("bun", vec!["install", "--no-progress"], &["package.json"]),
+            ],
+            "uv" | "python" => vec![
+                ("uv", vec!["sync"], &["pyproject.toml"]),
+                (
+                    "pip",
+                    vec!["install", "-r", "requirements.txt"],
+                    &["requirements.txt"],
+                ),
+            ],
+            "cargo" | "rust" => vec![("cargo", vec!["check"], &["Cargo.toml"])],
+            "flutter" | "dart" => vec![("flutter", vec!["pub", "get"], &["pubspec.yaml"])],
+            "go" | "golang" => vec![("go", vec!["mod", "tidy"], &["go.mod"])],
+            _ => {
+                return "• Package install: ℹ Skipped auto-install (no installer for runtime)."
+                    .to_string()
+            }
+        };
+
+        // Pick first candidate whose required manifest exists AND binary is on PATH
+        let mut selected: Option<(&str, Vec<&str>)> = None;
+        let mut manifest_present = false;
+        for (cmd, args, required_files) in &candidates {
+            if required_files.iter().any(|f| dest_dir.join(f).exists()) {
+                manifest_present = true;
+                if which::which(cmd).is_ok() {
+                    selected = Some((*cmd, args.clone()));
+                    break;
+                }
+            }
+        }
+
+        if !manifest_present {
+            return format!(
+                "• Package install: ℹ Skipped (`{}` manifest not present in `{}`).",
+                runtime,
+                dest_dir.display()
+            );
+        }
+
+        let Some((cmd, args)) = selected else {
+            let first = &candidates[0];
+            return format!(
+                "• Package install: ℹ No compatible package manager found in PATH for `{}`. Run `{} {}` manually.",
+                runtime,
+                first.0,
+                first.1.join(" ")
+            );
         };
 
         let mut command = tokio::process::Command::new(cmd);
@@ -1473,30 +1826,42 @@ minikit.json
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
 
-        match tokio::time::timeout(std::time::Duration::from_secs(60), command.output()).await {
+        match tokio::time::timeout(std::time::Duration::from_secs(90), command.output()).await {
             Ok(Ok(output)) if output.status.success() => {
-                format!("• Package install: ✔ `{}` completed successfully.", cmd)
+                format!(
+                    "• Package install: ✔ `{} {}` completed successfully.",
+                    cmd,
+                    args.join(" ")
+                )
             }
             Ok(Ok(output)) => {
                 let err = String::from_utf8_lossy(&output.stderr);
+                let out_s = String::from_utf8_lossy(&output.stdout);
+                let detail = err
+                    .lines()
+                    .chain(out_s.lines())
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("exited with non-zero status");
                 format!(
                     "• Package install: ⚠ `{} {}` exited with error: {}",
                     cmd,
                     args.join(" "),
-                    err.lines().next().unwrap_or("failed")
+                    detail
                 )
             }
-            Ok(Err(_)) => {
+            Ok(Err(e)) => {
                 format!(
-                    "• Package install: ℹ `{}` CLI not found on system. Run `{} {}` manually.",
+                    "• Package install: ℹ Failed to launch `{}` ({}). Run `{} {}` manually.",
                     cmd,
+                    e,
                     cmd,
                     args.join(" ")
                 )
             }
             Err(_) => {
                 format!(
-                    "• Package install: ⚠ `{} {}` timed out after 60s. Run `{}` manually if needed.",
+                    "• Package install: ⚠ `{} {}` timed out after 90s. Run `{}` manually if needed.",
                     cmd,
                     args.join(" "),
                     cmd
@@ -1540,7 +1905,7 @@ mod tests {
         .unwrap();
 
         // 2. Discover stack
-        let found = OnpkgScaffolder::find_stack_in_workspace(ws, "my-custom");
+        let found = MiniKitScaffolder::find_stack_in_workspace(ws, "my-custom");
         assert!(found.is_some());
         let stack = found.unwrap();
         assert_eq!(stack.name, "my-custom");
@@ -1548,9 +1913,10 @@ mod tests {
 
         // 3. Scaffold stack
         let target = ws.join("service-output");
-        let res = OnpkgScaffolder::scaffold(ws, "my-custom", Some(target.to_str().unwrap()), true)
-            .await
-            .unwrap();
+        let res =
+            MiniKitScaffolder::scaffold(ws, "my-custom", Some(target.to_str().unwrap()), true)
+                .await
+                .unwrap();
         assert!(res.contains("Successfully scaffolded stack `my-custom`"));
         assert!(target.join("src/index.ts").exists());
         assert!(target.join("minikit.json").exists());
@@ -1560,14 +1926,14 @@ mod tests {
     #[test]
     fn test_create_custom_stack() {
         let temp = TempDir::new().unwrap();
-        let path =
-            OnpkgScaffolder::create_custom_stack(temp.path(), "my-starter", "bun", false).unwrap();
+        let path = MiniKitScaffolder::create_custom_stack(temp.path(), "my-starter", "bun", false)
+            .unwrap();
         assert!(path.exists());
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains("\"name\": \"my-starter\""));
         assert!(content.contains("\"runtime\": \"bun\""));
 
-        let found = OnpkgScaffolder::find_stack_in_workspace(temp.path(), "my-starter");
+        let found = MiniKitScaffolder::find_stack_in_workspace(temp.path(), "my-starter");
         assert!(found.is_some());
     }
 
@@ -1819,5 +2185,51 @@ mod tests {
         assert!(full.packages.iter().any(|p| p == "@tanstack/react-query"));
         assert!(full.packages.iter().any(|p| p == "zod"));
         assert!(full.files.iter().any(|f| f.path.contains("QueryProvider")));
+    }
+
+    #[test]
+    fn test_builtin_auto_upgrade_preserves_user_customization() {
+        let temp = TempDir::new().unwrap();
+        let db_dir = temp.path().join("stacks");
+
+        // 1. Seed fresh built-ins (creates `.builtin_hashes`)
+        let initial = MiniKitScaffolder::seed_builtin_stacks_to_dir(&db_dir, None, false).unwrap();
+        assert_eq!(initial.len(), MiniKitScaffolder::builtin_stack_count());
+        assert!(db_dir.join(".builtin_hashes").is_file());
+
+        // 2. Simulate an older unmodified built-in (`hono-api`) whose disk bytes match its recorded hash
+        let hono_path = db_dir.join("hono-api.json");
+        let old_hono = r#"{"name":"hono-api","runtime":"bun","description":"Old Unmodified","packages":[],"dev_packages":[],"transitive_packages":[],"files":[],"hooks":[]}"#;
+        fs::write(&hono_path, old_hono).unwrap();
+        let mut hashes = MiniKitScaffolder::load_builtin_hashes(&db_dir);
+        hashes.insert(
+            "hono-api".to_string(),
+            MiniKitScaffolder::fnv1a_64_hex(old_hono.as_bytes()),
+        );
+        MiniKitScaffolder::save_builtin_hashes(&db_dir, &hashes);
+
+        // 3. Simulate a user-customized built-in (`rust-cli`) whose disk bytes do NOT match its recorded hash
+        let rust_path = db_dir.join("rust-cli.json");
+        let mut custom_rust: Stack =
+            serde_json::from_str(&fs::read_to_string(&rust_path).unwrap()).unwrap();
+        custom_rust.description = "My Custom Rust CLI".to_string();
+        fs::write(
+            &rust_path,
+            serde_json::to_string_pretty(&custom_rust).unwrap(),
+        )
+        .unwrap();
+
+        // 4. Re-seed with overwrite=false: unmodified `hono-api` auto-upgrades; customized `rust-cli` is preserved
+        let upgraded = MiniKitScaffolder::seed_builtin_stacks_to_dir(&db_dir, None, false).unwrap();
+        assert_eq!(upgraded.len(), 1);
+        assert!(upgraded[0].ends_with("hono-api.json"));
+
+        let upgraded_hono: Stack =
+            serde_json::from_str(&fs::read_to_string(&hono_path).unwrap()).unwrap();
+        assert_ne!(upgraded_hono.description, "Old Unmodified");
+
+        let preserved_rust: Stack =
+            serde_json::from_str(&fs::read_to_string(&rust_path).unwrap()).unwrap();
+        assert_eq!(preserved_rust.description, "My Custom Rust CLI");
     }
 }

@@ -12,8 +12,6 @@ pub mod hashline;
 pub mod meta;
 pub mod middleware;
 pub mod minikit;
-#[allow(unused_imports)]
-pub use minikit as onpkg;
 pub mod param;
 pub mod registry;
 pub mod repair;
@@ -215,7 +213,17 @@ impl ToolRegistry {
     fn format_minimal_display_error(tool_name: &str, err: &crate::error::MinicodeError) -> String {
         let err_str = err.to_string();
         if err_str.contains("EOF while parsing") || err_str.contains("Invalid JSON syntax") {
-            "Arguments truncated (LLM output token ceiling reached). Write in chunks (<180 lines) using write_file(overwrite=true) then write_file(append=true); never use heredocs or generator scripts.".to_string()
+            match tool_name {
+                "create_plan" | "power_plan" => {
+                    "Arguments truncated (LLM output token ceiling reached). Retry with concise step titles and omit verbose multi-paragraph prd/architecture/design fields (write long docs separately via write_file).".to_string()
+                }
+                "write_file" | "batch_write" | "patch_file" | "multi_edit" => {
+                    "Arguments truncated (LLM output token ceiling reached). Write in chunks (<180 lines) using write_file(overwrite=true) then write_file(append=true); never use heredocs or generator scripts.".to_string()
+                }
+                _ => format!(
+                    "Arguments truncated for `{tool_name}` (LLM output token ceiling reached). Retry with shorter, more focused arguments."
+                ),
+            }
         } else if let Some(idx) = err_str.find("Raw arguments preview: '") {
             let prefix = err_str[..idx].trim().trim_end_matches('.');
             format!("{}: {}", tool_name, prefix)
@@ -883,5 +891,31 @@ mod tests {
         .await;
         assert!(mcp_res.success);
         assert!(mcp_res.output.contains("MCP tool selector"));
+    }
+
+    #[test]
+    fn test_format_minimal_display_error_tool_aware_truncation() {
+        let trunc_err = crate::error::MinicodeError::Tool(ToolError::ExecutionFailed(
+            "Invalid JSON syntax: EOF while parsing a string".to_string(),
+        ));
+        let plan_msg = ToolRegistry::format_minimal_display_error("create_plan", &trunc_err);
+        assert!(
+            plan_msg.contains("concise step titles")
+                && !plan_msg.contains("write_file(overwrite=true)"),
+            "create_plan truncation must give plan-specific guidance, got: {plan_msg}"
+        );
+
+        let write_msg = ToolRegistry::format_minimal_display_error("write_file", &trunc_err);
+        assert!(
+            write_msg.contains("write_file(overwrite=true)"),
+            "write_file truncation must keep chunked write guidance, got: {write_msg}"
+        );
+
+        let generic_msg = ToolRegistry::format_minimal_display_error("power_evidence", &trunc_err);
+        assert!(
+            generic_msg.contains("power_evidence")
+                && !generic_msg.contains("write_file(overwrite=true)"),
+            "Generic tool truncation must not emit write_file guidance, got: {generic_msg}"
+        );
     }
 }

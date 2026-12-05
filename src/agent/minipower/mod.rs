@@ -1378,7 +1378,6 @@ impl MiniPowerEngine {
         let lower = norm.to_ascii_lowercase();
         lower.starts_with(".minicode/")
             || lower.starts_with("minikit_docs/")
-            || lower.starts_with("onpkg_docs/")
             || lower.starts_with("docs/")
             || lower.ends_with(".md")
             || lower.ends_with(".txt")

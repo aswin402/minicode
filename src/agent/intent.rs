@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn test_non_slash_prompts_return_none() {
-        assert!(match_intent("scaffold a nextjs stack with onpkg").is_none());
+        assert!(match_intent("scaffold a nextjs stack with minikit").is_none());
         assert!(match_intent("create a plan for OAuth2 migration").is_none());
         assert!(match_intent("execute goal to fix all tests").is_none());
         assert!(match_intent("review my changes on git diff").is_none());

@@ -150,6 +150,7 @@ fn test_vault_sources_and_gotchas_lifecycle() {
         verified_fix: "Use tokio::runtime::Handle::current().spawn or mark fn async".to_string(),
         occurrence_count: 1,
         created_at: "2026-09-29T10:00:00Z".to_string(),
+        ..Default::default()
     };
 
     store.add_or_update_global_gotcha(gotcha.clone()).unwrap();
@@ -166,6 +167,7 @@ fn test_vault_sources_and_gotchas_lifecycle() {
         verified_fix: "Updated fix".to_string(),
         occurrence_count: 1,
         created_at: "2026-09-29T11:00:00Z".to_string(),
+        ..Default::default()
     };
 
     store.add_or_update_global_gotcha(duplicate_gotcha).unwrap();
@@ -1531,6 +1533,7 @@ fn test_degraded_skill_annotation_reset_and_jaccard_gotcha_coalescing() {
         verified_fix: "borrow &session_token".to_string(),
         created_at: "2026-01-01T00:00:00Z".to_string(),
         occurrence_count: 1,
+        ..Default::default()
     };
     let g2 = crate::vault::models::GlobalGotcha {
         id: "g2".to_string(),
@@ -1541,6 +1544,7 @@ fn test_degraded_skill_annotation_reset_and_jaccard_gotcha_coalescing() {
         verified_fix: "changed `verify(session_token)` -> `verify(&session_token)`".to_string(),
         created_at: "2026-01-02T00:00:00Z".to_string(),
         occurrence_count: 1,
+        ..Default::default()
     };
     let p1 = store.upsert_global_gotcha(g1).unwrap();
     assert_eq!(p1.occurrence_count, 1);
@@ -2498,6 +2502,7 @@ let val = {{ let g = lock.lock(); g.clone() }};\n\
         verified_fix: "Clone owned PathBuf before moving into tokio::spawn".to_string(),
         created_at: chrono::Utc::now().to_rfc3339(),
         occurrence_count: 2,
+        ..Default::default()
     };
     let _ = store.upsert_global_gotcha(gotcha);
 
@@ -2740,5 +2745,71 @@ async fn test_minitest7_skill_crud_unload_auto_sync_and_bm25f_phrase_routing() {
         inlined_turn1.iter().any(|s| s == "frontend-design"),
         "Expected `frontend-design` to auto-inline on Turn 1 fresh workspace, got: {:?}",
         inlined_turn1
+    );
+}
+
+#[test]
+fn test_bayesian_instinct_repo_isolation_promotion_and_contradiction_demotion() {
+    let repo_a = tempdir().unwrap();
+    let repo_b = tempdir().unwrap();
+    let repo_c = tempdir().unwrap();
+    let shared_global = tempdir().unwrap();
+
+    let store_a =
+        VaultStore::new(repo_a.path()).with_custom_global_vault(shared_global.path().to_path_buf());
+    let store_b =
+        VaultStore::new(repo_b.path()).with_custom_global_vault(shared_global.path().to_path_buf());
+    let store_c =
+        VaultStore::new(repo_c.path()).with_custom_global_vault(shared_global.path().to_path_buf());
+
+    // 1. Recording an instinct in Repo A keeps it project-scoped (does NOT contaminate Repo B or C)
+    let first = store_a
+        .upsert_global_gotcha(GlobalGotcha {
+            id: "inst-1".to_string(),
+            trigger: "error[E0597]: borrowed value does not live long enough".to_string(),
+            context_scope: "Rust".to_string(),
+            failed_attempt: "Borrowed local Path across tokio::spawn".to_string(),
+            verified_fix: "Convert to owned PathBuf before spawning".to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            occurrence_count: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!first.promoted_global);
+    assert_eq!(first.origin_repos.len(), 1);
+    assert_eq!(store_a.find_relevant_gotchas("rust borrowed").len(), 1);
+    assert!(
+        store_b.find_relevant_gotchas("rust borrowed").is_empty(),
+        "Unpromoted repo-local instinct from Repo A must not contaminate Repo B"
+    );
+
+    // 2. When Repo B independently verifies the same instinct, it auto-promotes globally to Repo C!
+    let promoted = store_b
+        .upsert_global_gotcha(GlobalGotcha {
+            id: "inst-2".to_string(),
+            trigger: "error[E0597]: borrowed value does not live long enough".to_string(),
+            context_scope: "Rust".to_string(),
+            failed_attempt: "Borrowed local Path across tokio::spawn".to_string(),
+            verified_fix: "Convert to owned PathBuf before spawning".to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            occurrence_count: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(promoted.promoted_global);
+    assert_eq!(promoted.origin_repos.len(), 2);
+    assert_eq!(
+        store_c.find_relevant_gotchas("rust borrowed").len(),
+        1,
+        "Auto-promoted instinct must immediately become active in Repo C"
+    );
+
+    // 3. Repeated verification failures contradict & self-demote the instinct below active threshold
+    for _ in 0..8 {
+        store_a.record_gotcha_verification_outcome(&["src/lib.rs".to_string()], false);
+    }
+    assert!(
+        store_a.find_relevant_gotchas("rust borrowed").is_empty(),
+        "Repeatedly contradicted instinct must self-demote out of prompt retrieval"
     );
 }

@@ -209,8 +209,13 @@ impl LearnedSource {
     }
 }
 
-/// A universal, cross-project learned technical trap, compiler gotcha, or negative knowledge invariant.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+fn default_one_usize() -> usize {
+    1
+}
+
+/// A project-scoped or cross-project promoted learned instinct / technical trap with
+/// Beta-Bernoulli confidence scoring, contradiction demotion, temporal decay, and multi-repo graduation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GlobalGotcha {
     pub id: String,
     pub trigger: String,
@@ -219,9 +224,31 @@ pub struct GlobalGotcha {
     pub verified_fix: String,
     pub created_at: String,
     pub occurrence_count: usize,
+    /// Verified successful confirmations reinforcing this instinct.
+    #[serde(default = "default_one_usize")]
+    pub confirmation_count: usize,
+    /// Verification failures observed while this instinct was active in scope (drives self-demotion).
+    #[serde(default)]
+    pub contradiction_count: usize,
+    /// Privacy-preserving 64-bit FNV-1a repository fingerprints where this instinct was verified.
+    #[serde(default)]
+    pub origin_repos: Vec<String>,
+    /// True once proven across `>= 2` distinct repositories at high Bayesian confidence (or legacy global).
+    #[serde(default)]
+    pub promoted_global: bool,
+    /// Unix epoch seconds when this instinct was last confirmed/reinforced.
+    #[serde(default)]
+    pub last_reinforced_epoch_secs: u64,
 }
 
 impl GlobalGotcha {
+    /// Minimum posterior confidence required to stay active in prompt retrieval.
+    pub const MIN_ACTIVE_CONFIDENCE: f64 = 0.35;
+    /// Minimum posterior confidence required alongside multi-repo evidence (`>= 2` repos) for global promotion.
+    pub const GLOBAL_PROMOTION_CONFIDENCE: f64 = 0.70;
+    /// Distinct verified repositories required before auto-promoting an instinct globally.
+    pub const GLOBAL_PROMOTION_MIN_REPOS: usize = 2;
+
     pub fn matches_query(&self, q: &str) -> bool {
         matches_text_or_tokens(
             q,
@@ -235,10 +262,76 @@ impl GlobalGotcha {
         )
     }
 
+    /// Computes continuous Beta-Bernoulli posterior confidence in `(0.0, 1.0)` modulated by
+    /// stability-scaled exponential decay:
+    /// `posterior = (2 + successes) / (3 + successes + 2 * contradictions)`
+    #[must_use]
+    pub fn bayesian_confidence(&self, now_epoch_secs: u64) -> f64 {
+        let successes = self.confirmation_count.max(self.occurrence_count).max(1) as f64;
+        let contradictions = self.contradiction_count as f64;
+        let posterior = (2.0 + successes) / (3.0 + successes + 2.0 * contradictions);
+
+        let decay = if self.last_reinforced_epoch_secs == 0
+            || now_epoch_secs <= self.last_reinforced_epoch_secs
+        {
+            1.0
+        } else {
+            let elapsed_secs = (now_epoch_secs - self.last_reinforced_epoch_secs) as f64;
+            let base_half_life_secs = 30.0 * 86_400.0; // 30 days
+            let stability = 1.0 + 0.5 * (1.0 + successes).ln();
+            let effective_half_life = base_half_life_secs * stability;
+            let floor = if self.promoted_global { 0.55 } else { 0.25 };
+            (-std::f64::consts::LN_2 * (elapsed_secs / effective_half_life))
+                .exp()
+                .clamp(floor, 1.0)
+        };
+
+        (posterior * decay).clamp(0.05, 0.99)
+    }
+
+    /// Returns `true` when this instinct has been corroborated across `>= 2` distinct repos
+    /// and maintains high Bayesian confidence (`>= 0.70`).
+    #[must_use]
+    pub fn is_eligible_for_global_promotion(&self, now_epoch_secs: u64) -> bool {
+        self.origin_repos.len() >= Self::GLOBAL_PROMOTION_MIN_REPOS
+            && self.bayesian_confidence(now_epoch_secs) >= Self::GLOBAL_PROMOTION_CONFIDENCE
+    }
+
+    /// Returns `true` when this instinct should be active for `current_repo_fp` at `now_epoch_secs`:
+    /// blocks contradicted/decayed instincts (`< 0.35`) and blocks foreign unpromoted repo instincts.
+    #[must_use]
+    pub fn is_active_for_repo(&self, current_repo_fp: Option<&str>, now_epoch_secs: u64) -> bool {
+        if self.bayesian_confidence(now_epoch_secs) < Self::MIN_ACTIVE_CONFIDENCE {
+            return false;
+        }
+        if self.promoted_global || self.origin_repos.is_empty() {
+            return true;
+        }
+        match current_repo_fp {
+            Some(fp) => self.origin_repos.iter().any(|r| r == fp),
+            None => true,
+        }
+    }
+
     pub fn format_prompt_block(&self) -> String {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let conf_pct = (self.bayesian_confidence(now) * 100.0).round() as u32;
+        let scope_tier = if self.promoted_global || self.origin_repos.is_empty() {
+            "global"
+        } else {
+            "project"
+        };
         format!(
-            "• [{}] Trap: {}\n    Avoid: {}\n    Fix:   {}",
-            self.context_scope, self.trigger, self.failed_attempt, self.verified_fix
+            "• [{} · {} · {}% conf] Trap: {}\n    Avoid: {}\n    Fix:   {}",
+            self.context_scope,
+            scope_tier,
+            conf_pct,
+            self.trigger,
+            self.failed_attempt,
+            self.verified_fix
         )
     }
 }
@@ -1382,6 +1475,7 @@ Write tests first.
             verified_fix: "Use bounded channel with Lagged error handling or mpsc".to_string(),
             created_at: "2026-09-29T12:00:00Z".to_string(),
             occurrence_count: 2,
+            ..Default::default()
         };
 
         assert!(gotcha.matches_query("broadcast"));
@@ -1390,5 +1484,26 @@ Write tests first.
         let block = gotcha.format_prompt_block();
         assert!(block.contains("Avoid: Calling send()"));
         assert!(block.contains("Fix:   Use bounded channel"));
+        assert!(block.contains("conf]"));
+
+        // Verify Bayesian contradiction demotion and 2-repo global promotion math
+        let now = 1_750_000_000u64;
+        let mut instinct = GlobalGotcha {
+            confirmation_count: 3,
+            contradiction_count: 0,
+            origin_repos: vec!["repo_a".to_string()],
+            last_reinforced_epoch_secs: now,
+            ..gotcha
+        };
+        assert!(!instinct.is_eligible_for_global_promotion(now));
+        assert!(instinct.is_active_for_repo(Some("repo_a"), now));
+        assert!(!instinct.is_active_for_repo(Some("repo_b"), now));
+
+        instinct.origin_repos.push("repo_b".to_string());
+        assert!(instinct.is_eligible_for_global_promotion(now));
+
+        instinct.contradiction_count = 8;
+        assert!(instinct.bayesian_confidence(now) < GlobalGotcha::MIN_ACTIVE_CONFIDENCE);
+        assert!(!instinct.is_active_for_repo(Some("repo_a"), now));
     }
 }

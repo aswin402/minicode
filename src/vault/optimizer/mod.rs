@@ -554,11 +554,22 @@ pub fn validate_candidate_skill_edit(
     let f1_after = after_eval.tier2_overlap.routing.f1;
     let u_after = compute_skill_pareto_utility(q_after, f1_after, r_after);
 
+    let hygiene_err = after_eval
+        .tier1_quality
+        .hygiene_findings
+        .iter()
+        .find(|f| f.severity == crate::vault::evaluator::hygiene::HygieneSeverity::Error);
+
     let reject_reason: Option<String> = if !security_safe {
         Some(format!(
             "SkillSpector security gate blocked candidate (risk {}/100, {})",
             scan_filtered.risk_score,
             scan_filtered.recommendation.as_str()
+        ))
+    } else if let Some(hf) = hygiene_err {
+        Some(format!(
+            "SkillEvaluator hygiene gate blocked candidate ([{}] {}:{} — {})",
+            hf.rule_id, hf.file, hf.line, hf.message
         ))
     } else if !after_eval.tier1_quality.broken_resources.is_empty() {
         Some(format!(

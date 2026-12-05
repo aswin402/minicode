@@ -5,6 +5,43 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] — 2026-12-05
+
+### Native Self-Updater with Backups & Rollback, Animated Winged Stag Branding, 45 Live-Verified MiniKit Stacks, 6 Autonomous Orchestrator Upgrades & Full `NVIDIA/SkillEvaluator` Parity
+
+#### 🔄 Native Rust Self-Updater, Data Backups & TUI Startup Modal (`src/update.rs`, `src/ui/modals/update_prompt.rs`, `src/app/{mod,modals}.rs`, `src/main.rs`)
+- **Non-Blocking Startup Release Check & Interactive Update Modal**:
+  - Checks GitHub Releases asynchronously on TUI launch (6-hour cache in `~/.config/minicode/update_state.json`, offline fail-open, `MINICODE_NO_UPDATE_CHECK=1` opt-out) and opens an **`Update Available`** modal (`Update Now`, `Later`, `Skip vX.Y.Z`) without blocking startup.
+  - **Automatic Pre-Update Backup & Rollback**: Snapshots `~/.config/minicode/` (`config.toml`, vault/skills, `mcp_pins.json`) and installed binaries (`minicode`, `minidoctor`, `minibrowse`) to `~/.config/minicode/backups/` (retaining the 5 most recent snapshots) before touching binaries.
+  - **Pure-Rust SHA-256 Verification, Smoke Test & `exec()` Restart**: Verifies release checksums via `ccr_cache::sha256_digest`, detects Homebrew/read-only channels cleanly, runs `--version` on the staged binary, atomically swaps binaries, and restarts `minicode` cleanly in place after terminal teardown.
+  - Added `minicode update`, `minicode update --check`, and `minicode update --rollback` CLI subcommands.
+
+#### 🦌 Winged Stag Animated Branding & Minimal `README.md` (`assets/{logo.svg,logo.png,stag_ascii.txt}`, `src/ui/welcome.rs`, `README.md`)
+- **Animated Vector SVG Logo & Minimal README**:
+  - Traced a 3-layer quadratic-Bezier winged-stag animated SVG (`assets/logo.svg`, GitHub-safe CSS `@keyframes` + SMIL gradient sweep, zero `<script>`) and refreshed `README.md` in a minimal `Best-README-Template` layout.
+- **Animated TUI ASCII Welcome Crest**:
+  - Embedded the winged-stag ASCII crest (`assets/stag_ascii.txt`) into `src/ui/welcome.rs` with automatic luminance inversion, tight responsive scaling, and a live edge-to-edge traveling theme-color gradient wave driven by the active theme palette (works across all 30 themes).
+  - Shipped **Aura Dark Plus** OLED default theme, 10 sticky prompt styles, OpenMono Nerd & Material tool icon packs, and `minitest8` TUI/TODO/vault fixes.
+
+#### 🛡️ 6 Autonomous Native Rust Orchestrator Upgrades (`src/mcp/shield.rs`, `src/agent/{lifecycle,critic,replay,orchestrator,subagent/}.rs`, `src/vault/{models,store}.rs`)
+- **Runtime MCP & Harness Shield**: Canonical FNV-1a schema rug-pull pinning (`MCP-RUGPULL`), SSRF/pipe-to-shell/cleartext config auditing, automatic quarantine of poisoned MCP tools, and `<untrusted_mcp_output>` runtime output wrapping.
+- **Typed Lifecycle Bus & Strategic PreCompact**: Added `AgentLifecycleHook` / `LifecycleBus` (`PreCompact`, `PostCompact`, `PhaseCompleted`) writing atomic `.minicode/precompact_state.json` snapshots before compaction and triggering KV-cache-safe soft compaction on phase boundaries via `ToolCapabilities` flags.
+- **Autonomous Fresh-Context Independent Critic**: Computes diff blast-radius from `CodeGraph` Louvain communities & execution flows and triggers a single-shot, zero-history strict-JSON diff review immediately after `VerificationBarrier` passes.
+- **Bayesian Confidence-Scored Instincts & Multi-Repo Promotion**: Upgraded `GlobalGotcha` with Beta-Bernoulli posterior confidence + stability-scaled decay, hashed repo-isolated scoping, automatic cross-repo global promotion, and verification confirmation/contradiction feedback.
+- **Closed-Loop Iterative Subagent Retrieval**: Bounded 1-cycle autonomous context enrichment via `CodeGraph` symbol lookups and path-guarded file reads whenever a worker returns `NeedsContext`.
+- **Deterministic Replay Eval Harness (`pass@k` & `pass^k`)**: Activated `src/agent/replay.rs` with typed zero-regex `EvalAssertion`s, content-addressed `EvalCapsule`s, secret-redacted `SessionTape::from_agent_events`, isolated per-trial sandboxes, NDJSON trend journaling (`.minicode/evals/journal.jsonl`), and baseline regression detection.
+
+#### 📊 Full Native Rust `NVIDIA/SkillEvaluator` Parity (`src/vault/evaluator/{hygiene,stats,synth,lift,quality,mod}.rs`)
+- **Tier-1 PII/Local-Path Hygiene & Tree-sitter Script Linter (`hygiene.rs`)**: Zero-regex scanner for hardcoded developer home paths, personal emails, private RFC1918 IPs, SSN patterns, and credentials, plus Tree-sitter CST parse-error linting (`.py`/`.js`/`.ts`/`.tsx`/`.rs`) and shell strict-mode checks on bundled `scripts/*`.
+- **Tier-3 Statistical Rigor (`stats.rs`)**: Added exact 95% Wilson Score CI, Exact Two-Sided McNemar's Test (log-factorial binomial tail), Deterministic Paired Bootstrap 95% CI, and `dataset-sufficiency-v1` policy gating alongside `pass@k` & `pass^k`.
+- **Synthetic Evals, Anti-Leakage Grader Audit & Rubric Judge (`synth.rs`)**: Auto-synthesizes non-leaking paired eval tasks when `evals.toml` is absent, validates graders against skill-name/5-gram prompt leakage & trivial/colliding markers (`validate-grader`), adds a fresh-context 4-axis Rubric Judge (`rubric=true`) + blind position-debiased trajectory judge, and exports **SARIF 2.1.0** (`format="sarif"`).
+- **Autonomous Orchestrator Integration**: Auto-scrubs local paths in `ContinualSkillHarvester`, gates SkillOpt edits on hygiene errors, audits `vault_export` bundles, and reports workspace skill health in `minikit doctor`.
+
+#### 📦 MiniKit Overhaul (45 Live-Verified Stacks), Dynamic Versions & Native Skill Suite (`src/tools/minikit/`, `src/vault/builtin_packs/anything_suite.rs`, `tests/live_minikit_e2e.rs`)
+- **Rebranded `onpkg` → `minikit` & Dynamic Version Resolution**: Replaced hardcoded template package versions with `lkg_versions.toml` + live registry resolver (`versions.rs`), FNV-1a `.builtin_hashes` safe template auto-upgrades, and 14 composable infra blocks (`layers.rs`).
+- **Expanded to 45 Rust-Native Tooling Stacks & Variants**: Upgraded all templates to `oxlint`, `oxfmt`, `@biomejs/biome` v2, Tailwind v4 Oxide, `uv` + `ruff` + `pyrefly`/`ty`, `tsdown`, `granian`, and `justfile`; added 12 new stacks (`html-scss-ts`, `html-tailwind-ts`, `vue-vite`, `solid-vite`, `elysia-api`, `cloudflare-worker`, `mcp-server-ts`, `mcp-server-py`, `ts-lib`, `chrome-extension`, `rust-wasm`, `rust-workspace`) — 45/45 verified E2E.
+- **Native Skill Packs**: Embedded 23 additional craft skills (`BeautifulRust`, `hallmark`, `scroll-world`, `jakubkrehel/skills`, `clone-website`) plus 9 native `anything_suite` skills (`cli-anything`, `anti-slop`, `shrink-anything`, `safe-anything`, `rea-games`, `understand-anything`, `wireframe-ui`, `unprompted`, `ui-taste`) and test-count regression / stall-loop detectors in `VerificationBarrier`.
+
 ## [0.6.9] — 2026-12-02
 
 ### Native Core Superpowers Suite (14 Flagship Superpowers), Core Design/Motion Engines, `SkillSpector` Quarantine, `SkillEvaluator` / `SkillOpt`, `CommonGround` / `SkillSeeker`, Landlock Signal Isolation & Full 5-Platform Release Fix

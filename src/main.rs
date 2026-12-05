@@ -125,6 +125,18 @@ enum Commands {
     #[command(alias = "configure", alias = "config", alias = "settings")]
     Setup,
 
+    /// Check for updates, back up user data & binaries, and self-update minicode (or --rollback)
+    #[command(alias = "upgrade")]
+    Update {
+        /// Check for a newer release without installing
+        #[arg(long)]
+        check: bool,
+
+        /// Restore the most recent pre-update binary & config backup
+        #[arg(long)]
+        rollback: bool,
+    },
+
     /// Execute a one-shot autonomous task non-interactively
     Run {
         /// Task description or prompt for the agent to execute
@@ -322,17 +334,17 @@ enum Commands {
         action: Option<SkillCommands>,
     },
 
-    /// Synchronize project manifest and AGENTS.md with current workspace
+    /// Synchronize project manifest and workflow guidelines with current workspace
     Sync {
         /// Live watch directory and automatically sync on file changes
         #[arg(long, short)]
         watch: bool,
 
-        /// Skip generating AGENTS.md workflow file
+        /// Skip creating a root AGENTS.md workflow file if absent
         #[arg(long)]
         no_agents_md: bool,
 
-        /// Create a symlink CLAUDE.md pointing to AGENTS.md
+        /// Create a symlink CLAUDE.md pointing to .minicode/minicode.md (or AGENTS.md)
         #[arg(long)]
         symlink_claude: bool,
     },
@@ -519,17 +531,25 @@ enum StackCommands {
         name: String,
 
         /// Target destination directory or subdirectory (defaults to workspace)
-        #[arg(short = 'o', long = "dest", alias = "target")]
+        #[arg(short = 'o', long = "dest", alias = "target", alias = "dir")]
         dest: Option<PathBuf>,
 
         /// Skip post-scaffold package manager installation
         #[arg(long)]
         no_install: bool,
+
+        /// Overwrite existing user-modified files at destination
+        #[arg(short, long)]
+        force: bool,
+
+        /// Preview resolved versions and file writes without modifying disk
+        #[arg(long)]
+        dry_run: bool,
     },
 
     /// Inspect architectural drift between workspace and canonical stack template
     Diff {
-        /// Name of the stack template (defaults to current stack in minikit.json / onpkg.json)
+        /// Name of the stack template (defaults to current stack in minikit.json)
         name: Option<String>,
 
         /// Automatically restore and re-scaffold missing architecture template files
@@ -561,6 +581,17 @@ enum StackCommands {
         description: Option<String>,
 
         /// Save globally in ~/.config/minicode/stacks/ instead of workspace
+        #[arg(short, long)]
+        global: bool,
+    },
+
+    /// Delete a custom stack template specification from .minicode/stacks/ (or globally)
+    #[command(alias = "rm")]
+    Remove {
+        /// Name of the custom stack template to delete
+        name: String,
+
+        /// Delete from global ~/.config/minicode/stacks/ instead of workspace
         #[arg(short, long)]
         global: bool,
     },
@@ -774,6 +805,20 @@ enum KitCommands {
         dev: bool,
     },
 
+    /// Remove a package dependency from project manifests and minikit.json
+    #[command(alias = "rm")]
+    Remove {
+        /// Name of package to remove
+        name: String,
+
+        /// Runtime ecosystem (npm, pypi, cargo, pub, go)
+        #[arg(short, long)]
+        runtime: Option<String>,
+    },
+
+    /// Audit workspace dependencies concurrently against live package registries
+    Outdated,
+
     /// Manage architectural stack templates
     Stack {
         #[command(subcommand)]
@@ -844,6 +889,78 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Commands::Setup) = cli.command {
         ui::setup::SetupWizard::run(&workspace_canonical).await?;
         return Ok(());
+    }
+    if let Some(Commands::Update { check, rollback }) = cli.command {
+        if rollback {
+            match minicode::update::rollback_latest_backup() {
+                Ok(msg) => {
+                    println!("✔ {msg}");
+                    return Ok(());
+                }
+                Err(e) => anyhow::bail!("{e}"),
+            }
+        }
+        println!(
+            "Checking for minicode updates (current: v{})...",
+            minicode::update::CURRENT_VERSION
+        );
+        match minicode::update::check_for_update(true).await {
+            None => {
+                println!(
+                    "✔ minicode v{} is already up to date.",
+                    minicode::update::CURRENT_VERSION
+                );
+                return Ok(());
+            }
+            Some(release) => {
+                println!(
+                    "✨ New release available: v{} → v{}\n   {}\n",
+                    minicode::update::CURRENT_VERSION,
+                    release.version,
+                    release.release_url
+                );
+                if check {
+                    println!("{}", release.notes_summary);
+                    return Ok(());
+                }
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let log_task = tokio::spawn(async move {
+                    while let Some(ev) = rx.recv().await {
+                        match ev {
+                            minicode::update::UpdateProgress::BackingUp(m)
+                            | minicode::update::UpdateProgress::Downloading(m) => {
+                                println!("  • {m}");
+                            }
+                            minicode::update::UpdateProgress::VerifyingChecksum => {
+                                println!("  • Verifying SHA-256 checksum...");
+                            }
+                            minicode::update::UpdateProgress::Extracting => {
+                                println!("  • Extracting & verifying binary...");
+                            }
+                            minicode::update::UpdateProgress::Installing => {
+                                println!("  • Installing updated binaries atomically...");
+                            }
+                            minicode::update::UpdateProgress::Complete { .. }
+                            | minicode::update::UpdateProgress::Failed(_) => {}
+                        }
+                    }
+                });
+                let res = minicode::update::perform_self_update(&release, Some(tx)).await;
+                let _ = log_task.await;
+                match res {
+                    Ok((_, backup_dir, bins)) => {
+                        println!(
+                            "✔ Updated {} to v{}!\n  Backup saved at: {}\n  (Run `minicode update --rollback` anytime to restore.)",
+                            bins.join(", "),
+                            release.version,
+                            backup_dir.display()
+                        );
+                        return Ok(());
+                    }
+                    Err(e) => anyhow::bail!("{e}"),
+                }
+            }
+        }
     }
     if let Some(Commands::Logs {
         session_id,
@@ -942,8 +1059,8 @@ async fn main() -> anyhow::Result<()> {
 
     // 5. Dispatch execution mode
     match cli.command {
-        Some(Commands::Setup) => unreachable!(), // Handled earlier
-        Some(Commands::Logs { .. }) => unreachable!(), // Handled earlier
+        Some(Commands::Setup) | Some(Commands::Update { .. }) => unreachable!(), // Handled earlier
+        Some(Commands::Logs { .. }) => unreachable!(),                           // Handled earlier
         Some(Commands::Run { task }) => {
             let resume_session_id = resolve_resume_session_id(
                 &workspace_canonical,
@@ -1107,45 +1224,91 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Commands::Sync {
             watch,
-            no_agents_md: _,
+            no_agents_md,
             symlink_claude,
         }) => {
-            if symlink_claude {
-                let claude_md = workspace_canonical.join("CLAUDE.md");
-                let agents_md = workspace_canonical.join(crate::constants::AGENTS_MD_FILE);
-                if agents_md.exists() && !claude_md.exists() {
-                    #[cfg(unix)]
-                    {
-                        std::os::unix::fs::symlink(&agents_md, &claude_md).ok();
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        std::fs::copy(&agents_md, &claude_md).ok();
-                    }
-                    println!("✔ Linked CLAUDE.md -> AGENTS.md");
+            let link_claude = |ws: &Path| {
+                if !symlink_claude {
+                    return;
                 }
-            }
+                let claude_md = ws.join("CLAUDE.md");
+                let preferred = ws.join(crate::constants::MINICODE_MD_FILE);
+                let fallback = ws.join(crate::constants::AGENTS_MD_FILE);
+                let target = if preferred.exists() {
+                    Some(preferred)
+                } else if fallback.exists() {
+                    Some(fallback)
+                } else {
+                    None
+                };
+                if let Some(target_path) = target {
+                    if !claude_md.exists() {
+                        #[cfg(unix)]
+                        {
+                            let _ = std::os::unix::fs::symlink(&target_path, &claude_md);
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            let _ = std::fs::copy(&target_path, &claude_md);
+                        }
+                        println!(
+                            "✔ Linked CLAUDE.md -> {}",
+                            target_path
+                                .strip_prefix(ws)
+                                .unwrap_or(&target_path)
+                                .display()
+                        );
+                    }
+                }
+            };
+
+            let _ = no_agents_md; // MiniKitSyncEngine writes `.minicode/minicode.md` by default and never creates root AGENTS.md unless already present
+
             if watch {
                 println!(
-                    "👀 Watching `{}` for changes to auto-sync MiniKit...",
+                    "👀 Watching `{}` for changes to auto-sync MiniKit (Ctrl+C to stop)...",
                     workspace_canonical.display()
                 );
-                let mut last_status = String::new();
+                let mut last_fp: Option<u64> = None;
                 loop {
-                    if let Ok(msg) =
-                        tools::minikit::sync::MiniKitSyncEngine::sync(&workspace_canonical)
-                    {
-                        if msg != last_status {
-                            println!("✔ [{}] {}", chrono::Local::now().format("%H:%M:%S"), msg);
-                            last_status = msg;
+                    let fp = compute_workspace_watch_fingerprint(&workspace_canonical);
+                    if last_fp != Some(fp) {
+                        match tools::minikit::sync::MiniKitSyncEngine::sync(&workspace_canonical) {
+                            Ok(msg) => {
+                                link_claude(&workspace_canonical);
+                                let line = if msg.trim_start().starts_with('✔') {
+                                    format!("[{}] {}", chrono::Local::now().format("%H:%M:%S"), msg)
+                                } else {
+                                    format!(
+                                        "✔ [{}] {}",
+                                        chrono::Local::now().format("%H:%M:%S"),
+                                        msg
+                                    )
+                                };
+                                println!("{}", line);
+                                // Recompute fingerprint after our own sync output settles so we don't re-trigger
+                                last_fp =
+                                    Some(compute_workspace_watch_fingerprint(&workspace_canonical));
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "✗ [{}] Sync failed: {}",
+                                    chrono::Local::now().format("%H:%M:%S"),
+                                    e
+                                );
+                                last_fp = Some(fp);
+                            }
                         }
                     }
                     tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
                 }
             } else {
-                match tools::minikit::sync::MiniKitSyncEngine::sync(&workspace_canonical) {
-                    Ok(msg) => println!("✔ {}", msg),
-                    Err(e) => eprintln!("✗ Sync failed: {}", e),
+                let msg = tools::minikit::sync::MiniKitSyncEngine::sync(&workspace_canonical)?;
+                link_claude(&workspace_canonical);
+                if msg.trim_start().starts_with('✔') {
+                    println!("{}", msg);
+                } else {
+                    println!("✔ {}", msg);
                 }
             }
         }
@@ -1344,8 +1507,8 @@ async fn handle_stack_cli(
                     }
                 }
             } else {
-                eprintln!(
-                    "✗ Stack `{}` not found. Run `minicode stack list` for all available stacks.",
+                anyhow::bail!(
+                    "Stack `{}` not found. Run `minicode stack list` for all available stacks.",
                     name
                 );
             }
@@ -1354,12 +1517,16 @@ async fn handle_stack_cli(
             name,
             dest,
             no_install,
+            force,
+            dry_run,
         }) => {
-            let res = tools::minikit::scaffolder::MiniKitScaffolder::scaffold(
+            let res = tools::minikit::scaffolder::MiniKitScaffolder::scaffold_with_options(
                 workspace,
                 &name,
                 dest.as_deref().and_then(|p| p.to_str()),
                 no_install,
+                force,
+                dry_run,
             )
             .await?;
             println!("{}", res);
@@ -1396,6 +1563,11 @@ async fn handle_stack_cli(
                 global,
             )
             .await?;
+            println!("{}", res);
+        }
+        Some(StackCommands::Remove { name, global }) => {
+            let res = tools::minikit::MiniKitService::delete_custom_stack(workspace, &name, global)
+                .await?;
             println!("{}", res);
         }
         Some(StackCommands::Reset { name }) => {
@@ -1513,12 +1685,16 @@ async fn handle_skill_cli(workspace: &Path, action: Option<SkillCommands>) -> an
                         minicode::vault::evaluator::EvalOptions {
                             run_live: live,
                             trials_per_task: k.clamp(1, 5),
+                            synthesize_evals: live,
+                            run_rubric: false,
                         },
                     )
                     .await
                     .map_err(|e| anyhow::anyhow!(e))?;
                 let rendered = if format.eq_ignore_ascii_case("json") {
                     report.to_json()
+                } else if format.eq_ignore_ascii_case("sarif") {
+                    report.to_sarif()
                 } else {
                     report.to_markdown()
                 };
@@ -1613,7 +1789,7 @@ async fn handle_block_cli(
                 {
                     println!("{}", serde_json::to_string_pretty(&b)?);
                 } else {
-                    eprintln!("✗ Architecture block `{}` not found.", name);
+                    anyhow::bail!("Architecture block `{}` not found.", name);
                 }
             } else {
                 println!(
@@ -1671,6 +1847,19 @@ async fn handle_kit_cli(workspace: &Path, action: KitCommands) -> anyhow::Result
                 .await?;
             println!("{}", res);
         }
+        KitCommands::Remove { name, runtime } => {
+            let res = tools::minikit::MiniKitService::remove_package(
+                workspace,
+                &name,
+                runtime.as_deref(),
+            )
+            .await?;
+            println!("{}", res);
+        }
+        KitCommands::Outdated => {
+            let report = tools::minikit::MiniKitService::outdated_packages(workspace).await?;
+            println!("{}", report);
+        }
         KitCommands::Stack { action } => {
             handle_stack_cli(workspace, Some(action), false).await?;
         }
@@ -1692,6 +1881,65 @@ async fn handle_kit_cli(workspace: &Path, action: KitCommands) -> anyhow::Result
     Ok(())
 }
 
+fn compute_workspace_watch_fingerprint(workspace: &Path) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    for entry in ignore::WalkBuilder::new(workspace)
+        .hidden(false)
+        .max_depth(Some(5))
+        .filter_entry(|e| {
+            let name = e.file_name().to_str().unwrap_or("");
+            !matches!(
+                name,
+                ".git"
+                    | ".minicode"
+                    | "minikit_docs"
+                    | "node_modules"
+                    | "target"
+                    | ".venv"
+                    | "venv"
+                    | "__pycache__"
+                    | "dist"
+                    | "build"
+                    | ".next"
+            )
+        })
+        .build()
+        .flatten()
+    {
+        if entry.file_type().is_some_and(|ft| ft.is_file()) {
+            if let Ok(meta) = entry.metadata() {
+                let rel = entry
+                    .path()
+                    .strip_prefix(workspace)
+                    .unwrap_or(entry.path())
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                entries.push((rel, meta.len(), mtime));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (rel, len, mtime) in entries {
+        mix(&mut hash, rel.as_bytes());
+        mix(&mut hash, &len.to_le_bytes());
+        mix(&mut hash, &mtime.to_le_bytes());
+    }
+    hash
+}
+
 async fn handle_init_cli(
     workspace: &Path,
     name_opt: Option<String>,
@@ -1701,7 +1949,7 @@ async fn handle_init_cli(
         let res = tools::minikit::scaffolder::MiniKitScaffolder::scaffold(
             workspace,
             &stack_name,
-            None,
+            name_opt.as_deref(),
             false,
         )
         .await?;
@@ -1727,16 +1975,13 @@ async fn handle_init_cli(
             });
             let manifest_str = serde_json::to_string_pretty(&manifest)?;
             std::fs::write(&manifest_path, &manifest_str)?;
-            std::fs::write(
-                workspace.join(crate::constants::ONPKG_MANIFEST_FILE),
-                &manifest_str,
-            )
-            .ok();
             println!("✔ Created project manifest `{}`", manifest_path.display());
         }
-        match tools::minikit::sync::MiniKitSyncEngine::sync(workspace) {
-            Ok(msg) => println!("✔ {}", msg),
-            Err(e) => eprintln!("✗ Sync failed: {}", e),
+        let msg = tools::minikit::sync::MiniKitSyncEngine::sync(workspace)?;
+        if msg.trim_start().starts_with('✔') {
+            println!("{}", msg);
+        } else {
+            println!("✔ {}", msg);
         }
     }
     Ok(())
@@ -2919,6 +3164,9 @@ async fn run_interactive_mode(
             .shutdown_for_exit()
             .await;
         run_res?;
+        if let Some(restart_bin) = app.restart_after_update_path() {
+            minicode::update::reexec_updated_binary(&restart_bin);
+        }
         std::process::exit(0);
     }
 

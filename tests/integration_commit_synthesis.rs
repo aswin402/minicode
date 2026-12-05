@@ -167,7 +167,7 @@ fn test_primary_scope_and_atomic_partitioning() {
     let multi_files = vec![
         "src/git/commit_synth.rs".to_string(),
         "tests/integration_commit_synthesis.rs".to_string(),
-        "onpkg_docs/todo.md".to_string(),
+        "minikit_docs/todo.md".to_string(),
         "Cargo.toml".to_string(),
     ];
 

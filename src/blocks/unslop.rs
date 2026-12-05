@@ -413,7 +413,10 @@ pub struct UnslopReport {
     pub findings: Vec<UnslopFinding>,
 }
 
-fn classify_stack(ext: &str, content: &str) -> Option<UnslopStack> {
+fn classify_stack(rel_lower: &str, ext: &str, content: &str) -> Option<UnslopStack> {
+    if rel_lower.ends_with(".blade.php") {
+        return Some(UnslopStack::Web);
+    }
     match ext {
         "swift" => Some(UnslopStack::SwiftUi),
         "kt" => content
@@ -421,11 +424,58 @@ fn classify_stack(ext: &str, content: &str) -> Option<UnslopStack> {
             .then_some(UnslopStack::JetpackCompose),
         "dart" => Some(UnslopStack::Flutter),
         "tsx" | "jsx" if content.contains("react-native") => Some(UnslopStack::ReactNative),
-        "html" | "htm" | "tsx" | "jsx" | "vue" | "svelte" | "astro" | "css" | "scss" => {
-            Some(UnslopStack::Web)
-        }
+        "html" | "htm" | "tsx" | "jsx" | "vue" | "svelte" | "astro" | "css" | "scss" | "erb"
+        | "twig" | "njk" | "hbs" | "ejs" => Some(UnslopStack::Web),
         _ => None,
     }
+}
+
+/// Loads intentional design-decision exemptions from `.unslop-anything/chart.md` if present.
+/// Any cue or token mentioned in `chart.md` (in backticks or bullet lines) is exempted so
+/// project-approved aesthetic choices are not re-flagged as AI slop.
+fn load_unslop_chart_exemptions(workspace_root: &Path) -> Vec<String> {
+    let chart_path = workspace_root.join(".unslop-anything/chart.md");
+    let Ok(raw) = fs::read_to_string(chart_path) else {
+        return Vec::new();
+    };
+    let mut exemptions = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let mut rest = lower.as_str();
+        while let Some(open) = rest.find('`') {
+            let after_open = &rest[open + 1..];
+            if let Some(close) = after_open.find('`') {
+                let token = after_open[..close].trim();
+                if token.len() >= 3 {
+                    exemptions.push(token.to_string());
+                }
+                rest = &after_open[close + 1..];
+            } else {
+                break;
+            }
+        }
+        if let Some(bullet) = lower
+            .strip_prefix("- ")
+            .or_else(|| lower.strip_prefix("* "))
+        {
+            let clean = bullet.trim();
+            if clean.len() >= 3 {
+                exemptions.push(clean.to_string());
+            }
+        }
+    }
+    exemptions
+}
+
+fn is_cue_exempt(cue: &str, exemptions: &[String]) -> bool {
+    let lower_cue = cue.to_ascii_lowercase();
+    exemptions
+        .iter()
+        .any(|ex| ex == &lower_cue || ex.contains(&lower_cue) || lower_cue.contains(ex.as_str()))
 }
 
 const DEAD_HANDLER_CUES: &[&str] = &[
@@ -449,6 +499,13 @@ const PLACEHOLDER_CUES: &[&str] = &[
     "coming soon...",
     "todo: implement",
     "placeholder text",
+    "trusted by 10,000+",
+    "trusted by 10000+",
+    "join 10,000+",
+    "wireframe.css",
+    "<wireframetext",
+    "<wireframemedia",
+    "<wireframebox",
 ];
 
 const AI_CLICHE_CUES: &[&str] = &[
@@ -456,8 +513,14 @@ const AI_CLICHE_CUES: &[&str] = &[
     "transition-all",
     "blur-[120px]",
     "blur-[128px]",
+    "blur-2xl",
+    "blur-3xl",
+    "hover:scale-105",
+    "hover:scale-110",
     "unleash the power",
     "supercharge your",
+    "// =====",
+    "/* =====",
 ];
 
 const SWALLOWED_ERROR_CUES: &[&str] = &[
@@ -476,6 +539,7 @@ pub fn run_unslop_audit(workspace_root: &Path) -> UnslopReport {
     let mut stacks: BTreeSet<UnslopStack> = BTreeSet::new();
     let mut findings: Vec<UnslopFinding> = Vec::new();
     let mut files_scanned = 0usize;
+    let exemptions = load_unslop_chart_exemptions(workspace_root);
 
     let walker = ignore::WalkBuilder::new(workspace_root)
         .hidden(true)
@@ -504,7 +568,8 @@ pub fn run_unslop_audit(workspace_root: &Path) -> UnslopReport {
         let Ok(content) = fs::read_to_string(full) else {
             continue;
         };
-        let Some(stack) = classify_stack(&ext, &content) else {
+        let rel_lower = rel.to_ascii_lowercase();
+        let Some(stack) = classify_stack(&rel_lower, &ext, &content) else {
             continue;
         };
         files_scanned += 1;
@@ -532,60 +597,107 @@ pub fn run_unslop_audit(workspace_root: &Path) -> UnslopReport {
             }
 
             if !reported_dims_in_file.contains(&UnslopDimension::PlaceholderCopy)
-                && PLACEHOLDER_CUES.iter().any(|c| lower.contains(*c))
+                && PLACEHOLDER_CUES
+                    .iter()
+                    .any(|c| lower.contains(*c) && !is_cue_exempt(c, &exemptions))
             {
                 reported_dims_in_file.insert(UnslopDimension::PlaceholderCopy);
                 findings.push(UnslopFinding {
                     dimension: UnslopDimension::PlaceholderCopy,
                     path: rel.clone(),
                     line: line_no,
-                    message: "Placeholder / fake demo copy detected in UI source.".to_string(),
+                    message: "Placeholder, fake social-proof, or unmigrated wireframe stub copy detected in UI source.".to_string(),
                     fix_hint:
-                        "Replace placeholder text with authentic domain copy and realistic data."
+                        "Replace placeholder text and wireframe stubs with authentic domain copy and production components."
                             .to_string(),
                 });
             }
 
             if !reported_dims_in_file.contains(&UnslopDimension::AiVisualCliches)
-                && AI_CLICHE_CUES.iter().any(|c| lower.contains(*c))
+                && AI_CLICHE_CUES
+                    .iter()
+                    .any(|c| lower.contains(*c) && !is_cue_exempt(c, &exemptions))
             {
                 reported_dims_in_file.insert(UnslopDimension::AiVisualCliches);
                 findings.push(UnslopFinding {
                     dimension: UnslopDimension::AiVisualCliches,
                     path: rel.clone(),
                     line: line_no,
-                    message: "Generic AI-slop visual/motion cliché detected.".to_string(),
-                    fix_hint: "Use restrained explicit property transitions, crisp surfaces, and authentic product typography.".to_string(),
+                    message: "Generic AI-slop visual/motion/comment cliché detected.".to_string(),
+                    fix_hint: "Use restrained explicit property transitions, crisp surfaces without blur orbs, and authentic product typography.".to_string(),
                 });
             }
 
+            let has_focus_gap = lower.contains("outline-none")
+                && !lower.contains("focus-visible")
+                && !is_cue_exempt("outline-none", &exemptions);
+            let has_clickable_non_button = stack == UnslopStack::Web
+                && (lower.contains("<div ") || lower.contains("<span "))
+                && lower.contains("onclick=")
+                && !lower.contains("role=")
+                && !lower.contains("tabindex")
+                && !is_cue_exempt("clickable-div", &exemptions);
             if !reported_dims_in_file.contains(&UnslopDimension::AccessibilityGaps)
-                && (lower.contains("outline-none") && !lower.contains("focus-visible"))
+                && (has_focus_gap || has_clickable_non_button)
             {
                 reported_dims_in_file.insert(UnslopDimension::AccessibilityGaps);
+                let (msg, hint) = if has_focus_gap {
+                    (
+                        "Focus outline removed without a visible `:focus-visible` replacement."
+                            .to_string(),
+                        "Pair `outline-none` with `focus-visible:ring-2` for keyboard accessibility."
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        "Clickable `<div>`/`<span>` lacks semantic `<button>` or keyboard `role`/`tabIndex`."
+                            .to_string(),
+                        "Replace clickable non-interactive wrappers with native `<button type=\"button\">` or add `role=\"button\" tabIndex={0}` and key handlers."
+                            .to_string(),
+                    )
+                };
                 findings.push(UnslopFinding {
                     dimension: UnslopDimension::AccessibilityGaps,
                     path: rel.clone(),
                     line: line_no,
-                    message: "Focus outline removed without a visible `:focus-visible` replacement."
-                        .to_string(),
-                    fix_hint: "Pair `outline-none` with `focus-visible:ring-2` for keyboard accessibility.".to_string(),
+                    message: msg,
+                    fix_hint: hint,
                 });
             }
 
-            if !reported_dims_in_file.contains(&UnslopDimension::ViewportAndSafeArea)
-                && stack == UnslopStack::Web
+            let has_rigid_vh = stack == UnslopStack::Web
                 && (lower.contains("h-screen") || lower.contains("100vh"))
                 && !lower.contains("dvh")
                 && !lower.contains("svh")
+                && !is_cue_exempt("h-screen", &exemptions)
+                && !is_cue_exempt("100vh", &exemptions);
+            let has_zoom_lock = stack == UnslopStack::Web
+                && (lower.contains("user-scalable=no") || lower.contains("maximum-scale=1"))
+                && !is_cue_exempt("user-scalable=no", &exemptions);
+            if !reported_dims_in_file.contains(&UnslopDimension::ViewportAndSafeArea)
+                && (has_rigid_vh || has_zoom_lock)
             {
                 reported_dims_in_file.insert(UnslopDimension::ViewportAndSafeArea);
+                let (msg, hint) = if has_zoom_lock {
+                    (
+                        "Viewport meta disables pinch-to-zoom (`user-scalable=no` / `maximum-scale=1`)."
+                            .to_string(),
+                        "Remove `user-scalable=no` and `maximum-scale=1` so mobile users can zoom for accessibility."
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        "Rigid `100vh`/`h-screen` clips mobile browser toolbars.".to_string(),
+                        "Prefer `min-h-dvh` / `min-height: 100dvh` for safe mobile viewport geometry."
+                            .to_string(),
+                    )
+                };
                 findings.push(UnslopFinding {
                     dimension: UnslopDimension::ViewportAndSafeArea,
                     path: rel.clone(),
                     line: line_no,
-                    message: "Rigid `100vh`/`h-screen` clips mobile browser toolbars.".to_string(),
-                    fix_hint: "Prefer `min-h-dvh` / `min-height: 100dvh` for safe mobile viewport geometry.".to_string(),
+                    message: msg,
+                    fix_hint: hint,
                 });
             }
 
@@ -773,6 +885,60 @@ mod tests {
             report.score_out_of_24 < 18,
             "score was {}",
             report.score_out_of_24
+        );
+    }
+
+    #[test]
+    fn test_unslop_respects_chart_exemptions_and_catches_new_cues() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("index.html"),
+            r#"<meta name="viewport" content="width=device-width, user-scalable=no">
+<link rel="stylesheet" href="wireframe.css">
+<div class="blur-3xl hover:scale-105" onClick="go()">Trusted by 10,000+</div>"#,
+        )
+        .expect("write html");
+        fs::write(
+            dir.path().join("hero.blade.php"),
+            "<div class=\"blur-2xl\">Hello</div>",
+        )
+        .expect("write blade");
+
+        let before = run_unslop_audit(dir.path());
+        assert_eq!(before.files_scanned, 2);
+        assert!(before
+            .findings
+            .iter()
+            .any(|f| f.dimension == UnslopDimension::PlaceholderCopy));
+        assert!(before
+            .findings
+            .iter()
+            .any(|f| f.dimension == UnslopDimension::AiVisualCliches));
+        assert!(before
+            .findings
+            .iter()
+            .any(|f| f.dimension == UnslopDimension::ViewportAndSafeArea));
+        assert!(before
+            .findings
+            .iter()
+            .any(|f| f.dimension == UnslopDimension::AccessibilityGaps));
+
+        // Documenting explicit aesthetic exemptions in `.unslop-anything/chart.md` silences those cues
+        fs::create_dir_all(dir.path().join(".unslop-anything")).expect("mkdir chart");
+        fs::write(
+            dir.path().join(".unslop-anything/chart.md"),
+            "# Approved Design Chart\n- Intentional ambient glass tokens: `blur-3xl`, `blur-2xl`, `hover:scale-105`\n",
+        )
+        .expect("write chart");
+
+        let after = run_unslop_audit(dir.path());
+        assert!(
+            !after
+                .findings
+                .iter()
+                .any(|f| f.dimension == UnslopDimension::AiVisualCliches),
+            "chart.md exemptions must suppress approved visual tokens: {:?}",
+            after.findings
         );
     }
 }

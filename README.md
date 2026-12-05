@@ -5,8 +5,6 @@
 [![Release][release-shield]][release-url]
 [![CI][ci-shield]][ci-url]
 [![Rust][rust-shield]][rust-url]
-[![Tools][tools-shield]](#capability-matrix)
-[![Skills][skills-shield]](#core-superpowers--embedded-skill-vault)
 [![Platforms][platforms-shield]][release-url]
 [![License][license-shield]][license-url]
 [![Stars][stars-shield]][stars-url]
@@ -17,26 +15,24 @@
 
 <div align="center">
   <a href="https://github.com/aswin402/minicode">
-    <img src="assets/logo.png" alt="minicode Pegasus & Rust Gear Logo" width="220" height="220" />
+    <img src="assets/logo.svg" alt="minicode Animated Winged Stag Logo" width="220" height="220" />
   </a>
 
   <h1 align="center">minicode</h1>
 
   <p align="center">
-    <strong>Blazing-fast, pure-Rust TUI + CLI autonomous coding agent built for humans and AI orchestrators.</strong>
+    <strong>Minimal, blazing-fast pure-Rust TUI + CLI autonomous coding agent.</strong>
     <br />
-    Zero Node/Python runtime overhead &nbsp;·&nbsp; <strong>218</strong> native tools &nbsp;·&nbsp; <strong>231</strong> embedded skills &nbsp;·&nbsp; <strong>23</strong> LLM providers &nbsp;·&nbsp; <strong>30</strong> themes (<code>Aura Dark Plus</code> OLED default)
+    Zero Node/Python runtime overhead &nbsp;·&nbsp; Pure-Rust TLS &nbsp;·&nbsp; AST CodeGraph &nbsp;·&nbsp; 45 MiniKit Stacks &nbsp;·&nbsp; Self-Updating with Backups
     <br />
     <br />
-    <a href="#one-command-installation"><strong>Quick Install »</strong></a>
+    <a href="#getting-started"><strong>Quick Install »</strong></a>
     &nbsp;·&nbsp;
-    <a href="#core-superpowers--embedded-skill-vault">Superpowers &amp; Skills</a>
+    <a href="#usage">Usage</a>
     &nbsp;·&nbsp;
-    <a href="#default-aura-dark-plus-theme--21-tab-studio">Aura Dark Plus TUI</a>
+    <a href="#updating--rollback">Updates &amp; Rollback</a>
     &nbsp;·&nbsp;
-    <a href="#minidoctor-universal-stack-health">MiniDoctor</a>
-    &nbsp;·&nbsp;
-    <a href="#architecture--module-anatomy">Architecture</a>
+    <a href="#architecture">Architecture</a>
     &nbsp;·&nbsp;
     <a href="https://github.com/aswin402/minicode/issues/new?labels=bug">Report Bug</a>
     &nbsp;·&nbsp;
@@ -50,31 +46,22 @@
     <li>
       <a href="#about-the-project">About The Project</a>
       <ul>
-        <li><a href="#three-pillar-repository-contract">Three-Pillar Repository Contract</a></li>
-        <li><a href="#capability-matrix">Capability Matrix</a></li>
+        <li><a href="#core-capabilities">Core Capabilities</a></li>
         <li><a href="#built-with">Built With</a></li>
       </ul>
     </li>
     <li>
-      <a href="#one-command-installation">One-Command Installation</a>
+      <a href="#getting-started">Getting Started</a>
       <ul>
         <li><a href="#linux--macos">Linux &amp; macOS</a></li>
         <li><a href="#windows-powershell">Windows (PowerShell)</a></li>
-        <li><a href="#build-from-source-cargo">Build From Source (Cargo)</a></li>
-        <li><a href="#first-run-setup">First-Run Setup</a></li>
+        <li><a href="#build-from-source-cargo">Build From Source</a></li>
+        <li><a href="#first-run">First Run</a></li>
       </ul>
     </li>
-    <li><a href="#core-superpowers--embedded-skill-vault">Core Superpowers &amp; Embedded Skill Vault</a></li>
-    <li><a href="#default-aura-dark-plus-theme--21-tab-studio">Default Aura Dark Plus Theme &amp; 21-Tab Studio</a></li>
-    <li>
-      <a href="#usage--reference">Usage &amp; Reference</a>
-      <ul>
-        <li><a href="#interactive-tui--slash-commands">Interactive TUI &amp; Slash Commands</a></li>
-        <li><a href="#cli-subcommands-ndjson--mcp-server">CLI Subcommands, NDJSON &amp; MCP Server</a></li>
-        <li><a href="#minidoctor-universal-stack-health">MiniDoctor: Universal Stack Health</a></li>
-      </ul>
-    </li>
-    <li><a href="#architecture--module-anatomy">Architecture &amp; Module Anatomy</a></li>
+    <li><a href="#usage">Usage</a></li>
+    <li><a href="#updating--rollback">Updating &amp; Rollback</a></li>
+    <li><a href="#architecture">Architecture</a></li>
     <li><a href="#roadmap">Roadmap</a></li>
     <li><a href="#contributing">Contributing</a></li>
     <li><a href="#license">License</a></li>
@@ -87,32 +74,19 @@
 
 ## About The Project
 
-**`minicode`** is a single-binary, pure-Rust AI coding agent that brings full autonomous engineering, AST-aware code intelligence, native browser QA, security-audited skill orchestration, and multi-agent swarms directly into your terminal — with zero Electron bloat, zero Python/Node runtime dependencies, and zero OS OpenSSL requirements (`rustls-tls-webpki-roots`).
+**`minicode`** ships a single, self-contained Rust workspace (**`minicode`**, **`minidoctor`**, **`minibrowse`**) that brings autonomous coding, Tree-sitter AST intelligence, security-audited skills, and multi-agent swarms directly into your terminal — with zero Electron bloat, zero OS OpenSSL dependency (`rustls`), and an inline streaming timeline (`ratatui`) styled in the **`Aura Dark Plus` OLED** theme by default.
 
-Instead of locking your terminal into rigid split-screen panes, `minicode` renders a fluid, low-latency inline streaming timeline (`ratatui`) styled in the flagship **`Aura Dark Plus` OLED** theme by default, while switching seamlessly into machine-readable NDJSON (`--json-stream`) or Model Context Protocol (`minicode serve`) for CI pipelines and external agent orchestrators.
+### Core Capabilities
 
-### Three-Pillar Repository Contract
-
-| Artifact | Audience | What It Defines |
-| :--- | :--- | :--- |
-| **[`README.md`](README.md)** | Humans & contributors | Project overview, install flows, capability matrix, default theme tokens, and architecture anatomy |
-| **[`AGENTS.md`](AGENTS.md)** | Coding agents (`minicode`) | Safe build/test commands (`nice -n 19`, `-j 1`), error/logging invariants, Tree-sitter ABI rules, and module boundaries |
-| **[`minikit_docs/core/design.md`](minikit_docs/core/design.md)** | Design & UI agents | Terminal design tokens, inline timeline rules, motion physics, and TUI presentation invariants |
-
-### Capability Matrix
-
-| Pillar | Technical Mechanism | Developer Impact |
-| :--- | :--- | :--- |
-| **218 Built-In Tools** | Lazy-activated domain toolpacks (`src/tools/`) verified at compile/test time (`TOTAL_TOOL_COUNT`) | Zero prompt bloat — loads AST edits, git, shell, browser, design/motion/unslop audits, REA evidence & hardening, benchmarks, graph queries, and memory on demand |
-| **23 LLM Providers** | Pure-Rust async streaming HTTP/SSE client over `rustls` (`src/agent/providers/`) | Anthropic, OpenRouter, Gemini, OpenAI, DeepSeek, Groq, z.ai, Kimi, HuggingFace, NVIDIA, OpenCode, Cerebras, Mistral, Together, MiniMax, Agnes, Nara, OFox, AIHubMix + local **Ollama**, **LM Studio**, **vLLM**, and **Localhost** with 4-slot failover chains |
-| **231 Embedded Native Skills** | Compiled directly into the binary via `src/vault/` + 15 domain skill packs (`include_str!`) | Instant zero-network access to Core Superpowers, Rust Craft, Web & Motion Craft, Design Systems, Fullstack, and Workflow playbooks |
-| **SkillSpector, Evaluator & Opt** | Tree-sitter CST + `petgraph` taint analysis (`vault_scan`), 3-tier Skill Lift (`vault_eval`), Pareto consolidation (`vault_sleep`) | Automatically quarantines malicious or prompt-poisoning disk skills, scores routing F1/overlap, and prevents skill drift with auto-rollback |
-| **Polyglot Knowledge Graph** | Tree-sitter AST RepoMap + bi-temporal `petgraph` code graph (`graph_query` + offline HTML explorer) | Structural blast-radius impact analysis, symbol/call tracing, and token-budgeted context compaction |
-| **MiniPubs Swarm (14 Roles)** | Autonomous specialist wave orchestrator (`Scout`, `Architect`, `Planner`, `Designer`, `Frontend`, `Backend`, `Coder`, `Vision`, `ContentWriter`, `Debugger`, `Reviewer`, `Security`, `Tester`, `Simplifier`) | Isolated git worktrees, cooperative file leases, and per-role 4-slot model routing |
-| **MiniDoctor (`minidoctor`)** | Native Rust multi-stack static analyzer (**44 AST + heuristic rules**) across Rust, TS/JS, React, Next.js, Hono, Python, Flutter/Dart, and Go | `0–100` health score, dead-code checks, `--diff` PR gates, SARIF exports, and shared `.minicode/minidoctor/NEEDEDFIX.md` fix ledger |
-| **MiniBrowse (`minibrowse`)** | Ultra-low-RAM two-gear agentic browser: pure-Rust HTTP + DOM + Markdown extractor + live CDP / WebKit & Flutter VM inspector | Named isolated background Spaces (`space: "..."`), single-pass `window.mb` async scripting, HITL auth handoff, and AEAD-encrypted session profiles |
-| **MiniKit & MiniBlocks** | 13 curated stacks (`react-vite`, `next-template`, `hono-api`, `fastapi`, `rust-cli`, `flutter-riverpod`, …), modular UI blocks & multi-registry lookup | One-command scaffolding (`minicode init`) and live package search across `npm`, `PyPI`, `crates.io`, and `pub.dev` |
-| **Defense-in-Depth Sandbox** | Linux Landlock (`Scope::Signal` + filesystem rules), rlimit budgets, git worktrees, and atomic `/undo` transactions | Safe autonomous command execution with one-command rollback and background dev-server supervision (`/tasks`) |
+| Pillar | What Ships Built-In |
+| :--- | :--- |
+| **Autonomous Agent & Verification** | Inline streaming TUI + headless `--json-stream` NDJSON + MCP `serve`, fresh-context independent diff critic, typed PreCompact/Phase lifecycle hooks, Bayesian cross-repo instincts, and deterministic `pass@k` / `pass^k` replay eval capsules |
+| **23 LLM Providers & 218 Tools** | Pure-Rust streaming SSE over `rustls` (Anthropic, OpenRouter, Gemini, OpenAI, DeepSeek, Groq, Kimi, MiniMax, NVIDIA, Ollama, LM Studio, vLLM, …) with 4-slot failover chains and lazy-activated domain toolpacks |
+| **Skill Vault, Spector & Evaluator** | Embedded native skills + 3-tier **SkillEvaluator** (0–100 static quality, zero-regex PII/path scan, Tree-sitter script linting, Smooth-IDF overlap & routing F1, synthetic anti-leakage evals, Wilson/McNemar/Bootstrap lift stats, SARIF 2.1.0) and **SkillSpector** taint quarantine |
+| **Runtime MCP & Sandbox Shield** | Canonical FNV-1a schema rug-pull pinning, SSRF/pipe-to-shell MCP config audit, untrusted output isolation, Linux Landlock sandbox, git worktrees, and atomic `/undo` transactions |
+| **Polyglot CodeGraph & Swarms** | Tree-sitter AST RepoMap + bi-temporal `petgraph` code graph, 14-role `MiniPubs` specialist swarms with closed-loop iterative context retrieval |
+| **45 MiniKit Stacks & Companions** | Rust-native templates (`oxlint`, `oxfmt`, `biome`, `uv`, `ruff`, `pyrefly`, Tailwind v4, `justfile`), **`MiniDoctor`** (44-rule health + SARIF), and **`MiniBrowse`** (two-gear low-RAM browser + CDP/Flutter VM) |
+| **Zen TUI & 30 Themes** | Animated winged-stag ASCII welcome crest sweeping live across the active theme palette, `Aura Dark Plus` OLED default, and a 21-tab `/theme` studio |
 
 ### Built With
 
@@ -126,80 +100,48 @@ Instead of locking your terminal into rigid split-screen panes, `minicode` rende
 
 ---
 
-## One-Command Installation
+## Getting Started
 
-Prebuilt release archives bundle **`minicode`**, **`minidoctor`**, and **`minibrowse`** together, automatically verify **SHA-256 checksums**, configure your `PATH`, and fall back to Cargo when needed.
+Prebuilt release archives bundle **`minicode`**, **`minidoctor`**, and **`minibrowse`**, verify **SHA-256 checksums**, and configure your `PATH`.
 
 ### Linux & macOS
-
-Supports **Linux (`x86_64`, `aarch64`)**, **macOS (`Apple Silicon`, `Intel`)**, **WSL**, and **Git Bash**:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/aswin402/minicode/main/install.sh | bash
 ```
 
-<details>
-<summary>Installer options &amp; environment variables (Linux / macOS)</summary>
-
-```bash
-# Pin a specific release version
-MINICODE_VERSION=v0.6.9 curl -fsSL https://raw.githubusercontent.com/aswin402/minicode/main/install.sh | bash
-
-# Custom install directory
-MINICODE_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/aswin402/minicode/main/install.sh | bash
-
-# Dry-run (inspect detected target & release URL without modifying files)
-MINICODE_DRY_RUN=1 curl -fsSL https://raw.githubusercontent.com/aswin402/minicode/main/install.sh | bash
-
-# Skip optional Obscura helper or shell rc PATH edits
-SKIP_OBSCURA=1 MINICODE_NO_PATH=1 curl -fsSL https://raw.githubusercontent.com/aswin402/minicode/main/install.sh | bash
-```
-
-</details>
-
 ### Windows (PowerShell)
 
-Run in **Windows Terminal** or **PowerShell 5.1 / 7+**:
-
 ```powershell
 irm https://raw.githubusercontent.com/aswin402/minicode/main/install.ps1 | iex
 ```
-
-<details>
-<summary>Installer options &amp; environment variables (Windows)</summary>
-
-```powershell
-# Pin a specific version or custom install directory
-$env:MINICODE_VERSION = "v0.6.9"
-$env:MINICODE_INSTALL_DIR = "$env:USERPROFILE\bin"
-irm https://raw.githubusercontent.com/aswin402/minicode/main/install.ps1 | iex
-```
-
-</details>
 
 ### Build From Source (Cargo)
-
-Requires Rust 1.80+ (`rustup`):
 
 ```bash
 cargo install --git https://github.com/aswin402/minicode.git --locked minicode
 ```
 
-Or clone and install the full 3-binary workspace (`minicode`, `minidoctor`, `minibrowse`):
+<details>
+  <summary>Installer options &amp; local workspace build</summary>
 
 ```bash
-git clone https://github.com/aswin402/minicode.git
-cd minicode
+# Pin a release or custom directory (Linux / macOS)
+MINICODE_VERSION=v0.7.0 MINICODE_INSTALL_DIR=~/.local/bin \
+  curl -fsSL https://raw.githubusercontent.com/aswin402/minicode/main/install.sh | bash
+
+# Local source build of all 3 workspace binaries (laptop-friendly RAM profile)
+git clone https://github.com/aswin402/minicode.git && cd minicode
 bash localupdate.sh --clean
 ```
 
-### First-Run Setup
+</details>
 
-Verify installation, configure your provider(s), and boot straight into the `Aura Dark Plus` TUI:
+### First Run
 
 ```bash
 minicode --version
-minicode setup      # Interactive wizard for cloud API keys, fallback chains & local Ollama/LM Studio
+minicode setup      # Configure cloud API keys, fallback chains, or local Ollama/LM Studio
 minicode            # Launch the interactive TUI in the current repository
 ```
 
@@ -207,182 +149,83 @@ minicode            # Launch the interactive TUI in the current repository
 
 ---
 
-## Core Superpowers & Embedded Skill Vault
-
-`minicode` ships **231 embedded native skills** (`src/vault/builtin.rs` + 15 compiled packs in `src/vault/builtin_packs/`) with zero external downloads required — automatically routed by context, file globs, and intent triggers, and backed by native Rust execution engines (`power_*` tools).
-
-### Flagship Core Superpowers (Native Rust Engines + Always-Ready Protocols)
-
-| Superpower Suite | Native Engine / Tooling | Purpose |
-| :--- | :--- | :--- |
-| **SpecKit & Persistent Planning** | `power_speckit`, `power_plan`, `power_task`, `planning-with-files` | Bipartite `petgraph` requirement traceability, 5-dimension requirement quality checklists, append-only convergence, and disk-backed `task_plan.md` / `findings.md` / `progress.md` memory |
-| **REA & Counter-REA Hardening** | `power_evidence`, `rea`, `bla` | Evidence-backed reverse-engineering ledgers with unknowns/corroboration tracking plus defensive binary/JS/WASM hardening, plaintext secret scans, and scope binding |
-| **Performance Proof (`fast-anything`)** | `power_perf`, `fast-anything` | Baseline-first benchmarking with statistical speedup gates — no unmeasured optimization claims |
-| **Anti-Slop & Prose Craft** | `unslop-anything`, `humanizer` | Deterministic code-slop, bloat, and AI-writing pattern detection & surgical cleanup |
-| **Design Craft & Frontend QA** | `impeccable`, `design-md`, `taste-skill`, `motion-skills`, `front-end-checklist`, `shadcn-improve` | 9-section `DESIGN.md` architecture & 84+ brand presets, anti-generic UI taste guardrails, physics-calibrated motion curves, and pre-ship frontend checklists |
-| **Engineering Discipline & Focus** | `karpathy-guidelines`, `agentic-best-practices`, `i-have-adhd`, `markdowner` | Minimal-diff surgical coding discipline, structured focus chunking, and crisp HTML-to-Markdown web distillation |
-
-### Specialized Embedded Skill Packs (15 Compiled Packs)
-
-- **Rust Systems & Safety (`rust_craft`)**: `beautiful-rust`, `rust-anything` (idiomatic Rust, ownership, async, safe FFI, zero-cost abstractions).
-- **Web Architecture & Cloning (`web_craft`, `jakub_interfaces`)**: `hallmark` (verified design quality), `scroll-world` (editorial scroll choreography), `clone-website` (visual website replication), plus the 16-skill `jakubkrehel/skills` interface engineering suite.
-- **Motion, Video & Diagrams (`motion_skills`, `motion_video`, `openmotion`, `gsap`, `diagrams_icons`)**: Motion (`motion/react`), Remotion programmatic video, OpenMotion, Lottie, GSAP ScrollTrigger/Timelines, Draw.io architecture diagrams, and SVG icon systems.
-- **Fullstack & Workflows (`fullstack`, `effective_html`, `mattpocock`, `composio`, `builtin`)**: 38 fullstack framework skills, TypeScript mastery, `awesome-readme`, `skillspector`, `minibrowse-spaces`, and `browser-hitl-auth`.
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
----
-
-## Default Aura Dark Plus Theme & 21-Tab Studio
-
-Every fresh installation of `minicode` boots straight into the handcrafted **`Aura Dark Plus` (OLED)** visual profile — tuned for crisp dark-room legibility, clean copy-pasteable output frames, and rich terminal typography without noisy borders.
-
-### Out-of-the-Box Visual Tokens (`aura-dark-plus`)
-
-| Token | Hex | Swatch | Role |
-| :--- | :--- | :---: | :--- |
-| `bg_primary` | `#0e0d13` | ![#0e0d13](https://img.shields.io/badge/%20-0e0d13?style=flat-square) | Deep OLED canvas background |
-| `bg_elevated` | `#16141f` | ![#16141f](https://img.shields.io/badge/%20-16141f?style=flat-square) | Elevated cards, modals & drawers |
-| `brand_accent` | `#b084ff` | ![#b084ff](https://img.shields.io/badge/%20-b084ff?style=flat-square) | Primary Aura Purple focus rails, pills & brand accents |
-| `success` | `#54ffc4` | ![#54ffc4](https://img.shields.io/badge/%20-54ffc4?style=flat-square) | Neon Aura Mint completions, diffs & passing gates |
-| `info` | `#78e6ff` | ![#78e6ff](https://img.shields.io/badge/%20-78e6ff?style=flat-square) | Aura Cyan links, symbols & streaming telemetry |
-| `highlight` | `#fa9cff` | ![#fa9cff](https://img.shields.io/badge/%20-fa9cff?style=flat-square) | Aura Pink special badges & critic highlights |
-| `warning` | `#ffd080` | ![#ffd080](https://img.shields.io/badge/%20-ffd080?style=flat-square) | Warm Gold advisories & caution states |
-| `destructive` | `#ff5c5c` | ![#ff5c5c](https://img.shields.io/badge/%20-ff5c5c?style=flat-square) | Coral Red errors & destructive confirmations |
-| `text_primary` | `#f5f4f7` | ![#f5f4f7](https://img.shields.io/badge/%20-f5f4f7?style=flat-square) | High-contrast starlight foreground text |
-| `border` | `#443a6c` | ![#443a6c](https://img.shields.io/badge/%20-443a6c?style=flat-square) | Refined violet structural hairlines |
-
-### Default Shipped TUI Chrome Preset
-
-| Surface | Default Preset | Visual Detail |
-| :--- | :--- | :--- |
-| **Color Theme** | `aura-dark-plus` | OLED `#0e0d13` canvas + neon Aura Purple / Mint / Cyan / Pink accents (30 total themes available) |
-| **Input Box & Toasts** | `left_bar` + `cyber` symbols | Sleek `┃` left accent spine on elevated surface with technical `✧ ❖ ⚙ ✔` toast symbols |
-| **Status & Mode Bars** | `posh_slash` + `posh_slant` | Oh My Posh hairline slash telemetry (`model / effort / path / ⎇ branch`) + right-aligned diagonal slant mode ribbon |
-| **Assistant Output** | `posh_pill` + `sparkle` (`✦`) | Rounded Oh My Posh capsule header (`✦ minicode ──`) with clean borderless copy-pasteable prose |
-| **Tools & Intellisense** | `classic` cards + `symbols` icons + `nerdfont` menu | Universal 1-cell technical tool icons (`❯ ◎ ✎ ⎇`) and Nerd Font Codicon popup menus with zero-box Unicode fallback |
-| **Activity & Telemetry** | `braille_wave` + `classic` + `detailed` summary | Smooth orbital Braille spinner, live thought-token counter enabled, compact KV/context meter, and bottom-right detailed turn summary |
-| **Swarm, Todo & Doctor** | `stylish` swarm · `tree` todo · `aura` + `pulse` doctor | Clean tree plans, micro-meter swarm cards, and live ECG heartbeat MiniDoctor cards |
-
-Run **`/theme`** inside the TUI at any time to open the **21-Tab Appearance Studio** with live miniature previews for all 30 color palettes, 19 animations, per-component chrome styles, and granular Show/Hide visibility toggles.
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
----
-
-## Usage & Reference
-
-### Interactive TUI & Slash Commands
-
-Launch `minicode` inside any repository:
+## Usage
 
 ```bash
-cd your-project
+# Interactive TUI in your repository
 minicode
+
+# Headless one-shot execution & CI NDJSON streaming
+minicode run "Fix failing auth unit tests and verify cargo test passes"
+minicode --json-stream run "Audit API routes for missing auth guards"
+
+# Model Context Protocol (MCP) server over stdio
+minicode serve --dir ./my-repo
+
+# Codebase health & SkillEvaluator / SkillSpector audits
+minicode doctor --diff main --threshold 80
+minicode skill scan .minicode/skills/my-skill --format sarif
+minicode skill eval --all
+
+# Scaffold any of 45 curated MiniKit stacks
+minicode stack list
+minicode init my-app --stack next-template
 ```
+
+<details>
+  <summary>Essential TUI slash commands</summary>
 
 | Command | Action |
 | :--- | :--- |
-| `/theme [preset]` | Open the live 21-tab TUI Appearance & Theme Studio |
-| `/model` | Hot-swap active provider, reasoning effort, favorites, or 4-slot failover chain |
-| `/doctor [flags \| fix]` | Run MiniDoctor health audit (inline animated card + `.minicode/minidoctor/NEEDEDFIX.md`) |
-| `/doctor-style` / `/doctor-anim` | Switch between 10 Doctor card styles & 6 live working animations |
-| `/goal [add \| done \| run \| reset]` | Drive persistent multi-step autonomous goal loops |
-| `/todo` (`F8`) | Inspect and track structured session checklists |
-| `/swarm` | Monitor live `MiniPubs` parallel agent waves, worktrees, and file leases |
-| `/diff [--cached]` | Inspect syntax-colored workspace git diffs inline |
-| `/review` | Run multi-agent adversarial code review on pending changes |
-| `/undo` | Roll back the latest atomic workspace transaction |
-| `/blocks` / `/tasks` | Manage MiniBlocks and live background dev-server processes |
-| `/skills` | Browse, search, audit (`SkillSpector`), evaluate, or toggle embedded & workspace skills |
-| `/resume [last \| id]` | Browse and resume persisted JSONL conversation sessions |
-| `/copy [all]` | Copy latest response or full transcript to the OS clipboard |
+| `/theme` | Open the 21-tab Appearance & Theme Studio (30 palettes, 19 spinners) |
+| `/model` | Switch provider, reasoning effort, or 4-slot failover chain |
+| `/doctor [fix]` | Run MiniDoctor health audit & `.minicode/minidoctor/NEEDEDFIX.md` ledger |
+| `/swarm` · `/tasks` | Monitor `MiniPubs` parallel waves, worktrees & background dev servers |
+| `/diff` · `/review` · `/undo` | Inspect git diffs, run adversarial review, or roll back last transaction |
+| `/skills` · `/resume` · `/copy` | Manage skills, resume JSONL sessions, or copy transcript to clipboard |
 
-### CLI Subcommands, NDJSON & MCP Server
-
-Automate tasks in CI/CD pipelines, shell scripts, or external orchestrators:
-
-```bash
-# One-shot autonomous task execution
-minicode run "Fix the failing unit tests in src/auth and verify cargo test passes"
-
-# Machine-readable NDJSON event streaming for scripts & sub-orchestrators
-minicode --json-stream run "Audit API routes for missing auth guards"
-
-# Expose minicode workspace tools as a Model Context Protocol (MCP) server over stdio
-minicode serve --dir ./my-repo
-
-# Security-audit & evaluate agent skills with SkillSpector / SkillEvaluator / SkillOpt
-minicode skill scan .minicode/skills/my-skill --format markdown
-minicode skill eval --all
-minicode skill sleep run
-
-# Scaffold a production-ready MiniKit stack & query multi-ecosystem registries
-minicode stack list
-minicode init my-api --stack hono-api
-minicode info axum --runtime cargo
-```
-
-### MiniDoctor: Universal Stack Health
-
-Run **`minicode doctor`** (or the standalone **`minidoctor`** binary) on any repository for instant native-Rust static diagnostics:
-
-```bash
-# Full project audit + generate .minicode/minidoctor/NEEDEDFIX.md
-minicode doctor
-
-# Audit only git-changed files against main (ideal for PR CI gates)
-minicode doctor --diff main --threshold 80
-
-# Emit numeric health score (0-100) or SARIF for GitHub Code Scanning
-minicode doctor --score
-minicode doctor --format sarif > minidoctor.sarif
-
-# Explain any specific rule ID
-minicode doctor --explain rust/no-unwrap-prod
-```
-
-Every scan writes a severity-sorted remediation checklist to **`.minicode/minidoctor/NEEDEDFIX.md`** so humans and AI agents (including `minicode` via `/doctor fix`) share the exact same fix ledger.
+</details>
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ---
 
-## Architecture & Module Anatomy
+## Updating & Rollback
 
-`minicode` is structured as a lean 3-crate Rust workspace with strict modularity, pure-Rust TLS, and zero runtime external interpreters.
+When a newer stable release is published on GitHub Releases, `minicode` performs a non-blocking cached check on TUI startup and pops a clean **Update Available** dialog:
+
+- **Update Now** — automatically backs up `~/.config/minicode/` (config, vault, MCP pins) and your current binaries to `~/.config/minicode/backups/`, downloads the platform archive, verifies **SHA-256** natively in Rust, smoke-tests the new binary, swaps atomically, and **restarts `minicode` cleanly in place**.
+- **Later** — dismisses for the current session.
+- **Skip `vX.Y.Z`** — suppresses prompts until an even newer release ships.
+
+You can also manage updates directly from the terminal (or set `MINICODE_NO_UPDATE_CHECK=1` for airgapped/CI environments):
+
+```bash
+minicode update              # Back up data + binaries, verify SHA-256, and install latest
+minicode update --check      # Check for a newer release without installing
+minicode update --rollback   # Instantly restore the previous binary & config snapshot
+```
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    User["Human (Ratatui TUI) / CI (--json-stream) / MCP Client"] --> Entry["src/main.rs (CLI & Mode Dispatch)"]
-    Entry --> App["src/app/ (Event Loop, Commands & Modals)"]
-    Entry --> MCP["src/mcp/ (MCP Server & Client)"]
-    App --> UI["src/ui/ (Inline Timeline, Aura Dark Plus & 21-Tab Studio)"]
-    App --> Agent["src/agent/ (Autonomous Loop, MiniPubs Swarm & MiniPower)"]
-    Agent --> Providers["src/agent/providers/ (23 Cloud/Local LLMs via rustls)"]
-    Agent --> Context["src/context/ (Tree-sitter AST, Graph & KV Optimizer)"]
-    Agent --> Vault["src/vault/ (231 Skills, SkillSpector, Eval & Opt)"]
-    Agent --> Tools["src/tools/ (218 Lazy-Activated Native Tools)"]
-    Tools --> Sandbox["src/sandbox/ (Landlock, rlimit, Worktrees & Undo Tx)"]
-    Tools --> MiniBrowse["crates/minibrowse (Low-RAM CDP / WebKit / Flutter)"]
-    Tools --> MiniDoctor["crates/minidoctor (44-Rule Multi-Stack Health Engine)"]
+    User["Human (TUI) / CI (--json-stream) / MCP"] --> Main["src/main.rs & src/update.rs"]
+    Main --> App["src/app/ (Event Loop & Modals)"]
+    App --> UI["src/ui/ (Timeline, Animated Stag Crest & Themes)"]
+    App --> Agent["src/agent/ (Loop, Critic, Lifecycle, Replay, Swarms)"]
+    Agent --> Providers["src/agent/providers/ (23 LLMs via rustls)"]
+    Agent --> Context["src/context/ (Tree-sitter AST, CodeGraph & CAPC)"]
+    Agent --> Vault["src/vault/ (Skills, SkillSpector, SkillEvaluator, Opt)"]
+    Agent --> Tools["src/tools/ & src/mcp/ (218 Tools, MiniKit & MCP Shield)"]
+    Tools --> Companions["crates/minidoctor & crates/minibrowse"]
 ```
 
-### Numbered Workspace Module Anatomy
-
-| # | Layer / Module | Path | Responsibility |
-| :-: | :--- | :--- | :--- |
-| 1 | **CLI & Dispatch** | [`src/main.rs`](src/main.rs) | Routes between interactive Ratatui TUI, `--json-stream` NDJSON, 22 CLI subcommands, and MCP `serve` |
-| 2 | **App & Commands** | `src/app/` | TUI state machine, 74+ `/` slash commands, modal controllers, and session orchestration |
-| 3 | **TUI & Theme Studio** | `src/ui/` | Inline streaming timeline, `Aura Dark Plus` default palette + 30 themes, 21-tab `/theme` Studio, Kneser-Ney intellisense |
-| 4 | **Autonomous Agent & Swarm** | `src/agent/` | ReAct execution loop, 23 `rustls` LLM providers, 14-role `MiniPubs` swarm, `MiniPower` verification & evidence gates |
-| 5 | **AST Context & Knowledge Graph** | `src/context/` | Tree-sitter polyglot AST RepoMap, bi-temporal `petgraph` knowledge graph, Smart Donut truncator & prefix KV cache |
-| 6 | **Skill Vault & Security** | `src/vault/` | 231 compiled built-in skills across 15 packs, `SkillSpector` taint/malware quarantine, `SkillEvaluator`, and `SkillOpt` |
-| 7 | **Native Tool Registry** | `src/tools/` | 218 modular tools (FS, AST patch, ripgrep, git, shell, browser, MiniKit, MiniDoctor, REA/BLA, benchmarks, wiki, memory) |
-| 8 | **Sandbox, Git & Dev Supervisor** | `src/sandbox/`, `src/git/`, `src/dev/` | Linux Landlock isolation, atomic `/undo` transactions, worktrees, and background dev-server port/RSS supervision |
-| 9 | **Config & Invariants** | [`src/config.rs`](src/config.rs), [`src/constants.rs`](src/constants.rs) | Layered TOML + `.env` configuration, non-destructive secret scrubbing, and compile/test invariants |
-| 10 | **MiniDoctor Crate** | `crates/minidoctor/` | Standalone + embedded universal Rust codebase health analyzer (44 rules, SARIF/JSON, `NEEDEDFIX.md`) |
-| 11 | **MiniBrowse Crate** | `crates/minibrowse/` | Two-gear low-RAM agentic browser, Markdown distiller, isolated Spaces, `window.mb` SDK & Flutter VM inspector |
+For contributor invariants, build flags (`nice -n 19`, `-j 1`), and Tree-sitter ABI rules, read [`AGENTS.md`](AGENTS.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -390,21 +233,14 @@ flowchart LR
 
 ## Roadmap
 
-- [x] Pure-Rust dual-mode TUI (`ratatui`) + headless `--json-stream` + MCP `serve`
-- [x] **218** lazy-activated built-in tools & **23** cloud/local LLM providers over `rustls`
-- [x] **231** embedded native skills across 15 domain packs & 11 flagship Core Superpowers
-- [x] `SkillSpector` runtime quarantine, 3-tier `SkillEvaluator`, and Pareto `SkillOpt` consolidation
-- [x] Polyglot bi-temporal Knowledge Graph (`graph_query` + offline HTML explorer)
-- [x] `MiniPubs` parallel specialist swarm (14 roles) with git worktrees & cooperative file leases
-- [x] `MiniDoctor` native Rust universal codebase health engine + `.minicode/minidoctor/NEEDEDFIX.md`
-- [x] `MiniBrowse` low-RAM two-gear browser, isolated Spaces, HITL auth handoff & Flutter VM inspector
-- [x] **`Aura Dark Plus` OLED** default theme + 30 palettes & 21-tab `/theme` Appearance Studio
-- [x] Single-command cross-platform release installers (`Linux x86_64/aarch64`, `macOS`, `Windows`)
-- [ ] Homebrew tap (`brew install aswin402/tap/minicode`) & Winget / Scoop manifests
-- [ ] Additional `MiniDoctor` AST packs (Java/Kotlin, C#, Swift, Elixir)
-- [ ] Plugin SDK for community-authored MiniKit stacks and custom toolpacks
-
-See the [open issues](https://github.com/aswin402/minicode/issues) for a full list of proposed features and known issues.
+- [x] Pure-Rust TUI + headless `--json-stream` + MCP `serve`
+- [x] 218 native tools, 23 `rustls` LLM providers & 45 verified MiniKit stacks
+- [x] `SkillSpector` quarantine, full 3-tier `SkillEvaluator` (PII/AST lint, Wilson/McNemar/Bootstrap, SARIF) & `SkillOpt`
+- [x] Runtime MCP Shield, Fresh-Context Critic, Bayesian instincts, Iterative Subagent Retrieval & Replay Eval (`pass@k` / `pass^k`)
+- [x] Animated SVG & TUI ASCII winged-stag logo + native self-updater with backups & rollback
+- [ ] Homebrew tap (`brew install aswin402/tap/minicode`), Winget & Scoop manifests
+- [ ] Cosign / Sigstore release attestations alongside SHA-256 checksums
+- [ ] Delta binary patches & canary/beta update channels
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -412,19 +248,14 @@ See the [open issues](https://github.com/aswin402/minicode/issues) for a full li
 
 ## Contributing
 
-Contributions make the open-source community thrive — PRs, bug reports, new `MiniDoctor` rules, skill packs, and `MiniKit` stacks are warmly welcome.
-
-1. Fork the repository and create your feature branch (`git checkout -b feat/amazing-feature`).
-2. Keep local builds laptop-friendly and enforce zero warnings:
+1. Fork the repo and create a branch (`git checkout -b feat/your-feature`).
+2. Verify formatting, zero Clippy warnings, and tests:
    ```bash
    cargo fmt --check
-   nice -n 19 cargo clippy --workspace --lib --bins --all-features --locked -j 1 -- -D warnings
+   nice -n 19 cargo clippy -j 1 --workspace -- -D warnings
    nice -n 19 cargo test -j 1
    ```
-3. Commit your changes (`git commit -m 'feat: add amazing feature'`).
-4. Push to the branch (`git push origin feat/amazing-feature`) and open a Pull Request.
-
-Read [`AGENTS.md`](AGENTS.md) for engineering conventions (no `.unwrap()`/`.expect()` in non-test code, `tracing` logging instead of `println!`, Tree-sitter ABI alignment, pure-Rust TLS).
+3. Open a Pull Request. See [`AGENTS.md`](AGENTS.md) for code conventions.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -434,38 +265,23 @@ Read [`AGENTS.md`](AGENTS.md) for engineering conventions (no `.unwrap()`/`.expe
 
 Dual-licensed under **MIT** or **Apache-2.0**, at your option. See [`LICENSE`](LICENSE) and [`Cargo.toml`](Cargo.toml).
 
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
----
-
 ## Contact
 
-**Aswin** — [@aswin402](https://github.com/aswin402)
-
-Project Link: [https://github.com/aswin402/minicode](https://github.com/aswin402/minicode)
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
----
+**Aswin** — [@aswin402](https://github.com/aswin402) · [github.com/aswin402/minicode](https://github.com/aswin402/minicode)
 
 ## Acknowledgments
 
-- [Ratatui](https://ratatui.rs) — Modern Rust terminal UI rendering
-- [Tree-sitter](https://tree-sitter.github.io) — Incremental multi-language AST parsing
-- [Tokio](https://tokio.rs) & [Rustls](https://github.com/rustls/rustls) — Pure-Rust async runtime & TLS
-- [VoltAgent/awesome-design-md](https://github.com/VoltAgent/awesome-design-md) & [Best-README-Template](https://github.com/othneildrew/Best-README-Template) — Documentation & README architecture inspiration
+[Ratatui](https://ratatui.rs) · [Tree-sitter](https://tree-sitter.github.io) · [Tokio](https://tokio.rs) · [Rustls](https://github.com/rustls/rustls) · [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) · [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-<!-- MARKDOWN LINKS & IMAGES (Aura Dark Plus OLED Palette) -->
+<!-- MARKDOWN LINKS & IMAGES -->
 [release-shield]: https://img.shields.io/github/v/release/aswin402/minicode?style=for-the-badge&color=b084ff&labelColor=0e0d13
 [release-url]: https://github.com/aswin402/minicode/releases
 [ci-shield]: https://img.shields.io/github/actions/workflow/status/aswin402/minicode/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=0e0d13
 [ci-url]: https://github.com/aswin402/minicode/actions/workflows/ci.yml
 [rust-shield]: https://img.shields.io/badge/Rust-2021-54ffc4?style=for-the-badge&logo=rust&logoColor=0e0d13&labelColor=0e0d13
 [rust-url]: https://www.rust-lang.org/
-[tools-shield]: https://img.shields.io/badge/Built--in_Tools-218-78e6ff?style=for-the-badge&labelColor=0e0d13
-[skills-shield]: https://img.shields.io/badge/Embedded_Skills-231-fa9cff?style=for-the-badge&labelColor=0e0d13
 [platforms-shield]: https://img.shields.io/badge/Platforms-Linux%20%7C%20macOS%20%7C%20Windows-b084ff?style=for-the-badge&labelColor=0e0d13
 [license-shield]: https://img.shields.io/badge/License-MIT%20%7C%20Apache--2.0-54ffc4?style=for-the-badge&labelColor=0e0d13
 [license-url]: https://github.com/aswin402/minicode/blob/main/LICENSE

@@ -24,13 +24,46 @@ pub fn flutter_riverpod(app_name: Option<&str>) -> Stack {
             "google_fonts".into(),
             "logger".into(),
             "flutter_riverpod".into(),
+            "flutter_hooks".into(),
             "go_router".into(),
             "hooks_riverpod".into(),
             "dio".into(),
         ],
-        dev_packages: vec![],
+        dev_packages: vec!["flutter_lints".into()],
         transitive_packages: vec![],
         files: vec![
+            StackFile {
+                path: "pubspec.yaml".into(),
+                content: r##"name: {{project_ident}}
+description: Flutter Riverpod + GoRouter + Dio + Material 3 starter scaffolded with minicode + MiniKit.
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  dio: {{pkg:dio}}
+  flutter_hooks: {{pkg:flutter_hooks}}
+  flutter_riverpod: {{pkg:flutter_riverpod}}
+  go_router: {{pkg:go_router}}
+  google_fonts: {{pkg:google_fonts}}
+  hooks_riverpod: {{pkg:hooks_riverpod}}
+  logger: {{pkg:logger}}
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: {{pkg:flutter_lints}}
+
+flutter:
+  uses-material-design: true
+"##.into(),
+                binary_content: None,
+            },
             StackFile {
                 path: "README.md".into(),
                 content: r##"# MiniKit Flutter App
@@ -122,7 +155,6 @@ You can also run standard Flutter commands directly.
 - Follow the established feature-first architecture.
 - Run `just analyze` before committing to ensure code quality.
 - Place reusable widgets in `lib/shared/widgets/` when they are used across multiple features.
-```
 "##.into(),
                 binary_content: None,
             },
@@ -164,11 +196,12 @@ linter:
                 content: r##"scan:
     flutter devices
 analyze:
-       flutter_doctor . --verbose
+    flutter analyze && flutter doctor -v
 dev:
-   flutter run -d chrome
+    flutter run -d chrome
 run:
-   flutter run "##.into(),
+    flutter run
+"##.into(),
                 binary_content: None,
             },
             StackFile {
@@ -1252,7 +1285,7 @@ class HomePage extends HookConsumerWidget {
                   shape: BoxShape.circle,
                   boxShadow: [
                     BoxShadow(
-                      color: context.cs.primary.withOpacity(0.25),
+                      color: context.cs.primary.withValues(alpha: 0.25),
                       blurRadius: 70,
                       spreadRadius: 25,
                     ),
@@ -1269,7 +1302,7 @@ class HomePage extends HookConsumerWidget {
               border: Border.all(color: context.ac.border, width: 1.5),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
+                  color: Colors.black.withValues(alpha: 0.05),
                   blurRadius: 25,
                   offset: const Offset(0, 12),
                 )
@@ -1287,7 +1320,7 @@ class HomePage extends HookConsumerWidget {
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFFAB00FF).withOpacity(0.4),
+                    color: const Color(0xFFAB00FF).withValues(alpha: 0.4),
                     blurRadius: 15,
                     spreadRadius: 2,
                   ),
@@ -1373,7 +1406,7 @@ class HomePage extends HookConsumerWidget {
               borderRadius: BorderRadius.circular(12),
               boxShadow: [
                 BoxShadow(
-                  color: context.ac.buttonBackground.withOpacity(0.3),
+                  color: context.ac.buttonBackground.withValues(alpha: 0.3),
                   blurRadius: 15,
                   offset: const Offset(0, 8),
                 )
@@ -1434,7 +1467,7 @@ class _FeatureCard extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: iconColor.withOpacity(0.1),
+              color: iconColor.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Icon(icon, color: iconColor, size: 28),
@@ -1517,12 +1550,12 @@ class AppFooter extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(24, 0, 24, 10), // Floats it off the bottom
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
       decoration: BoxDecoration(
-        color: context.ac.card.withOpacity(0.8), // Glass-like effect
+        color: context.ac.card.withValues(alpha: 0.8), // Glass-like effect
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: context.ac.border),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withValues(alpha: 0.05),
             blurRadius: 20,
             offset: const Offset(0, 10),
           ),
@@ -1613,10 +1646,10 @@ class AppTopNavbar extends ConsumerWidget implements PreferredSizeWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-        color: context.cs.surface.withOpacity(0.8), // Glassmorphism
+        color: context.cs.surface.withValues(alpha: 0.8), // Glassmorphism
         border: Border(
           bottom: BorderSide(
-            color: context.ac.border.withOpacity(0.5),
+            color: context.ac.border.withValues(alpha: 0.5),
             width: 1,
           ),
         ),
@@ -1630,7 +1663,7 @@ class AppTopNavbar extends ConsumerWidget implements PreferredSizeWidget {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: context.cs.primary.withOpacity(0.1),
+                  color: context.cs.primary.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Icon(
@@ -1716,6 +1749,149 @@ class ToggleThemeButton extends ConsumerWidget {
     );
   }
 }"##.into(),
+                binary_content: None,
+            },
+        ],
+    }
+}
+
+/// Lightweight Flutter Material 3 + go_router starter with zero build_runner/Freezed codegen overhead.
+pub fn flutter_minimal() -> Stack {
+    Stack {
+        hooks: vec![],
+        name: "flutter-minimal".into(),
+        runtime: "flutter".into(),
+        description: "Minimal Flutter Material 3 + go_router + widget test (zero codegen overhead)"
+            .into(),
+        packages: vec!["go_router".into()],
+        dev_packages: vec!["flutter_lints".into()],
+        transitive_packages: vec![],
+        files: vec![
+            StackFile {
+                path: "pubspec.yaml".into(),
+                content: r##"name: {{project_ident}}
+description: Minimal Flutter Material 3 application scaffolded with minicode + MiniKit.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  go_router: {{pkg:go_router}}
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: {{pkg:flutter_lints}}
+
+flutter:
+  uses-material-design: true
+"##
+                .into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "analysis_options.yaml".into(),
+                content: "include: package:flutter_lints/flutter.yaml\n".into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "lib/main.dart".into(),
+                content: r##"import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+void main() {
+  runApp(const MiniKitApp());
+}
+
+final GoRouter _router = GoRouter(
+  routes: <RouteBase>[
+    GoRoute(
+      path: '/',
+      builder: (BuildContext context, GoRouterState state) => const HomeScreen(),
+    ),
+  ],
+);
+
+class MiniKitApp extends StatelessWidget {
+  const MiniKitApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp.router(
+      title: '{{project_name}}',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6366F1)),
+        useMaterial3: true,
+      ),
+      routerConfig: _router,
+    );
+  }
+}
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _counter = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('{{project_name}}')),
+      body: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Text(
+              'Count: $_counter',
+              style: Theme.of(context).textTheme.headlineMedium,
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: () => setState(() => _counter++),
+              child: const Text('Increment'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+"##
+                .into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "test/widget_test.dart".into(),
+                content: r##"import 'package:flutter_test/flutter_test.dart';
+import 'package:{{project_ident}}/main.dart';
+
+void main() {
+  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
+    await tester.pumpWidget(const MiniKitApp());
+
+    expect(find.text('Count: 0'), findsOneWidget);
+    await tester.tap(find.text('Increment'));
+    await tester.pump();
+    expect(find.text('Count: 1'), findsOneWidget);
+  });
+}
+"##
+                .into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: ".gitignore".into(),
+                content: ".dart_tool/\n.packages\nbuild/\n.env\n".into(),
                 binary_content: None,
             },
         ],

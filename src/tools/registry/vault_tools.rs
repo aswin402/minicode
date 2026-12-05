@@ -503,7 +503,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "vault_eval".to_string(),
-            description: "Run 3-tier SkillEvaluator quality, distinctiveness & Skill Lift audit on a skill (or all project skills): Tier-1 offline 0-100 Quality Score & tool/resource compatibility, Tier-2 zero-LLM TF-IDF catalog overlap, intra-skill section redundancy & BM25F routing Precision/Recall/F1, and optional Tier-3 live paired Baseline-vs-Treatment Skill Lift + pass@k via evals.toml.".to_string(),
+            description: "Run 3-tier SkillEvaluator quality, PII/script hygiene, distinctiveness, rubric judge & statistically rigorous Skill Lift audit on a skill (or all project skills): Tier-1 offline 0-100 Quality Score, PII/local-path scan & Tree-sitter bundled script linter, Tier-2 zero-LLM TF-IDF catalog overlap, intra-skill redundancy, BM25F routing F1 & anti-leakage grader validation, optional fresh-context LLM-as-a-Judge rubric audit (`rubric=true`), and optional Tier-3 live paired Baseline-vs-Treatment Skill Lift + pass@k/pass^k + Wilson 95% CI / Exact McNemar / Paired Bootstrap (auto-synthesizing non-leaking eval tasks when `evals.toml` is absent).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -517,16 +517,24 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     },
                     "format": {
                         "type": "string",
-                        "enum": ["markdown", "json"],
-                        "description": "Output format: 'markdown' (default) or 'json'"
+                        "enum": ["markdown", "json", "sarif"],
+                        "description": "Output format: 'markdown' (default), 'json', or 'sarif' (SARIF 2.1.0)"
                     },
                     "live": {
                         "type": "boolean",
-                        "description": "Run Tier-3 paired Baseline-vs-Treatment live Skill Lift evaluation if evals.toml/evals.json exists (default: false)"
+                        "description": "Run Tier-3 paired Baseline-vs-Treatment live Skill Lift evaluation (uses evals.toml/evals.json or auto-synthesizes non-leaking tasks; default: false)"
+                    },
+                    "synthesize": {
+                        "type": "boolean",
+                        "description": "Auto-synthesize and anti-leakage validate eval tasks when evals.toml is absent (default: false; enabled automatically when live=true)"
+                    },
+                    "rubric": {
+                        "type": "boolean",
+                        "description": "Run independent fresh-context LLM-as-a-Judge rubric evaluation across clarity, trigger boundary, actionability, and verifiability (default: false)"
                     },
                     "k": {
                         "type": "integer",
-                        "description": "Trials per task for pass@k during live evaluation (1..=5, default: 1)"
+                        "description": "Trials per task for pass@k / pass^k during live evaluation (1..=5, default: 1)"
                     }
                 }
             }),
@@ -654,11 +662,18 @@ fn format_inline_skill_eval_feedback(
         &catalog,
         workspace_root,
     );
+    let hygiene_issues = eval
+        .tier1_quality
+        .hygiene_findings
+        .iter()
+        .filter(|f| f.severity != crate::vault::evaluator::hygiene::HygieneSeverity::Info)
+        .count();
     let mut out = format!(
-        "\n📊 **SkillEvaluator Auto-Check**: Quality `{}/100` (Grade `{}` | ~`{}` tokens) · Max Overlap `{:.2}` · Redundancy `{:.2}` · Routing F1 `{:.2}`",
+        "\n📊 **SkillEvaluator Auto-Check**: Quality `{}/100` (Grade `{}` | ~`{}` tokens | Hygiene `{}` issue(s)) · Max Overlap `{:.2}` · Redundancy `{:.2}` · Routing F1 `{:.2}`",
         eval.tier1_quality.quality_score,
         eval.tier1_quality.grade,
         eval.tier1_quality.estimated_tokens,
+        hygiene_issues,
         eval.tier2_overlap.max_inter_skill_overlap,
         eval.tier2_overlap.max_intra_section_redundancy,
         eval.tier2_overlap.routing.f1
@@ -1349,6 +1364,7 @@ pub async fn dispatch(
                 verified_fix: verified_fix.to_string(),
                 created_at: chrono::Utc::now().to_rfc3339(),
                 occurrence_count: 1,
+                ..Default::default()
             };
             store.add_or_update_global_gotcha(gotcha).map_err(|e| {
                 ToolError::ExecutionFailed(format!("Failed to record gotcha: {}", e))
@@ -1412,6 +1428,8 @@ pub async fn dispatch(
                 let eval_all = opt_bool(args, "all", false);
                 let format = opt_str(args, "format").unwrap_or("markdown");
                 let run_live = opt_bool(args, "live", false);
+                let synthesize_evals = opt_bool(args, "synthesize", false);
+                let run_rubric = opt_bool(args, "rubric", false);
                 let trials = args
                     .get("k")
                     .and_then(|v| v.as_u64())
@@ -1432,18 +1450,20 @@ pub async fn dispatch(
                     }
                     let mut out = format!(
                         "📊 **SkillEvaluator Workspace Audit** ({} project skill(s)):\n\n\
-                         | Skill | Security | Quality | Tokens | Max Overlap | Redundancy | Routing F1 | Status |\n\
-                         | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n",
+                         | Skill | Security | Quality | Hygiene | Tokens | Max Overlap | Redundancy | Routing F1 | Status |\n\
+                         | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n",
                         reports.len()
                     );
                     for r in &reports {
+                        let hyg = r.tier1_quality.hygiene_findings.len();
                         out.push_str(&format!(
-                            "| **`{}`** | `{}` ({}/100) | **`{}/100`** ({}) | `~{}` | `{:.2}` | `{:.2}` | `{:.2}` | {} |\n",
+                            "| **`{}`** | `{}` ({}/100) | **`{}/100`** ({}) | `{}` | `~{}` | `{:.2}` | `{:.2}` | `{:.2}` | {} |\n",
                             r.skill_name,
                             r.security.recommendation,
                             r.security.risk_score,
                             r.tier1_quality.quality_score,
                             r.tier1_quality.grade,
+                            hyg,
                             r.tier1_quality.estimated_tokens,
                             r.tier2_overlap.max_inter_skill_overlap,
                             r.tier2_overlap.max_intra_section_redundancy,
@@ -1466,6 +1486,8 @@ pub async fn dispatch(
                     crate::vault::evaluator::EvalOptions {
                         run_live,
                         trials_per_task: trials,
+                        synthesize_evals,
+                        run_rubric,
                     },
                 )
                 .await
@@ -1473,6 +1495,8 @@ pub async fn dispatch(
 
                 Ok(if format.eq_ignore_ascii_case("json") {
                     report.to_json()
+                } else if format.eq_ignore_ascii_case("sarif") {
+                    report.to_sarif()
                 } else {
                     report.to_markdown()
                 })

@@ -24,5 +24,6 @@ pub mod security;
 pub mod session;
 pub mod tools;
 pub mod ui;
+pub mod update;
 pub mod utils;
 pub mod vault;

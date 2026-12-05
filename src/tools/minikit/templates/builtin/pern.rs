@@ -1,5 +1,6 @@
 #![allow(clippy::all, unused)]
 
+use crate::tools::minikit::stacks::layers;
 use crate::tools::minikit::stacks::{Stack, StackFile};
 
 pub fn pern() -> Stack {
@@ -31,13 +32,14 @@ pub fn pern() -> Stack {
             "@types/react-dom".into(),
             "@types/pg".into(),
             "tsx".into(),
-            "nodemon".into(),
             "prisma".into(),
             "vite".into(),
             "@vitejs/plugin-react".into(),
             "tailwindcss".into(),
-            "postcss".into(),
-            "autoprefixer".into(),
+            "@tailwindcss/vite".into(),
+            "concurrently".into(),
+            "oxlint".into(),
+            "oxfmt".into(),
         ],
         transitive_packages: vec![],
         files: vec![
@@ -45,38 +47,39 @@ pub fn pern() -> Stack {
             StackFile {
                 path: "backend/package.json".into(),
                 content: r##"{
-  "name": "pern-backend",
+  "name": "{{project_slug}}-backend",
   "version": "1.0.0",
   "scripts": {
-    "dev": "tsx --watch src/app.ts",
+    "dev": "tsx watch src/app.ts",
     "start": "tsx src/app.ts",
+    "build": "tsc",
     "prisma:generate": "prisma generate",
     "prisma:db-push": "prisma db push",
     "prisma:studio": "prisma studio"
   },
   "dependencies": {
-    "express": "",
-    "cors": "",
-    "dotenv": "",
-    "bcryptjs": "",
-    "jsonwebtoken": "",
-    "@prisma/client": "",
-    "@prisma/adapter-pg": "",
-    "pg": ""
+    "express": "{{pkg:express:^5}}",
+    "cors": "{{pkg:cors}}",
+    "dotenv": "{{pkg:dotenv}}",
+    "bcryptjs": "{{pkg:bcryptjs}}",
+    "jsonwebtoken": "{{pkg:jsonwebtoken}}",
+    "@prisma/client": "{{pkg:@prisma/client:^6}}",
+    "@prisma/adapter-pg": "{{pkg:@prisma/adapter-pg:^6}}",
+    "pg": "{{pkg:pg}}"
   },
   "devDependencies": {
-    "typescript": "",
-    "@types/node": "",
-    "@types/express": "",
-    "@types/cors": "",
-    "@types/bcryptjs": "",
-    "@types/jsonwebtoken": "",
-    "@types/pg": "",
-    "tsx": "",
-    "nodemon": "",
-    "prisma": ""
+    "typescript": "{{pkg:typescript:^5}}",
+    "@types/node": "{{pkg:@types/node}}",
+    "@types/express": "{{pkg:@types/express:^5}}",
+    "@types/cors": "{{pkg:@types/cors}}",
+    "@types/bcryptjs": "{{pkg:@types/bcryptjs}}",
+    "@types/jsonwebtoken": "{{pkg:@types/jsonwebtoken}}",
+    "@types/pg": "{{pkg:@types/pg}}",
+    "tsx": "{{pkg:tsx}}",
+    "prisma": "{{pkg:prisma:^6}}"
   }
-}"##.into(),
+}
+"##.into(),
                 binary_content: None,
             },
             StackFile {
@@ -115,7 +118,7 @@ model User {
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*", "prisma/**/*.ts"],
+  "include": ["src/**/*"],
   "exclude": ["node_modules", "dist"]
 }"##.into(),
                 binary_content: None,
@@ -175,27 +178,98 @@ export default router;"##.into(),
             },
             StackFile {
                 path: "backend/.env".into(),
-                content: format!(
-                    "DATABASE_URL=\"postgresql://postgres:{}@localhost:5432/pern\"\nPORT=5000\nJWT_SECRET={}",
-                    uuid::Uuid::new_v4(),
-                    uuid::Uuid::new_v4()
-                ).into(), binary_content: None,
+                content: "DATABASE_URL=\"postgresql://postgres:{{db_password}}@localhost:5432/{{project_ident}}\"\nPORT=5000\nJWT_SECRET={{jwt_secret}}\n".into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "backend/.env.example".into(),
+                content: "DATABASE_URL=\"postgresql://postgres:CHANGE_ME@localhost:5432/{{project_ident}}\"\nPORT=5000\nJWT_SECRET=CHANGE_ME\n".into(),
+                binary_content: None,
             },
 
-            // Frontend (same as PERN but proxy to 5000)
+            // Frontend
+            StackFile {
+                path: "frontend/package.json".into(),
+                content: r##"{
+  "name": "{{project_slug}}-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "{{pkg:react:^19}}",
+    "react-dom": "{{pkg:react-dom:^19}}",
+    "tailwindcss": "{{pkg:tailwindcss:^4}}",
+    "@tailwindcss/vite": "{{pkg:@tailwindcss/vite:^4}}"
+  },
+  "devDependencies": {
+    "@types/react": "{{pkg:@types/react:^19}}",
+    "@types/react-dom": "{{pkg:@types/react-dom:^19}}",
+    "@vitejs/plugin-react": "{{pkg:@vitejs/plugin-react}}",
+    "typescript": "{{pkg:typescript:^5}}",
+    "vite": "{{pkg:vite}}"
+  }
+}
+"##.into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "frontend/tsconfig.json".into(),
+                content: r##"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}
+"##.into(),
+                binary_content: None,
+            },
             StackFile {
                 path: "frontend/vite.config.ts".into(),
                 content: r##"import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   server: {
     proxy: {
       '/api': 'http://localhost:5000'
     }
   }
-})"##.into(),
+})
+"##.into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "frontend/src/index.css".into(),
+                content: "@import \"tailwindcss\";\n".into(),
+                binary_content: None,
+            },
+            StackFile {
+                path: "frontend/src/main.tsx".into(),
+                content: r##"import React from 'react'
+import ReactDOM from 'react-dom/client'
+import App from './App'
+import './index.css'
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+)
+"##.into(),
                 binary_content: None,
             },
             StackFile {
@@ -260,36 +334,45 @@ export default function App() {
             StackFile {
                 path: "package.json".into(),
                 content: r##"{
-  "name": "pern-monorepo",
+  "name": "{{project_slug}}",
+  "private": true,
   "workspaces": ["backend", "frontend"],
   "scripts": {
-    "dev:backend": "cd backend && bun prisma:generate && bun prisma:db-push && bun dev",
-    "dev:frontend": "cd frontend && bun dev",
-    "dev": "concurrently \"bun dev:backend\" \"bun dev:frontend\""
+    "dev:backend": "cd backend && bun run prisma:generate && bun run prisma:db-push && bun run dev",
+    "dev:frontend": "cd frontend && bun run dev",
+    "dev": "concurrently \"bun run dev:backend\" \"bun run dev:frontend\"",
+    "build": "cd backend && bun run build && cd ../frontend && bun run build",
+    "lint": "oxlint",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check"
   },
   "devDependencies": {
-    "concurrently": ""
+    "concurrently": "{{pkg:concurrently}}",
+    "oxlint": "{{pkg:oxlint}}",
+    "oxfmt": "{{pkg:oxfmt}}"
   }
-}"##.into(),
+}
+"##.into(),
                 binary_content: None,
             },
             StackFile {
                 path: "docker-compose.yml".into(),
-                content: format!(r##"version: '3.8'
-services:
+                content: r##"services:
   postgres:
     image: postgres:16
     ports:
       - '5432:5432'
     environment:
-      POSTGRES_DB: pern
+      POSTGRES_DB: '{{project_ident}}'
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: {}
+      POSTGRES_PASSWORD: '{{db_password}}'
 volumes:
   postgres_data:
-"##, uuid::Uuid::new_v4()).into(),
+"##.into(),
                 binary_content: None,
             },
+            layers::oxc_config_files(&["typescript", "react", "unicorn"])[0].clone(),
+            layers::oxc_config_files(&["typescript", "react", "unicorn"])[1].clone(),
         ],
     }
 }

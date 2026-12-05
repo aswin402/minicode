@@ -1,6 +1,5 @@
 use crate::error::{Result, ToolError};
 use crate::tools::minikit::builtin_skills::find_builtin_skill;
-use crate::tools::minikit::sync::MiniKitSyncEngine;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -46,11 +45,16 @@ impl SkillMetadata {
             return false;
         }
 
-        let rel_path = if file_path.is_absolute() {
-            file_path.strip_prefix(workspace_root).unwrap_or(file_path)
-        } else {
+        let rel_buf: PathBuf = if file_path.is_absolute() {
             file_path
+                .strip_prefix(workspace_root)
+                .unwrap_or(file_path)
+                .to_path_buf()
+        } else {
+            let s = file_path.to_string_lossy();
+            PathBuf::from(s.trim_start_matches("./"))
         };
+        let rel_path = rel_buf.as_path();
 
         let mut builder = ignore::overrides::OverrideBuilder::new(workspace_root);
         for g in &self.globs {
@@ -67,33 +71,7 @@ impl SkillMetadata {
 /// Native skills manager for listing, showing, and installing domain skills into the workspace.
 pub struct MiniKitSkillsManager;
 
-#[allow(dead_code)]
-pub type OnpkgSkillsManager = MiniKitSkillsManager;
-
 impl MiniKitSkillsManager {
-    /// Returns the standard search paths for skills.
-    pub fn get_skill_paths(workspace_root: &Path) -> Vec<PathBuf> {
-        let mut paths = vec![
-            workspace_root.join(".minicode").join("skills"),
-            workspace_root
-                .join(crate::constants::MINIKIT_DOCS_DIR)
-                .join("skills"),
-            workspace_root.join(crate::constants::MINIKIT_DOCS_DIR),
-            workspace_root
-                .join(crate::constants::ONPKG_DOCS_DIR)
-                .join("skills"),
-            workspace_root.join(crate::constants::ONPKG_DOCS_DIR),
-        ];
-
-        if let Some(home) = dirs::home_dir() {
-            paths.push(home.join(".config").join("minicode").join("skills"));
-            paths.push(home.join(".minikit").join("skills"));
-            paths.push(home.join(".onpkg").join("skills"));
-        }
-
-        paths
-    }
-
     /// Lists all installed skills, available built-in skills, and any SkillSpector-quarantined disk skills.
     pub fn list_skills(workspace_root: &Path) -> String {
         let store = crate::vault::store::VaultStore::new(workspace_root);
@@ -220,16 +198,25 @@ impl MiniKitSkillsManager {
 
     /// Installs a skill package into the workspace `.minicode/skills/<name>/SKILL.md`.
     pub fn install_skill(workspace_root: &Path, skill_name: &str) -> Result<String> {
-        let clean_name = Self::validate_skill_name("onpkg_skill_install", skill_name)?;
+        let clean_name = Self::validate_skill_name("kit_skill_install", skill_name)?;
 
         let store = crate::vault::store::VaultStore::new(workspace_root);
+        let source_scope = store
+            .get_skill(clean_name)
+            .ok()
+            .map(|s| s.scope)
+            .unwrap_or(crate::vault::models::SkillScope::Builtin);
         match store.load_to_project(clean_name) {
             Ok(skill) => {
-                MiniKitSyncEngine::sync(workspace_root).ok();
+                let scope_label = match source_scope {
+                    crate::vault::models::SkillScope::Project => "project skill",
+                    crate::vault::models::SkillScope::Global => "global vault skill",
+                    crate::vault::models::SkillScope::Builtin => "built-in skill",
+                };
                 let bundled = skill.discover_bundled_resources();
                 let mut out = format!(
-                    "✔ Successfully installed built-in skill `{}` into `.minicode/skills/{}/SKILL.md`\nDescription: {}\nManifest & OKF knowledge docs synchronized.\n",
-                    skill.name, skill.name, skill.description
+                    "✔ Successfully installed {} `{}` into `.minicode/skills/{}/SKILL.md`\nDescription: {}\nManifest active_skills updated.\n",
+                    scope_label, skill.name, skill.name, skill.description
                 );
                 if !bundled.is_empty() {
                     out.push_str(&format!(
@@ -253,17 +240,14 @@ impl MiniKitSkillsManager {
 
     /// Removes an installed custom skill from the workspace (.minicode/skills/<name>).
     pub fn remove_skill(workspace_root: &Path, skill_name: &str) -> Result<String> {
-        let clean = Self::validate_skill_name("onpkg_skill_remove", skill_name)?.to_lowercase();
+        let clean = Self::validate_skill_name("kit_skill_remove", skill_name)?.to_lowercase();
 
         let store = crate::vault::store::VaultStore::new(workspace_root);
         match store.unload_from_project(&clean) {
-            Ok(_) => {
-                MiniKitSyncEngine::sync(workspace_root).ok();
-                Ok(format!(
-                    "✔ Successfully removed skill `{}` from workspace and active manifest.",
-                    clean
-                ))
-            }
+            Ok(_) => Ok(format!(
+                "✔ Successfully removed skill `{}` from workspace and active manifest.",
+                clean
+            )),
             Err(e) => Err(ToolError::ExecutionFailed(format!(
                 "kit_skill_remove failed for '{}': {}",
                 skill_name, e
@@ -272,7 +256,7 @@ impl MiniKitSkillsManager {
         }
     }
 
-    /// Resolves the list of explicitly configured skill names from the workspace manifest (`minikit.json` or `onpkg.json`), if any.
+    /// Resolves the list of explicitly configured skill names from the workspace manifest (`minikit.json` or `minicode.json`), if any.
     /// No hardcoded heuristics or file guessing: minicode's LLM agent decides when to consult,
     /// show, or install skills via `kit_skill_show` dynamically, or when instructed by the user.
     pub fn get_manifest_active_skills(workspace_root: &Path) -> Vec<String> {
@@ -367,7 +351,6 @@ impl MiniKitSkillsManager {
                 let norm = f.trim_start_matches("./");
                 let lower = norm.to_ascii_lowercase();
                 !norm.starts_with("minikit_docs/")
-                    && !norm.starts_with("onpkg_docs/")
                     && !norm.starts_with(".minicode/")
                     && !norm.starts_with(".git/")
                     && !lower.ends_with(".md")
@@ -489,7 +472,7 @@ mod tests {
     #[test]
     fn test_install_builtin_skill() {
         let temp = TempDir::new().unwrap();
-        let res = OnpkgSkillsManager::install_skill(temp.path(), "react").unwrap();
+        let res = MiniKitSkillsManager::install_skill(temp.path(), "react").unwrap();
         assert!(res.contains("Successfully installed built-in skill `react`"));
 
         let installed_file = temp.path().join(".minicode/skills/react/SKILL.md");
@@ -507,7 +490,7 @@ mod tests {
         }"#;
         fs::write(temp.path().join("minikit.json"), manifest).unwrap();
 
-        let skills = OnpkgSkillsManager::get_manifest_active_skills(temp.path());
+        let skills = MiniKitSkillsManager::get_manifest_active_skills(temp.path());
         assert_eq!(skills, vec!["react".to_string(), "tailwind".to_string()]);
     }
 
@@ -515,11 +498,11 @@ mod tests {
     fn test_remove_skill() {
         let temp = TempDir::new().unwrap();
         // 1. Install skill
-        OnpkgSkillsManager::install_skill(temp.path(), "react").unwrap();
+        MiniKitSkillsManager::install_skill(temp.path(), "react").unwrap();
         assert!(temp.path().join(".minicode/skills/react/SKILL.md").exists());
 
         // 2. Remove skill
-        let msg = OnpkgSkillsManager::remove_skill(temp.path(), "react").unwrap();
+        let msg = MiniKitSkillsManager::remove_skill(temp.path(), "react").unwrap();
         assert!(msg.contains("Successfully removed skill `react`"));
         assert!(!temp.path().join(".minicode/skills/react").exists());
     }

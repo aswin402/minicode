@@ -88,6 +88,14 @@ pub struct App<'a> {
     last_pool_version: u64,
     last_minipub_states:
         std::collections::HashMap<String, crate::agent::subagent::types::SubagentState>,
+    /// Channel for background UI tasks (e.g. modal stack scaffolding) to surface results in the timeline & toast overlay.
+    pub(crate) bg_status_tx: mpsc::UnboundedSender<String>,
+    bg_status_rx: mpsc::UnboundedReceiver<String>,
+    /// Live progress channel for the in-TUI self-updater modal.
+    pub(crate) update_progress_tx: mpsc::UnboundedSender<crate::update::UpdateProgress>,
+    update_progress_rx: mpsc::UnboundedReceiver<crate::update::UpdateProgress>,
+    /// Set to the updated binary path when self-update completes so `main.rs` can exec-restart after TUI teardown.
+    restart_after_update: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +185,9 @@ impl<'a> App<'a> {
         input_dock.box_style = config.ui.input_box_style_enum();
         crate::ui::icons::sync_nerd_font_pua_from_config(config.ui.nerd_font_pua);
 
+        let (bg_status_tx, bg_status_rx) = mpsc::unbounded_channel();
+        let (update_progress_tx, update_progress_rx) = mpsc::unbounded_channel();
+
         Self {
             workspace_root: workspace_root.to_path_buf(),
             config,
@@ -215,7 +226,19 @@ impl<'a> App<'a> {
             handling_live_steering: false,
             last_pool_version: initial_pool_version,
             last_minipub_states: initial_minipub_states,
+            bg_status_tx,
+            bg_status_rx,
+            update_progress_tx,
+            update_progress_rx,
+            restart_after_update: None,
         }
+    }
+
+    /// Returns the freshly installed binary path if the user completed an in-TUI self-update
+    /// and requested a seamless process restart after terminal teardown.
+    #[must_use]
+    pub fn restart_after_update_path(&self) -> Option<std::path::PathBuf> {
+        self.restart_after_update.clone()
     }
 
     /// Triggers a floating toast notification without polluting the conversation timeline.
@@ -568,6 +591,16 @@ impl<'a> App<'a> {
         });
 
         let mut scheduler = crate::ui::FrameScheduler::new();
+        let ui_start = Instant::now();
+
+        // Spawn non-blocking background GitHub Release check (6h cached, zero startup delay, fails open offline)
+        let (update_check_tx, mut update_check_rx) =
+            tokio::sync::oneshot::channel::<Option<crate::update::ReleaseInfo>>();
+        let mut update_check_pending = true;
+        tokio::spawn(async move {
+            let latest = crate::update::check_for_update(false).await;
+            let _ = update_check_tx.send(latest);
+        });
 
         loop {
             if self.should_exit {
@@ -593,6 +626,7 @@ impl<'a> App<'a> {
                             workspace: &self.workspace_root,
                             provider: &self.config.provider.default,
                             model: &self.config.provider.model,
+                            elapsed_ms: ui_start.elapsed().as_millis() as u64,
                         };
                         crate::ui::render_welcome_screen(
                             frame,
@@ -843,6 +877,7 @@ impl<'a> App<'a> {
             let now = Instant::now();
             let pool_opt = crate::agent::subagent::try_get_global_subagent_pool();
             let is_animating = self.is_working
+                || self.timeline.is_empty()
                 || self.timeline.has_open_thought()
                 || pool_opt.is_some_and(|p| p.active_worker_count() > 0)
                 || self.modal.has_live_animation();
@@ -950,6 +985,86 @@ impl<'a> App<'a> {
                     _ = pool_notified_fut => {
                         let bg_flags = self.sync_background_telemetry_and_continuation(&control_tx).await;
                         scheduler.mark_dirty(bg_flags | crate::ui::DirtyFlags::STATUS);
+                    }
+
+                    // Background UI task status messages (e.g. StackSelect modal scaffolding completion)
+                    Some(bg_msg) = self.bg_status_rx.recv() => {
+                        self.timeline.add_status(bg_msg.clone());
+                        self.add_timeline_status(bg_msg);
+                        scheduler.mark_dirty(
+                            crate::ui::DirtyFlags::TIMELINE_LAYOUT
+                                | crate::ui::DirtyFlags::OVERLAY
+                                | crate::ui::DirtyFlags::STATUS,
+                        );
+                    }
+
+                    // Non-blocking startup release check result -> pop Update Available modal cleanly
+                    res = &mut update_check_rx, if update_check_pending => {
+                        update_check_pending = false;
+                        if let Ok(Some(release)) = res {
+                            if !self.modal.is_active() && !self.is_working {
+                                self.modal = ModalState::UpdatePrompt(
+                                    crate::ui::modals::update_prompt::UpdatePromptModalState::new(release),
+                                );
+                            } else {
+                                self.toasts.push(
+                                    crate::ui::ToastKind::Info,
+                                    format!("Update v{} Available", release.version),
+                                    "Run `minicode update` anytime to back up & upgrade.".to_string(),
+                                    None,
+                                    Some("minicode_update_available".to_string()),
+                                );
+                            }
+                            scheduler.mark_dirty(crate::ui::DirtyFlags::OVERLAY);
+                        }
+                    }
+
+                    // Live self-update progress updates (Backup -> Download -> SHA-256 -> Install -> Restart)
+                    Some(prog) = self.update_progress_rx.recv() => {
+                        match prog {
+                            crate::update::UpdateProgress::BackingUp(msg)
+                            | crate::update::UpdateProgress::Downloading(msg) => {
+                                if let ModalState::UpdatePrompt(ref mut st) = self.modal {
+                                    if let crate::ui::modals::update_prompt::UpdateModalPhase::Running { ref mut stage_label, .. } = st.phase {
+                                        *stage_label = msg;
+                                    }
+                                }
+                            }
+                            crate::update::UpdateProgress::VerifyingChecksum => {
+                                if let ModalState::UpdatePrompt(ref mut st) = self.modal {
+                                    if let crate::ui::modals::update_prompt::UpdateModalPhase::Running { ref mut stage_label, .. } = st.phase {
+                                        *stage_label = "Verifying SHA-256 integrity checksum...".to_string();
+                                    }
+                                }
+                            }
+                            crate::update::UpdateProgress::Extracting => {
+                                if let ModalState::UpdatePrompt(ref mut st) = self.modal {
+                                    if let crate::ui::modals::update_prompt::UpdateModalPhase::Running { ref mut stage_label, .. } = st.phase {
+                                        *stage_label = "Extracting & smoke-testing new binaries...".to_string();
+                                    }
+                                }
+                            }
+                            crate::update::UpdateProgress::Installing => {
+                                if let ModalState::UpdatePrompt(ref mut st) = self.modal {
+                                    if let crate::ui::modals::update_prompt::UpdateModalPhase::Running { ref mut stage_label, .. } = st.phase {
+                                        *stage_label = "Atomically swapping binaries & preparing restart...".to_string();
+                                    }
+                                }
+                            }
+                            crate::update::UpdateProgress::Complete { restart_binary, .. } => {
+                                crate::dev::registry::kill_all_sync();
+                                self.restart_after_update = Some(restart_binary);
+                                self.should_exit = true;
+                            }
+                            crate::update::UpdateProgress::Failed(err_msg) => {
+                                if let ModalState::UpdatePrompt(ref mut st) = self.modal {
+                                    st.phase = crate::ui::modals::update_prompt::UpdateModalPhase::Failed {
+                                        message: err_msg,
+                                    };
+                                }
+                            }
+                        }
+                        scheduler.mark_dirty(crate::ui::DirtyFlags::OVERLAY | crate::ui::DirtyFlags::ANIMATION);
                     }
 
                     // Handle Agent streaming events from background actor (coalescing bursts up to 128 events per frame)

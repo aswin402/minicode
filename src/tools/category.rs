@@ -13,7 +13,6 @@ pub enum ToolCategory {
     Search,
     Git,
     Web,
-    #[serde(alias = "onpkg")]
     MiniKit,
     Codegraph,
     Agent,
@@ -29,8 +28,6 @@ pub enum ToolCategory {
 }
 
 impl ToolCategory {
-    #[allow(non_upper_case_globals, dead_code)]
-    pub const Onpkg: ToolCategory = ToolCategory::MiniKit;
     #[allow(non_upper_case_globals, dead_code)]
     pub const Power: ToolCategory = ToolCategory::MiniPower;
 
@@ -120,7 +117,7 @@ impl FromStr for ToolCategory {
             "search" | "find" | "ast" | "symbol" => Ok(Self::Search),
             "git" | "vcs" | "diff" => Ok(Self::Git),
             "web" | "browser" | "crawl" | "internet" => Ok(Self::Web),
-            "kit" | "minikit" | "onpkg" | "stack" | "pkg" | "package" | "dep" | "dependencies" => Ok(Self::MiniKit),
+            "kit" | "minikit" | "stack" | "pkg" | "package" | "dep" | "dependencies" => Ok(Self::MiniKit),
             "codegraph" | "graph" | "explore" | "architecture" => Ok(Self::Codegraph),
             "agent" | "agents" | "swarm" | "subagent" => Ok(Self::Agent),
             "memory" | "plan" | "wiki" | "okf" | "attest" | "catalog" | "dox" | "brain" => Ok(Self::Memory),
@@ -676,7 +673,7 @@ mod tests {
             ToolCategory::Codegraph
         );
         assert_eq!(
-            "onpkg".parse::<ToolCategory>().unwrap(),
+            "kit".parse::<ToolCategory>().unwrap(),
             ToolCategory::MiniKit
         );
         assert_eq!(

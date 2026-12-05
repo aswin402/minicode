@@ -130,6 +130,77 @@ impl<'a> App<'a> {
                 }
                 _ => {}
             },
+            ModalState::UpdatePrompt(state) => {
+                use crate::ui::modals::update_prompt::UpdateModalPhase;
+                match &state.phase {
+                    UpdateModalPhase::Running { .. } => {
+                        if key.code == KeyCode::Char('c')
+                            && key.modifiers.contains(KeyModifiers::CONTROL)
+                        {
+                            self.modal = ModalState::None;
+                        }
+                    }
+                    UpdateModalPhase::Failed { .. } => match key.code {
+                        KeyCode::Enter | KeyCode::Esc => {
+                            self.modal = ModalState::None;
+                        }
+                        _ => {}
+                    },
+                    UpdateModalPhase::Prompt => {
+                        let trigger_update = |st: &mut crate::ui::modals::update_prompt::UpdatePromptModalState,
+                                              tx: mpsc::UnboundedSender<crate::update::UpdateProgress>| {
+                            let rel = st.release.clone();
+                            st.phase = UpdateModalPhase::Running {
+                                stage_label: "Preparing pre-update backup...".to_string(),
+                                started_at: std::time::Instant::now(),
+                            };
+                            tokio::spawn(async move {
+                                let _ = crate::update::perform_self_update(&rel, Some(tx)).await;
+                            });
+                        };
+
+                        match key.code {
+                            KeyCode::Left | KeyCode::BackTab => {
+                                state.selected_action = (state.selected_action + 2) % 3;
+                            }
+                            KeyCode::Right | KeyCode::Tab => {
+                                state.selected_action = (state.selected_action + 1) % 3;
+                            }
+                            KeyCode::Char('u') | KeyCode::Char('U') => {
+                                trigger_update(state, self.update_progress_tx.clone());
+                            }
+                            KeyCode::Char('l') | KeyCode::Char('L') | KeyCode::Esc => {
+                                self.modal = ModalState::None;
+                            }
+                            KeyCode::Char('s') | KeyCode::Char('S') => {
+                                let ver = state.release.version.clone();
+                                crate::update::skip_version(&ver);
+                                self.modal = ModalState::None;
+                                self.add_timeline_status(format!(
+                                    "ℹ Skipped minicode v{ver}. Run `minicode update` anytime to upgrade."
+                                ));
+                            }
+                            KeyCode::Enter => match state.selected_action {
+                                0 => {
+                                    trigger_update(state, self.update_progress_tx.clone());
+                                }
+                                1 => {
+                                    self.modal = ModalState::None;
+                                }
+                                _ => {
+                                    let ver = state.release.version.clone();
+                                    crate::update::skip_version(&ver);
+                                    self.modal = ModalState::None;
+                                    self.add_timeline_status(format!(
+                                        "ℹ Skipped minicode v{ver}. Run `minicode update` anytime to upgrade."
+                                    ));
+                                }
+                            },
+                            _ => {}
+                        }
+                    }
+                }
+            }
             ModalState::ApiKeyInput {
                 provider,
                 env_var,
@@ -1887,8 +1958,10 @@ impl<'a> App<'a> {
 
                         self.timeline
                             .add_status(format!("🚀 Scaffolding stack `{}`...", stack_name));
+                        self.add_timeline_status(format!("Scaffolding stack `{}`...", stack_name));
 
                         let ws = self.workspace_root.clone();
+                        let status_tx = self.bg_status_tx.clone();
                         tokio::spawn(async move {
                             match crate::tools::minikit::scaffolder::MiniKitScaffolder::scaffold(
                                 &ws,
@@ -1904,6 +1977,7 @@ impl<'a> App<'a> {
                                         output = %msg,
                                         "Native MiniKit stack scaffolded successfully"
                                     );
+                                    let _ = status_tx.send(msg);
                                 }
                                 Err(e) => {
                                     tracing::error!(
@@ -1911,6 +1985,10 @@ impl<'a> App<'a> {
                                         error = %e,
                                         "Native MiniKit stack scaffolding failed"
                                     );
+                                    let _ = status_tx.send(format!(
+                                        "✗ Failed to scaffold stack `{}`: {}",
+                                        stack_name, e
+                                    ));
                                 }
                             }
                         });
