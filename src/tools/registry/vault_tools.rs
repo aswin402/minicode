@@ -65,6 +65,10 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                         "type": "string",
                         "description": "Optional relative path to a bundled Level-3 resource inside the skill directory (e.g. 'references/guide.md', 'scripts/check.py')"
                     },
+                    "section": {
+                        "type": "string",
+                        "description": "Optional heading/topic query to extract ONLY that single matching ## Section from SKILL.md without loading the full file (e.g. 'Motion Curves', 'Accessibility')"
+                    },
                     "full": {
                         "type": "boolean",
                         "description": "Optional override to read full raw instructions inline even when the skill declares context='fork'"
@@ -843,6 +847,38 @@ pub async fn dispatch(
                 }
             }
 
+            if let Some(section_q) = opt_str(args, "section") {
+                if !section_q.trim().is_empty() {
+                    if let Some((heading, body)) =
+                        crate::vault::compiler::SkillCompiler::select_section_from_skill(
+                            workspace_root,
+                            &skill,
+                            section_q,
+                        )
+                    {
+                        return Ok(format!(
+                            "📖 **Skill `{}` — Section `{}`**:\n\n{}\n",
+                            skill.name, heading, body
+                        ));
+                    }
+                    let available_headings: Vec<String> =
+                        crate::vault::evaluator::overlap::split_markdown_sections(
+                            &skill.render_instructions(workspace_root),
+                        )
+                        .into_iter()
+                        .map(|s| format!("`{}`", s.heading))
+                        .take(20)
+                        .collect();
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "Section '{}' not found in skill '{}'. Available sections: {}",
+                        section_q.trim(),
+                        skill.name,
+                        available_headings.join(", ")
+                    ))
+                    .into());
+                }
+            }
+
             let scope_str = match skill.scope {
                 SkillScope::Project => "Project Workspace Local",
                 SkillScope::Global => "Global User Config",
@@ -1470,6 +1506,35 @@ pub async fn dispatch(
                             r.tier2_overlap.routing.f1,
                             if r.overall_pass { "✅ PASS" } else { "⚠️ REVIEW" }
                         ));
+                    }
+                    let clusters = crate::vault::compiler::SkillCompiler::detect_overlap_clusters(
+                        &store.list_all_skills(),
+                        0.50,
+                    );
+                    if !clusters.is_empty() {
+                        out.push_str(&format!(
+                            "\n### 🔗 Detected Overlapping Skill Clusters ({} cluster(s) at cosine ≥ 0.50)\n",
+                            clusters.len()
+                        ));
+                        for cl in clusters.iter().take(8) {
+                            out.push_str(&format!(
+                                "- **[{}]** canonical: `{}` · members ({}): {} (max cosine `{:.2}`)\n",
+                                cl.domain,
+                                cl.canonical_representative,
+                                cl.members.len(),
+                                cl.members.join(", "),
+                                cl.max_pairwise_cosine
+                            ));
+                        }
+                    }
+                    let degraded_secs =
+                        crate::vault::compiler::SectionUtilityStore::load(workspace_root)
+                            .degraded_sections();
+                    if !degraded_secs.is_empty() {
+                        out.push_str("\n### ⚠️ ACE Degraded Skill Sections (Utility < 0.40)\n");
+                        for (sec_key, util) in degraded_secs.iter().take(8) {
+                            out.push_str(&format!("- `{}` (posterior `{:.2}`)\n", sec_key, util));
+                        }
                     }
                     return Ok(out);
                 }

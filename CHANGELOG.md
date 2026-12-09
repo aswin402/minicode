@@ -5,6 +5,23 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] — 2026-12-10
+
+### Skills-First Architecture Upgrade: Section-Level MMR Skill Compiler, Zone-1 Diet, Domain-Scoped MiniPub Teams & ACE / SkillRL Self-Distilling SkillBank
+
+#### 🧩 Section-Level MMR Skill Compiler & Orthogonal Candidate Slate (`src/vault/compiler.rs`, `src/vault/store_impl/context_and_bundles.rs`, `src/tools/registry/vault_tools.rs`, `src/context/unified/mod.rs`)
+- **Just-In-Time Section Compilation (`SkillCompiler::compile_brief`)**: Splits candidate `SKILL.md` files into atomic `## Section` units via `pulldown-cmark`, scores sections via multi-field BM25F × parent-skill prior × ACE per-section Beta-Bernoulli utility, and selects a budget-bounded, non-redundant brief via **Maximal Marginal Relevance (MMR, $\lambda=0.72$)** with TF-IDF cosine (`>= 0.52`) and Sørensen–Dice bigram (`>= 0.62`) duplicate suppression across overlapping skills.
+- **Orthogonal Candidate Slate & Zone-1 Diet**: Filters near-duplicate overlapping skills out of runtime candidate slates (`cosine >= 0.42`), trims Zone-1 `<available_skills>` from ~136 workflow entries down to at most 3 canonical representatives per category (`+N more via vault_search`), and adds `vault_show(name, section=...)` plus `mc://skills/<name>#<Heading>` single-section drilldowns.
+- **BFS Catalog Overlap Clustering**: Added `SkillCompiler::detect_overlap_clusters` surfaced automatically inside `vault_eval(all=true)` alongside degraded ACE section diagnostics.
+
+#### 🤖 Domain-Scoped MiniPub Teams & `load_skills` in `execute_task_dag` (`src/agent/subagent/{types,worker}.rs`, `src/agent/swarm/{models,scheduler}.rs`, `src/tools/registry/agent_tools/dag.rs`)
+- **Orthogonal Role Skill Isolation**: Added declarative `SubagentRole::skill_domain_family()` (`frontend`, `backend`, `security`, `testing`, `architecture`, `general`) so specialized MiniPubs strictly isolate auto-matched skills to their own domain and receive section-compiled briefs instead of 1,200-char truncated blobs.
+- **Mathematical Domain-Spread Gating & DAG Skills**: Computes Shannon domain-spread entropy (`>= 0.85` across 2+ orthogonal domains) to surface `<specialist_team_hint>` only when multi-agent context isolation pays off, and added first-class `load_skills` support to `SwarmTaskSpec` and `execute_task_dag`.
+
+#### 🧠 ACE / SkillRL Per-Section Utility & Inter-Skill Self-Distillation (`src/agent/loop.rs`, `src/vault/optimizer/{mod,sleep}.rs`, `src/agent/continual_learning.rs`)
+- **Closed-Loop Per-Section Utility (`SectionUtilityStore`)**: `AgentLoop` attributes post-turn verification outcomes onto every compiled section (`Beta(2, 1)` posterior in `.minicode/vault/section_utility.json`).
+- **Inter-Skill Overlap Gate & `SkillOpt-Sleep` Phase A2**: Blocks creating redundant skills overlapping existing catalog entries (`>= 0.62`), automatically prunes empirically harmful sections (`posterior < 0.40`), distills unique sections from duplicate project skills into the stronger canonical skill, archives superseded duplicates under `.minicode/skills/.archived/`, and switches Hermes reflection to ACE Delta-First merging.
+
 ## [0.7.1] — 2026-12-05
 
 ### Native Unified Context Fabric (`mc://` VFS, Merkle L0/L1/L2 Tiers, Cross-Repo Global Store, PPR Relation Graph, Hedge Self-Calibrating Trajectories & Session-End 6-Category Consolidation) + Unified Animated Geometric `M` Branding (`TOTAL_TOOL_COUNT: 219`)

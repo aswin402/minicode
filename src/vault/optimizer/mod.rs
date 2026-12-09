@@ -552,7 +552,23 @@ pub fn validate_candidate_skill_edit(
     let q_after = after_eval.tier1_quality.quality_score;
     let r_after = after_eval.tier2_overlap.max_intra_section_redundancy;
     let f1_after = after_eval.tier2_overlap.routing.f1;
-    let u_after = compute_skill_pareto_utility(q_after, f1_after, r_after);
+    let top_inter_overlap = after_eval
+        .tier2_overlap
+        .inter_skill_overlaps
+        .iter()
+        .max_by(|a, b| {
+            a.combined_score
+                .partial_cmp(&b.combined_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    let inter_overlap_penalty = top_inter_overlap
+        .filter(|o| o.combined_score > crate::vault::evaluator::overlap::INTER_SKILL_OVERLAP_HIGH)
+        .map(|o| {
+            (o.combined_score - crate::vault::evaluator::overlap::INTER_SKILL_OVERLAP_HIGH) * 0.25
+        })
+        .unwrap_or(0.0);
+    let u_after =
+        (compute_skill_pareto_utility(q_after, f1_after, r_after) - inter_overlap_penalty).max(0.0);
 
     let hygiene_err = after_eval
         .tier1_quality
@@ -570,6 +586,17 @@ pub fn validate_candidate_skill_edit(
         Some(format!(
             "SkillEvaluator hygiene gate blocked candidate ([{}] {}:{} — {})",
             hf.rule_id, hf.file, hf.line, hf.message
+        ))
+    } else if current_skill.is_none()
+        && top_inter_overlap.is_some_and(|o| {
+            o.combined_score >= crate::vault::evaluator::overlap::INTER_SKILL_OVERLAP_HIGH
+        })
+    {
+        let dup = top_inter_overlap
+            .map(|o| format!("`{}` (overlap {:.2})", o.other_skill, o.combined_score))
+            .unwrap_or_default();
+        Some(format!(
+            "Inter-skill overlap gate blocked redundant new skill — overlaps strongly with existing canonical skill {dup}; merge delta rules via `vault_update` instead"
         ))
     } else if !after_eval.tier1_quality.broken_resources.is_empty() {
         Some(format!(

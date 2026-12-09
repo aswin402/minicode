@@ -168,6 +168,10 @@ pub struct SwarmTaskSpec {
     #[serde(default)]
     pub expected_artifacts: Vec<String>,
 
+    /// Explicit MiniVault skill names scoped to this swarm worker (compiled section-by-section with MMR).
+    #[serde(default)]
+    pub load_skills: Vec<String>,
+
     /// Workspace isolation mode (defaults to Worktree for independent mutating work).
     #[serde(default)]
     pub workspace_mode: Option<WorkspaceMode>,
@@ -427,6 +431,7 @@ mod tests {
             dependencies: deps.into_iter().map(String::from).collect(),
             check_command: None,
             expected_artifacts: vec![],
+            load_skills: vec![],
             workspace_mode: None,
             max_iterations: None,
         }

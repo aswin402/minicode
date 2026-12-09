@@ -2,6 +2,7 @@
 
 pub mod builtin;
 pub mod builtin_packs;
+pub mod compiler;
 pub mod evaluator;
 pub mod models;
 pub mod optimizer;
@@ -11,6 +12,7 @@ pub mod skillspector;
 pub mod store;
 
 pub use builtin::*;
+pub use compiler::*;
 pub use evaluator::*;
 pub use models::*;
 pub use optimizer::*;

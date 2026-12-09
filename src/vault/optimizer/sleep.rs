@@ -94,6 +94,8 @@ pub struct SleepReport {
     pub staged_updates: Vec<StagedSkillUpdate>,
     pub applied_skills: Vec<String>,
     pub rejected_candidates: Vec<SleepRejectedCandidate>,
+    #[serde(default)]
+    pub archived_redundant_skills: Vec<String>,
 }
 
 impl SleepReport {
@@ -291,6 +293,7 @@ pub async fn run_sleep_cycle_with_store(store: &VaultStore, opts: SleepOptions) 
 
     let mut staged_updates = Vec::new();
     let mut rejected_candidates = Vec::new();
+    let mut archived_redundant_skills = Vec::new();
     let mut touched_names = std::collections::HashSet::new();
 
     // -------------------------------------------------------------------------
@@ -358,6 +361,156 @@ pub async fn run_sleep_cycle_with_store(store: &VaultStore, opts: SleepOptions) 
             &mut rejected_candidates,
             &mut touched_names,
         );
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase A2: ACE Harmful-Section Pruning & Inter-Skill Overlap Distillation
+    // -------------------------------------------------------------------------
+    let sec_util = crate::vault::compiler::SectionUtilityStore::load(workspace_root);
+    let harmful_keys: std::collections::HashSet<String> = sec_util
+        .degraded_sections()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    if !harmful_keys.is_empty() {
+        for skill in &project_skills {
+            if staged_updates.len() >= opts.max_candidates || touched_names.contains(&skill.name) {
+                continue;
+            }
+            let sections = overlap::split_markdown_sections(&skill.instructions);
+            if sections.len() <= 1 {
+                continue;
+            }
+            let mut ops = Vec::new();
+            for sec in &sections {
+                let key = format!("{}#{}", skill.name.to_ascii_lowercase(), sec.heading);
+                if harmful_keys.contains(&key) && ops.len() < MAX_OPS_PER_STEP {
+                    ops.push(SkillEditOp::DeleteText {
+                        target: sec.raw_block.clone(),
+                    });
+                }
+            }
+            if !ops.is_empty() {
+                let patch = SkillEditPatch {
+                    skill_name: skill.name.clone(),
+                    rationale: format!(
+                        "ACE prune {} empirically harmful section(s) (posterior utility < 0.40)",
+                        ops.len()
+                    ),
+                    ops,
+                };
+                evaluate_and_stage_patch(
+                    workspace_root,
+                    Some(skill),
+                    skill.frontmatter.clone(),
+                    &skill.instructions,
+                    &patch,
+                    false,
+                    &catalog,
+                    &mut staged_updates,
+                    &mut rejected_candidates,
+                    &mut touched_names,
+                );
+            }
+        }
+    }
+
+    // Inter-skill consolidation: merge unique sections from redundant project skill clones into
+    // the higher-quality canonical project skill and archive the superseded duplicate on apply.
+    let mut retired_project_names = std::collections::HashSet::new();
+    for i in 0..project_skills.len() {
+        if staged_updates.len() >= opts.max_candidates {
+            break;
+        }
+        let primary = &project_skills[i];
+        if retired_project_names.contains(&primary.name) {
+            continue;
+        }
+        let primary_eval =
+            SkillEvaluatorEngine::evaluate_skill_static(primary, &catalog, workspace_root);
+        for ov in primary_eval
+            .tier2_overlap
+            .inter_skill_overlaps
+            .iter()
+            .filter(|o| o.combined_score >= overlap::INTER_SKILL_OVERLAP_HIGH)
+        {
+            let Some(other) = project_skills
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(&ov.other_skill) && s.name != primary.name)
+            else {
+                continue;
+            };
+            if retired_project_names.contains(&other.name) || touched_names.contains(&primary.name)
+            {
+                continue;
+            }
+            // Keep the richer/higher-quality skill as canonical target; distill unique sections from `other`.
+            let other_eval =
+                SkillEvaluatorEngine::evaluate_skill_static(other, &catalog, workspace_root);
+            if other_eval.tier1_quality.quality_score > primary_eval.tier1_quality.quality_score {
+                continue;
+            }
+            let primary_secs = overlap::split_markdown_sections(&primary.instructions);
+            let other_secs = overlap::split_markdown_sections(&other.instructions);
+            let mut merge_ops = Vec::new();
+            for osec in &other_secs {
+                if osec.body.trim().len() < 30 {
+                    continue;
+                }
+                let already_covered = primary_secs
+                    .iter()
+                    .any(|psec| jaccard_stem_similarity(&psec.body, &osec.body) >= 0.45);
+                if !already_covered && merge_ops.len() < 2 {
+                    merge_ops.push(SkillEditOp::AddSection {
+                        heading: osec.heading.clone(),
+                        body: osec.body.clone(),
+                    });
+                }
+            }
+            if !merge_ops.is_empty() {
+                let patch = SkillEditPatch {
+                    skill_name: primary.name.clone(),
+                    rationale: format!(
+                        "Distill {} unique section(s) from overlapping project skill `{}` (overlap {:.2})",
+                        merge_ops.len(),
+                        other.name,
+                        ov.combined_score
+                    ),
+                    ops: merge_ops,
+                };
+                evaluate_and_stage_patch(
+                    workspace_root,
+                    Some(primary),
+                    primary.frontmatter.clone(),
+                    &primary.instructions,
+                    &patch,
+                    false,
+                    &catalog,
+                    &mut staged_updates,
+                    &mut rejected_candidates,
+                    &mut touched_names,
+                );
+            }
+            retired_project_names.insert(other.name.clone());
+            if opts.apply {
+                if let Some(ref src_path) = other.path {
+                    if let Some(skill_dir) = src_path.parent() {
+                        let archive_dir = workspace_root
+                            .join(".minicode")
+                            .join("skills")
+                            .join(".archived")
+                            .join(&other.name);
+                        if let Some(parent) = archive_dir.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        if fs::rename(skill_dir, &archive_dir).is_ok() {
+                            archived_redundant_skills.push(other.name.clone());
+                        }
+                    }
+                }
+            }
+            break;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -534,6 +687,7 @@ pub async fn run_sleep_cycle_with_store(store: &VaultStore, opts: SleepOptions) 
         staged_updates,
         applied_skills,
         rejected_candidates,
+        archived_redundant_skills,
     }
 }
 

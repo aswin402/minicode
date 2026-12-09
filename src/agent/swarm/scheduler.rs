@@ -498,6 +498,9 @@ impl SwarmScheduler {
         let mut config = SubagentConfig::for_role_with_minipub_config(role, &app_cfg.agent.minipub)
             .with_file_boundaries(task.file_boundaries.clone())
             .with_todos(task.expected_artifacts.clone());
+        if !task.load_skills.is_empty() {
+            config.load_skills = task.load_skills.clone();
+        }
 
         if let Some(ref m) = options.model {
             config.model = Some(m.clone());

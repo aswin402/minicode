@@ -515,17 +515,27 @@ impl SubagentWorker {
             .category
             .as_deref()
             .unwrap_or_else(|| self.config.role.as_str());
+        let role_domain = self.config.role.skill_domain_family();
         let auto_matched = vault.match_skills_for_context(
             Some(&task_prompt),
             Some(role_hint),
             &self.config.file_boundaries,
         );
         for skill in auto_matched {
-            if selected_skills.len() >= 3 {
+            if selected_skills.len() >= 4 {
                 break;
             }
             if skill.kind() == crate::vault::models::SkillKind::Core {
                 continue;
+            }
+            // Enforce domain-orthogonal context isolation for specialized MiniPub roles:
+            // e.g. a `frontend` worker stays free of backend/DB rules and vice versa.
+            if role_domain != "general" {
+                let skill_domain =
+                    crate::vault::compiler::canonical_domain_family(skill.category());
+                if skill_domain != "general" && skill_domain != role_domain {
+                    continue;
+                }
             }
             if seen_names.insert(skill.name.to_lowercase()) {
                 selected_skills.push(skill);
@@ -536,35 +546,25 @@ impl SubagentWorker {
             return String::new();
         }
 
-        let mut out = String::from(
-            "<minipub_domain_skills>\n## Specialized Domain Skills (Auto-Injected for MiniPub)\n",
+        // Compile ONLY task-relevant, MMR-deduplicated sections across the MiniPub's scoped skills
+        // instead of blindly chopping each skill at 1,200 chars and losing the bottom 70% of rules!
+        let section_util = crate::vault::compiler::SectionUtilityStore::load(&main_root);
+        let compile_query = format!("{task_prompt} {role_hint}");
+        let brief = crate::vault::compiler::SkillCompiler::compile_brief(
+            &main_root,
+            &selected_skills,
+            &compile_query,
+            3_600,
+            7,
+            Some(&section_util),
         );
-        let mut chars_used = 0usize;
-        const MAX_SKILL_CHARS: usize = 3_200;
-
-        for skill in selected_skills {
-            let rendered = skill.render_instructions(&main_root);
-            let body = rendered.trim();
-            if body.is_empty() {
-                continue;
-            }
-            let compressed = crate::agent::caveman::compress_markdown_ast_auto(
-                body,
-                crate::agent::caveman::CavemanLevel::Full,
-            );
-            let snippet = if compressed.len() > 1_200 {
-                crate::utils::strings::truncate_ellipsis(&compressed, 1_200)
-            } else {
-                compressed
-            };
-            if chars_used + snippet.len() > MAX_SKILL_CHARS && chars_used > 0 {
-                break;
-            }
-            out.push_str(&format!("### Skill: `{}`\n{}\n\n", skill.name, snippet));
-            chars_used += snippet.len();
+        if brief.is_empty() {
+            return String::new();
         }
-        out.push_str("</minipub_domain_skills>");
-        out
+        brief.format_block(
+            "minipub_domain_skills",
+            "## Specialized Section-Compiled Domain Skills (Overlap-Suppressed for MiniPub)\n",
+        )
     }
 
     /// Reads canonical `.minicode/RULES.md` (scoped to file boundaries or prompt path candidates) and the cumulative

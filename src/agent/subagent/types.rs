@@ -109,6 +109,24 @@ struct RoleMeta {
 
 #[allow(dead_code)]
 impl SubagentRole {
+    /// Returns the orthogonal skill domain family for this MiniPub role so auto-matched skills
+    /// stay strictly domain-isolated without hardcoding skill names.
+    #[must_use]
+    pub const fn skill_domain_family(&self) -> &'static str {
+        match self {
+            SubagentRole::Designer | SubagentRole::Frontend | SubagentRole::Vision => "frontend",
+            SubagentRole::Backend => "backend",
+            SubagentRole::Security => "security",
+            SubagentRole::Tester | SubagentRole::Debugger => "testing",
+            SubagentRole::Architect | SubagentRole::Planner => "architecture",
+            SubagentRole::Scout
+            | SubagentRole::Coder
+            | SubagentRole::ContentWriter
+            | SubagentRole::Reviewer
+            | SubagentRole::Simplifier => "general",
+        }
+    }
+
     /// Returns all 14 built-in MiniPub specialist roles
     pub const fn all_roles() -> &'static [SubagentRole] {
         &[

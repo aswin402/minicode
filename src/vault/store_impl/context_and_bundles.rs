@@ -543,28 +543,44 @@ impl VaultStore {
         if !by_category.is_empty() || hidden_foreign_refs > 0 {
             out.push_str("# Available Domain Skills in Vault:\n");
             out.push_str("<available_skills>\n");
+            const MAX_REPS_PER_CAT: usize = 3;
+            let mut omitted_overflow = 0usize;
             for (cat, mut items) in by_category {
                 items.sort_by(|a, b| a.0.cmp(&b.0));
+                let total_in_cat = items.len();
+                let overflow = total_in_cat.saturating_sub(MAX_REPS_PER_CAT);
+                omitted_overflow += overflow;
                 let formatted: Vec<String> = items
                     .into_iter()
+                    .take(MAX_REPS_PER_CAT)
                     .map(|(name, desc)| format!("`{}` ({})", name, desc))
                     .collect();
-                out.push_str(&format!(
-                    "  • {} ({}): {}\n",
-                    cat,
-                    formatted.len(),
-                    formatted.join("; ")
-                ));
+                if overflow > 0 {
+                    out.push_str(&format!(
+                        "  • {} ({}): {} (+{} more via `vault_search`)\n",
+                        cat,
+                        total_in_cat,
+                        formatted.join("; "),
+                        overflow
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "  • {} ({}): {}\n",
+                        cat,
+                        total_in_cat,
+                        formatted.join("; ")
+                    ));
+                }
             }
-            if hidden_foreign_refs > 0 {
+            if hidden_foreign_refs > 0 || omitted_overflow > 0 {
                 out.push_str(&format!(
-                    "  • cross-stack-references ({} omitted for token efficiency): query anytime via `vault_search(query=\"...\")`\n",
-                    hidden_foreign_refs
+                    "  • cross-stack-references ({} foreign refs, {} overflow workflows omitted for low-dilution Zone-1): auto-compiled per turn or query via `vault_search(query=\"...\")`\n",
+                    hidden_foreign_refs, omitted_overflow
                 ));
             }
             out.push_str("</available_skills>\n");
             out.push_str("<skills_guidance>\n");
-            out.push_str("Select relevant skills autonomously for the task: call `vault_show(name=\"<skill>\")` to load Level-2 instructions, `vault_show(name=\"<skill>\", file_path=\"references/...\")` for Level-3 bundled resources, or pass `load_skills: [\"<skill>\"]` to `delegate_task` for isolated subagent execution.\n");
+            out.push_str("Relevant skill sections are auto-compiled per turn with overlap suppression. Call `vault_show(name=\"<skill>\", section=\"<heading>\")` for surgical section drilldown, `vault_show(name=\"<skill>\", file_path=\"references/...\")` for Level-3 bundled resources, or pass `load_skills: [\"<skill>\"]` to `delegate_task` for isolated subagent execution.\n");
             out.push_str("</skills_guidance>\n\n");
         }
 
@@ -661,10 +677,34 @@ impl VaultStore {
 
         let mut newly_inlined_names = Vec::new();
         let mut out = String::from("<auto_activated_skills>\n");
-        out.push_str("  Hermes Progressive Skill Intelligence Activated:\n");
+        out.push_str("  Hermes Section-Compiled Progressive Skill Intelligence Activated:\n");
+        let section_util = crate::vault::compiler::SectionUtilityStore::load(&self.workspace_root);
+        let compile_query = [prompt.unwrap_or(""), session_objective.unwrap_or("")]
+            .join(" ")
+            .trim()
+            .to_string();
+        let mut active_compiled_section_keys: Vec<String> = Vec::new();
         let mut used_dynamic_chars = 0usize;
+
+        // Deduplicate candidate slate via TF-IDF cosine orthogonality BEFORE compiling so we can
+        // pull complementary non-redundant sections from orthogonal candidates on multi-facet tasks.
+        let orthogonal_slate = crate::vault::compiler::SkillCompiler::deduplicate_candidate_slate(
+            partition.candidate_slate,
+            5,
+        );
+        let complementary_non_fork: Vec<VaultSkill> = orthogonal_slate
+            .iter()
+            .filter(|c| {
+                c.confidence >= 0.55
+                    && c.skill.frontmatter.context_mode()
+                        != crate::vault::models::SkillContextMode::Fork
+            })
+            .take(2)
+            .map(|c| c.skill.clone())
+            .collect();
+
         if !partition.inline_skills.is_empty() {
-            out.push_str("  BM25F High-Confidence Active Skills (auto-matched for this turn):\n");
+            out.push_str("  BM25F High-Confidence Active Skills (section-compiled with MMR overlap suppression):\n");
             for cand in &partition.inline_skills {
                 let skill = &cand.skill;
                 newly_inlined_names.push(skill.name.to_lowercase());
@@ -697,37 +737,84 @@ impl VaultStore {
                         bundled.join(", ")
                     ));
                 }
-                out.push_str("    Guidelines & Invariants:\n");
-                let rendered = skill.render_instructions(&self.workspace_root);
-                let trimmed_body = rendered.trim();
                 let remaining = total_dynamic_budget.saturating_sub(used_dynamic_chars);
                 let allowed_for_this = max_inline_skill_chars.min(remaining.max(1_200));
-                let (slice_body, was_truncated) = if trimmed_body.len() > allowed_for_this {
-                    let end = trimmed_body.floor_char_boundary(allowed_for_this);
-                    (&trimmed_body[..end], true)
-                } else {
-                    (trimmed_body, false)
-                };
-                used_dynamic_chars = used_dynamic_chars.saturating_add(slice_body.len());
-                for line in slice_body.lines() {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() && !trimmed.starts_with("---") {
-                        out.push_str(&format!("      {}\n", trimmed));
+                let mut compile_pool = Vec::with_capacity(1 + complementary_non_fork.len());
+                compile_pool.push(skill.clone());
+                for extra in &complementary_non_fork {
+                    if !extra.name.eq_ignore_ascii_case(&skill.name) {
+                        compile_pool.push(extra.clone());
                     }
                 }
-                if was_truncated {
-                    out.push_str(&format!(
-                        "      > [Progressive Level-2 Cap: call `vault_show(name=\"{}\")` to inspect remaining sections.]\n",
-                        skill.name
-                    ));
+                let brief = crate::vault::compiler::SkillCompiler::compile_brief(
+                    &self.workspace_root,
+                    &compile_pool,
+                    &compile_query,
+                    allowed_for_this,
+                    8,
+                    Some(&section_util),
+                );
+                if !brief.is_empty() {
+                    active_compiled_section_keys.extend(brief.section_keys());
+                    used_dynamic_chars = used_dynamic_chars.saturating_add(brief.total_chars);
+                    if brief.suppressed_duplicates > 0 {
+                        out.push_str(&format!(
+                            "    Compiled Task-Relevant Sections ({} overlapping duplicate sections suppressed via MMR):\n",
+                            brief.suppressed_duplicates
+                        ));
+                    } else {
+                        out.push_str("    Compiled Task-Relevant Sections:\n");
+                    }
+                    for sec in &brief.selected_sections {
+                        if sec.skill_name.eq_ignore_ascii_case(&skill.name) {
+                            out.push_str(&format!("      ## {}\n", sec.heading));
+                        } else {
+                            out.push_str(&format!(
+                                "      ## [{} # {}]\n",
+                                sec.skill_name, sec.heading
+                            ));
+                        }
+                        for line in sec.body.lines() {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() && !trimmed.starts_with("---") {
+                                out.push_str(&format!("      {}\n", trimmed));
+                            }
+                        }
+                    }
+                    if !brief.deferred_pointers.is_empty() {
+                        out.push_str(&format!(
+                            "      > [Selective Sections Omitted: inspect any via `vault_show(name=\"{}\", section=\"<heading>\")`: {}]\n",
+                            skill.name,
+                            brief
+                                .deferred_pointers
+                                .iter()
+                                .take(5)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                } else {
+                    out.push_str("    Guidelines & Invariants:\n");
+                    let rendered = skill.render_instructions(&self.workspace_root);
+                    let trimmed_body = rendered.trim();
+                    let end =
+                        trimmed_body.floor_char_boundary(allowed_for_this.min(trimmed_body.len()));
+                    used_dynamic_chars = used_dynamic_chars.saturating_add(end);
+                    for line in trimmed_body[..end].lines() {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() && !trimmed.starts_with("---") {
+                            out.push_str(&format!("      {}\n", trimmed));
+                        }
+                    }
                 }
                 out.push('\n');
             }
         }
 
-        if !partition.candidate_slate.is_empty() {
-            out.push_str("  Orchestrator Candidate Skill Slate (select & load on-demand if useful for this task):\n");
-            for cand in &partition.candidate_slate {
+        if !orthogonal_slate.is_empty() {
+            out.push_str("  Orchestrator Orthogonal Candidate Skill Slate (overlap-filtered; load section-only or isolate in MiniPub):\n");
+            for cand in &orthogonal_slate {
                 let skill = &cand.skill;
                 let conf_pct = (cand.confidence * 100.0).round() as usize;
                 let bundled = skill.discover_bundled_resources();
@@ -762,7 +849,7 @@ impl VaultStore {
                     ));
                 } else {
                     out.push_str(&format!(
-                        "  • `{}` ({} | {}%): {}{}{} -> Inspect via `vault_show(name=\"{}\")`.\n",
+                        "  • `{}` ({} | {}%): {}{}{} -> Inspect via `vault_show(name=\"{}\", section=\"...\")`.\n",
                         skill.name,
                         skill.category(),
                         conf_pct,
@@ -775,8 +862,40 @@ impl VaultStore {
             }
         }
 
+        // Mathematical Shannon domain-spread gate: recommend domain-isolated MiniPub specialist teams
+        // ONLY when the task spans 2+ orthogonal domains (avoiding ~7x token overhead on localized tasks).
+        let matched_pool: Vec<VaultSkill> = partition
+            .inline_skills
+            .iter()
+            .chain(orthogonal_slate.iter())
+            .map(|c| c.skill.clone())
+            .collect();
+        let spread = crate::vault::compiler::SkillCompiler::compute_domain_spread(&matched_pool);
+        if spread.recommends_specialist_team && !spread.recommended_roles.is_empty() {
+            out.push_str(&format!(
+                "  <specialist_team_hint domains=\"{}\" entropy=\"{:.2}\">Multi-domain task detected — consider delegating disjoint boundaries to scoped MiniPub roles [{}] via `fanout_subagents` or `execute_task_dag` so each specialist keeps isolated skill context.</specialist_team_hint>\n",
+                spread.distinct_domains.join(","),
+                spread.shannon_entropy,
+                spread.recommended_roles.join(", ")
+            ));
+        }
+
+        if !active_compiled_section_keys.is_empty() {
+            let trace_path = self
+                .workspace_root
+                .join(".minicode")
+                .join("vault")
+                .join("last_compiled_sections.json");
+            if let Some(parent) = trace_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(encoded) = serde_json::to_string(&active_compiled_section_keys) {
+                let _ = std::fs::write(&trace_path, encoded);
+            }
+        }
+
         out.push_str(
-            "  Directive: Apply inlined skill invariants and call `vault_show` (or `delegate_task` with `load_skills`) for any candidate skill needed by your plan.\n",
+            "  Directive: Apply compiled skill sections and call `vault_show(name, section=...)` (or `delegate_task` with `load_skills`) for any additional section needed.\n",
         );
         out.push_str("</auto_activated_skills>");
         Some((out, newly_inlined_names))

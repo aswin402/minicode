@@ -489,10 +489,11 @@ pub fn build_skill_reflection_prompt(
     }
 
     prompt.push_str(
-        "\n### Decision Rule (Strict Signal-to-Noise Discipline)\n\
-         1. If a degraded skill had outdated/misleading instructions for this repo, call `vault_eval` + `vault_show` then `vault_update(name=..., search_block=..., replace_block=...)` to fix it cleanly.\n\
-         2. If this turn uncovered a genuinely reusable multi-step workflow or non-obvious architectural pitfall NOT already covered by existing skills, call `vault_create` (concise project skill) or `vault_gotcha_add` (at most 1–2 tool calls total).\n\
-         3. Never save trivial one-off edits, generic advice, or secrets. If nothing is genuinely worth persisting, reply ONLY with `NO_SKILL_UPDATE`.",
+        "\n### Decision Rule (Strict ACE Delta-First Signal-to-Noise Discipline)\n\
+         1. If a degraded skill had outdated/misleading instructions for this repo, call `vault_eval` + `vault_show(name, section=...)` then `vault_update(name=..., search_block=..., replace_block=...)` to patch it cleanly.\n\
+         2. Prefer **merging a concise delta bullet into an existing canonical skill** via `vault_search` + `vault_update` (or `vault_gotcha_add`) over spawning duplicate skills — SkillOpt's inter-skill overlap gate automatically rejects redundant clones.\n\
+         3. Only call `vault_create` if this turn uncovered a genuinely reusable multi-step workflow with zero overlapping coverage in the vault (at most 1–2 tool calls total).\n\
+         4. Never save trivial one-off edits, generic advice, or secrets. If nothing is genuinely worth persisting, reply ONLY with `NO_SKILL_UPDATE`.",
     );
 
     prompt

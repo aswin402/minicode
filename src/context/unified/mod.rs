@@ -251,21 +251,31 @@ impl ContextMount for SkillsVfsMount {
         &self,
         rel_path: &str,
         tier: ContextTier,
-        _fragment: Option<&str>,
+        fragment: Option<&str>,
     ) -> Option<VfsReadResult> {
         let name = rel_path.trim_matches('/');
         let vault = VaultStore::new(&self.workspace_root);
         let skill = vault.get_skill(name).ok()?;
-        let content = match tier {
-            ContextTier::L0 => format!(
-                "{} [{} · {}]: {}",
-                skill.name,
-                skill.kind().as_str(),
-                skill.scope.as_str(),
-                skill.description
-            ),
-            ContextTier::L1 => render_markdown_page_index(&skill.name, &skill.instructions),
-            ContextTier::L2 => skill.raw_content.clone(),
+        let content = if let Some(sec_q) = fragment.filter(|f| !f.trim().is_empty()) {
+            crate::vault::compiler::SkillCompiler::select_section_from_skill(
+                &self.workspace_root,
+                &skill,
+                sec_q,
+            )
+            .map(|(h, body)| format!("# {} # {}\n\n{}", skill.name, h, body))
+            .unwrap_or_else(|| skill.raw_content.clone())
+        } else {
+            match tier {
+                ContextTier::L0 => format!(
+                    "{} [{} · {}]: {}",
+                    skill.name,
+                    skill.kind().as_str(),
+                    skill.scope.as_str(),
+                    skill.description
+                ),
+                ContextTier::L1 => render_markdown_page_index(&skill.name, &skill.instructions),
+                ContextTier::L2 => skill.raw_content.clone(),
+            }
         };
         Some(VfsReadResult {
             uri: format!("{MC_SCHEME}skills/{}", skill.name),
@@ -273,7 +283,7 @@ impl ContextMount for SkillsVfsMount {
             tier,
             estimated_tokens: estimate_tokens(&content),
             content,
-            has_deeper_tier: tier != ContextTier::L2,
+            has_deeper_tier: tier != ContextTier::L2 && fragment.is_none(),
             content_hash: Some(merkle_hash_bytes(skill.raw_content.as_bytes())),
         })
     }

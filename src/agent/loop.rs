@@ -3656,6 +3656,23 @@ impl AgentLoop {
                     &utilized_mc_uris,
                 );
             }
+            // ACE per-section skill utility attribution: reward compiled sections that produced
+            // clean turns and dampen sections correlated with verification failures.
+            let compiled_sec_path = self
+                .workspace_root
+                .join(".minicode")
+                .join("vault")
+                .join("last_compiled_sections.json");
+            if let Ok(raw_keys) = std::fs::read_to_string(&compiled_sec_path) {
+                if let Ok(section_keys) = serde_json::from_str::<Vec<String>>(&raw_keys) {
+                    if !section_keys.is_empty() {
+                        let mut sec_util =
+                            crate::vault::compiler::SectionUtilityStore::load(&self.workspace_root);
+                        sec_util.record_outcome(&section_keys, verification_passed != Some(false));
+                        let _ = sec_util.save(&self.workspace_root);
+                    }
+                }
+            }
             let turn_prompts_slice = [user_prompt.to_string()];
             let turn_decisions: Vec<String> = plan_goal_ep.iter().cloned().collect();
             self.lifecycle_bus

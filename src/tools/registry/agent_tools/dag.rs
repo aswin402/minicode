@@ -63,6 +63,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                             "dependencies": { "type": "array", "items": { "type": "string" } },
                             "role": { "type": "string", "description": "MiniPub role (e.g. coder, frontend, backend, tester)" },
                             "file_boundaries": { "type": "array", "items": { "type": "string" } },
+                            "load_skills": { "type": "array", "items": { "type": "string" }, "description": "Optional MiniVault skill names scoped to this worker (section-compiled with MMR overlap suppression)" },
                             "check_cmd": { "type": "string", "description": "Verification command that must pass for the task to count as completed" },
                             "expected_artifacts": { "type": "array", "items": { "type": "string" } },
                             "max_turns": { "type": "integer" }
@@ -154,6 +155,7 @@ pub(crate) fn plan_from_args(args: &serde_json::Value) -> Result<SwarmPlan> {
                 .filter(|s| !s.is_empty())
                 .map(String::from),
             expected_artifacts: string_list(item.get("expected_artifacts")),
+            load_skills: string_list(item.get("load_skills")),
             workspace_mode: None,
             max_iterations: item
                 .get("max_turns")

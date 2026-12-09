@@ -652,6 +652,7 @@ impl PlanDag {
                 dependencies: active_deps,
                 check_command: node.verify_cmd.clone(),
                 expected_artifacts: node.target_files.clone(),
+                load_skills: Vec::new(),
                 workspace_mode: None,
                 max_iterations: None,
             });
