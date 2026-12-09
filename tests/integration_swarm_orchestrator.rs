@@ -20,6 +20,7 @@ fn make_test_task(id: &str, title: &str, role: &str, deps: Vec<&str>) -> SwarmTa
         dependencies: deps.into_iter().map(String::from).collect(),
         check_command: Some("cargo test".to_string()),
         expected_artifacts: vec![format!("src/{}/artifact.json", id)],
+        load_skills: vec![],
         workspace_mode: None,
         max_iterations: Some(10),
     }
