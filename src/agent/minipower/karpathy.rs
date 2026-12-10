@@ -20,6 +20,38 @@ pub const LEAN_RULES_WARN_LINES: usize = 120;
 /// Hard over-budget line threshold where instruction files cause context rot.
 pub const LEAN_RULES_MAX_LINES: usize = 200;
 
+/// Single-file substantive net growth ceiling above which modular folder splitting is advised.
+const SINGLE_FILE_MONOLITH_ADDED_LINES: usize = 350;
+/// Added `else if` / `elif` branch density threshold per file in one diff.
+const ELSE_IF_LADDER_THRESHOLD: usize = 6;
+/// Added regex construction density threshold per file in one diff.
+const REGEX_CONSTRUCTOR_THRESHOLD: usize = 3;
+
+const SOURCE_CODE_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "java", "kt", "cs", "cpp", "cc", "c",
+    "h", "hpp", "swift", "rb", "php", "dart", "zig", "scala",
+];
+
+const ELSE_IF_LINE_PREFIXES: &[&str] = &[
+    "else if ",
+    "else if(",
+    "} else if ",
+    "} else if(",
+    "elif ",
+    "elif(",
+];
+
+const REGEX_CONSTRUCTOR_TOKENS: &[&str] = &[
+    "Regex::new(",
+    "RegexBuilder::new(",
+    "new RegExp(",
+    "re.compile(",
+    "re.search(",
+    "re.match(",
+    "regexp.MustCompile(",
+    "regexp.Compile(",
+];
+
 /// The four Karpathy senior engineering discipline axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +102,9 @@ struct FileDiffStats {
     added: usize,
     removed: usize,
     substantive_changes: usize,
+    substantive_added: usize,
+    else_if_branches: usize,
+    regex_constructors: usize,
 }
 
 fn is_comment_or_whitespace_line(content: &str) -> bool {
@@ -81,6 +116,39 @@ fn is_comment_or_whitespace_line(content: &str) -> bool {
         || trimmed.starts_with('*')
         || trimmed.starts_with("*/")
         || trimmed.starts_with("<!--")
+}
+
+fn is_production_source_file(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.contains("/tests/")
+        || lower.starts_with("tests/")
+        || lower.contains("_test.")
+        || lower.contains(".test.")
+        || lower.contains(".spec.")
+    {
+        return false;
+    }
+    Path::new(&lower)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| SOURCE_CODE_EXTENSIONS.contains(&ext))
+}
+
+fn is_else_if_branch_line(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    ELSE_IF_LINE_PREFIXES
+        .iter()
+        .any(|&prefix| trimmed.starts_with(prefix))
+}
+
+fn count_regex_constructors(content: &str) -> usize {
+    let mut count = 0;
+    for &tok in REGEX_CONSTRUCTOR_TOKENS {
+        if content.contains(tok) {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Deterministically evaluates a unified diff against the 4 Karpathy principles.
@@ -118,6 +186,11 @@ pub fn audit_karpathy_discipline(
             per_file[idx].1.added += 1;
             if !is_comment_or_whitespace_line(body) {
                 per_file[idx].1.substantive_changes += 1;
+                per_file[idx].1.substantive_added += 1;
+                if is_else_if_branch_line(body) {
+                    per_file[idx].1.else_if_branches += 1;
+                }
+                per_file[idx].1.regex_constructors += count_regex_constructors(body);
             }
         } else if let Some(body) = line.strip_prefix('-') {
             per_file[idx].1.removed += 1;
@@ -137,6 +210,9 @@ pub fn audit_karpathy_discipline(
     let mut total_removed = 0usize;
     let mut out_of_scope = Vec::new();
     let mut churn_only = Vec::new();
+    let mut monolith_files = Vec::new();
+    let mut else_if_ladders = Vec::new();
+    let mut regex_heavy_files = Vec::new();
 
     for (path, stats) in &per_file {
         let norm = path.trim_start_matches("./").replace('\\', "/");
@@ -151,7 +227,18 @@ pub fn audit_karpathy_discipline(
             out_of_scope.push(norm.clone());
         }
         if (stats.added + stats.removed) >= 4 && stats.substantive_changes == 0 {
-            churn_only.push(norm);
+            churn_only.push(norm.clone());
+        }
+        if is_production_source_file(&norm) {
+            if stats.substantive_added >= SINGLE_FILE_MONOLITH_ADDED_LINES && stats.removed < 20 {
+                monolith_files.push(format!("{norm} (+{} lines)", stats.substantive_added));
+            }
+            if stats.else_if_branches >= ELSE_IF_LADDER_THRESHOLD {
+                else_if_ladders.push(format!("{norm} ({} branches)", stats.else_if_branches));
+            }
+            if stats.regex_constructors >= REGEX_CONSTRUCTOR_THRESHOLD {
+                regex_heavy_files.push(format!("{norm} ({} regexes)", stats.regex_constructors));
+            }
         }
     }
 
@@ -196,7 +283,24 @@ pub fn audit_karpathy_discipline(
         });
     }
 
-    if total_added > 600 && total_removed < 20 && per_file.len() <= 2 {
+    if !monolith_files.is_empty() {
+        score = score.saturating_sub(10);
+        findings.push(KarpathyFinding {
+            principle: KarpathyPrinciple::SimplicityFirst,
+            severity: "INFO".to_string(),
+            message: format!(
+                "Single-file monolith growth detected in {} file(s): {}",
+                monolith_files.len(),
+                monolith_files
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            fix_hint: "Split distinct responsibilities into clean, domain-separated folders/modules (< ~250 lines) instead of writing everything in one file.".to_string(),
+        });
+    } else if total_added > 600 && total_removed < 20 && per_file.len() <= 2 {
         score = score.saturating_sub(10);
         findings.push(KarpathyFinding {
             principle: KarpathyPrinciple::SimplicityFirst,
@@ -205,7 +309,43 @@ pub fn audit_karpathy_discipline(
                 "High concentrated net growth (+{total_added}/-{total_removed} across {} file(s)).",
                 per_file.len()
             ),
-            fix_hint: "Apply the Senior Engineer Test: cut single-use wrappers, speculative flags, or redundant helpers.".to_string(),
+            fix_hint: "Apply the Senior Engineer Test: cut single-use wrappers, speculative flags, or redundant helpers and keep modules cleanly separated.".to_string(),
+        });
+    }
+
+    if !else_if_ladders.is_empty() {
+        score = score.saturating_sub(5);
+        findings.push(KarpathyFinding {
+            principle: KarpathyPrinciple::SimplicityFirst,
+            severity: "INFO".to_string(),
+            message: format!(
+                "High `else if`/`elif` branch density introduced in: {}",
+                else_if_ladders
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            fix_hint: "Replace brittle `if/else` ladders with algebraic `enum`/`match` dispatch, declarative lookup tables, or structured algorithms.".to_string(),
+        });
+    }
+
+    if !regex_heavy_files.is_empty() {
+        score = score.saturating_sub(5);
+        findings.push(KarpathyFinding {
+            principle: KarpathyPrinciple::SimplicityFirst,
+            severity: "INFO".to_string(),
+            message: format!(
+                "Repeated ad-hoc regex constructions introduced in: {}",
+                regex_heavy_files
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            fix_hint: "Avoid regex in unwanted places — prefer Tree-sitter AST parsing, finite-state machines, or deterministic token/data-structure algorithms.".to_string(),
         });
     }
 
@@ -479,5 +619,69 @@ diff --git a/src/unrelated.rs b/src/unrelated.rs
         assert_eq!(hygiene.rules_files.len(), 1);
         assert_eq!(hygiene.rules_files[0].status, "OVER_BUDGET");
         assert_eq!(hygiene.recommendations.len(), 2);
+    }
+
+    #[test]
+    fn test_karpathy_auditor_flags_monolith_else_if_ladders_and_ad_hoc_regex() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let mut monolith_diff = String::from(
+            "diff --git a/src/god_file.rs b/src/god_file.rs\n--- /dev/null\n+++ b/src/god_file.rs\n@@ -0,0 +1,360 @@\n",
+        );
+        for i in 0..360 {
+            monolith_diff.push_str(&format!("+fn step_{i}() -> usize {{ {i} }}\n"));
+        }
+        let monolith_report = audit_karpathy_discipline(dir.path(), &monolith_diff, &[]);
+        assert!(
+            monolith_report.findings.iter().any(|f| {
+                f.principle == KarpathyPrinciple::SimplicityFirst
+                    && f.message.contains("Single-file monolith")
+            }),
+            "Expected monolith finding, got: {:?}",
+            monolith_report.findings
+        );
+
+        let ladder_and_regex_diff = "\
+diff --git a/src/router.rs b/src/router.rs
+--- a/src/router.rs
++++ b/src/router.rs
+@@ -1,2 +1,16 @@
+ fn route(x: &str) -> usize {
++    if x == \"a\" { 1 }
++    else if x == \"b\" { 2 }
++    else if x == \"c\" { 3 }
++    else if x == \"d\" { 4 }
++    else if x == \"e\" { 5 }
++    else if x == \"f\" { 6 }
++    else if x == \"g\" { 7 }
++    else { 0 }
++    let _r1 = Regex::new(\"foo\");
++    let _r2 = Regex::new(\"bar\");
++    let _r3 = Regex::new(\"baz\");
+ }
+";
+        let report = audit_karpathy_discipline(dir.path(), ladder_and_regex_diff, &[]);
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.message.contains("else if")));
+        assert!(report.findings.iter().any(|f| f.message.contains("regex")));
+
+        // Test files should not trigger production-source monolith/regex advisories
+        let test_file_diff = "\
+diff --git a/tests/parser_test.rs b/tests/parser_test.rs
+--- a/tests/parser_test.rs
++++ b/tests/parser_test.rs
+@@ -1,1 +1,5 @@
++let _r1 = Regex::new(\"a\");
++let _r2 = Regex::new(\"b\");
++let _r3 = Regex::new(\"c\");
+";
+        let test_report = audit_karpathy_discipline(dir.path(), test_file_diff, &[]);
+        assert!(
+            test_report.findings.is_empty(),
+            "Test files must not trigger production regex advisories: {:?}",
+            test_report.findings
+        );
     }
 }

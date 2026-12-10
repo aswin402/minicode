@@ -1268,29 +1268,31 @@ Every finding in your diagnostic report MUST cite an exact `path:line` from the 
         name: "ask-user-inquiry",
         content: r#"---
 name: "ask-user-inquiry"
-description: "Use whenever you need clarity, domain data, or information from the user, or when you do not know or lack confidence about what to build — never guess or assume; ask as many questions as needed with 4 to 6 options via ask_user."
+description: "Use whenever you need clarity, domain data, or information from the user, or when you do not know or lack confidence about what to build — research workspace/online facts first, never guess or assume, and ask via ask_user."
 category: "orchestrator"
 kind: "workflow"
 globs: [".minicode/decisions.md", "minikit_docs/core/spec.md"]
-triggers: ["ask-user-inquiry", "ask_user", "clarify", "trade-offs", "requirements", "ambiguous", "decision", "uncertain"]
-allowed_tools: ["ask_user", "record_decision", "read_file", "grep_search", "locate_symbol"]
+triggers: ["ask-user-inquiry", "ask_user", "clarify", "trade-offs", "requirements", "ambiguous", "decision", "uncertain", "confidence", "research"]
+allowed_tools: ["ask_user", "record_decision", "read_file", "grep_search", "locate_symbol", "code_explore", "search_web", "webfetch"]
 always_apply: true
 ---
 
-# Socratic User Inquiry & Zero-Guessing Protocol (`ask-user-inquiry`)
+# Socratic User Inquiry, Research & Zero-Guessing Protocol (`ask-user-inquiry`)
 
 ## Core Principle: Never Guess or Assume When Uncertain
-Whenever you need clarity, domain data, or information from the user—or whenever you do not know or lack confidence about what to do—do NOT guess or silently assume. Use `ask_user` to get explicit direction from the user.
+Whenever you lack facts, domain data, or confidence about what to build—do NOT guess or silently assume. Ground technical unknowns through workspace + internet research, and use `ask_user` for unclear requirements or decisions.
 
-1. **Step 1 — Check Discoverable Workspace Facts First**:
-   - Inspect the repository via `read_file`, `grep_search`, `locate_symbol`, and `.minicode/decisions.md`.
+1. **Step 1 — Check Discoverable Workspace & CodeGraph Facts First**:
+   - Inspect the repository via `code_explore`, `locate_symbol`, `graph_query`, `read_file`, `grep_search`, and `.minicode/decisions.md`.
    - Do not re-ask what the existing codebase, manifest (`package.json`, `Cargo.toml`, `minikit.json`), or recorded decisions already answer.
-2. **Step 2 — Ask Whenever You Need Clarity, Data, or Confidence (`ask_user`)**:
+2. **Step 2 — Research Objective Technical Unknowns Online (`search_web` / `webfetch`)**:
+   - When unsure about external libraries, APIs, SDK versions, framework syntax, protocols, or runtime errors, research authoritative documentation online via `search_web`, `webfetch`, or `crawl_documentation` instead of inventing answers from memory.
+3. **Step 3 — Ask Whenever You Need User Clarity, Data, or Confidence (`ask_user`)**:
    - Call `ask_user` for any unclear requirement, missing domain/business data, credentials (`input_type="secret"`), tech stack/framework choice, database/auth topology, visual aesthetic direction, product goals, or implementation trade-offs.
    - **Unlimited Questions**: Ask **as many questions as you need** in the `questions` array so every open uncertainty is resolved thoroughly.
    - **4 to 6 Options Per Choice Question**: Provide **4 to 6 distinct, well-explained options** for each choice question so the user has a rich set of concrete alternatives to pick from (plus the automatic custom write-in field).
    - **Recommended Option First**: Put your recommended choice first with `recommended: true` and a 1-line engineering rationale.
-3. **Step 3 — Persist Every Settled Decision (`record_decision`)**:
+4. **Step 4 — Persist Every Settled Decision (`record_decision`)**:
    - Record settled choices in `.minicode/decisions.md` via `record_decision` (`[D1]..[DN]`) so neither you nor subagents re-ask them.
 "#,
     },
@@ -2409,27 +2411,29 @@ always_apply: false
         name: "karpathy-guidelines",
         content: r#"---
 name: "karpathy-guidelines"
-description: "Always-on Karpathy core engineering superpower (multica-ai/andrej-karpathy-skills): think before coding, simplicity first, surgical changes enforced by native power_review diff scope auditing, and goal-driven verification loops."
+description: "Always-on Karpathy core engineering superpower (multica-ai/andrej-karpathy-skills): research and graph-first grounding, algorithms and clean modular architecture over hardcoding/regex/if-else ladders, surgical changes enforced by native power_review auditing, and goal-driven verification loops."
 category: "orchestrator"
 kind: "workflow"
-triggers: ["karpathy", "karpathy-guidelines", "surgical", "simplicity", "assumptions", "minimal diff", "overengineering", "clean patch", "refactor", "bugfix"]
-allowed_tools: ["power_review", "power_verify", "power_diagnose", "ask_user", "read_file", "patch_file"]
+triggers: ["karpathy", "karpathy-guidelines", "surgical", "simplicity", "assumptions", "minimal diff", "overengineering", "clean patch", "refactor", "bugfix", "anti-hardcoding", "algorithms", "modularity", "codegraph"]
+allowed_tools: ["power_review", "power_verify", "power_diagnose", "ask_user", "read_file", "patch_file", "code_explore", "code_impact", "graph_query", "search_web", "webfetch"]
 always_apply: true
 ---
 
 # Karpathy Core Engineering Superpower (`multica-ai/andrej-karpathy-skills`)
 
-Enforced natively by `minicode`'s Karpathy Discipline Auditor inside `power_review` (`src/agent/minipower/karpathy.rs`): checks surgical file scope (`modified \ planned`), comment/whitespace-only churn, concentrated bloat growth, and fresh passing tests.
+Enforced natively by `minicode`'s Karpathy Discipline Auditor inside `power_review` (`src/agent/minipower/karpathy.rs`): checks surgical file scope (`modified \ planned`), comment/whitespace-only churn, single-file monolith growth, brittle `else if` / ad-hoc regex density, and fresh passing tests.
 
-Four non-negotiable rules: (1) **Think Before Coding** — surface assumptions/ambiguities explicitly instead of guessing; (2) **Simplicity First** — write the minimum code that solves the problem, zero speculative abstractions; (3) **Surgical Changes** — touch only lines strictly required, zero drive-by refactors; (4) **Goal-Driven Execution** — define falsifiable checks first and loop until green.
+Four non-negotiable rules: (1) **Think Before Coding** — research workspace/CodeGraph and external docs online first, and surface ambiguities via `ask_user` instead of guessing; (2) **Simplicity First** — use sound algorithms, data structures, and clean modular folder architecture with zero hardcoding or speculative bloat; (3) **Surgical Changes** — touch only lines strictly required, zero drive-by refactors; (4) **Goal-Driven Execution** — define falsifiable checks first and loop until green.
 
 ## 1. Think Before Coding
-- State hidden assumptions explicitly before editing; when multiple valid interpretations exist, present concise options via `ask_user` rather than picking silently.
+- Research thoroughly before editing: inspect symbols, callers, and blast radius through AST CodeGraph (`code_explore`, `code_impact`, `code_trace`, `graph_query`, `repo_map`, `context_fs`), and research unfamiliar external libraries, APIs, or specs online (`search_web`, `webfetch`) rather than relying on stale memory.
+- State hidden assumptions explicitly; whenever requirements or confidence are missing, present concrete options via `ask_user` rather than picking silently.
 - Push back plainly when a simpler, lower-risk design solves the actual requirement.
 
 ## 2. Simplicity First
-- Do not add features, flags, helper layers, or configurability beyond what was asked.
-- If a 200-line abstraction can be written cleanly in 40 lines using algebraic enums, declarative tables, and standard algorithms, rewrite it simpler.
+- Never hardcode brittle magic lists/values, unwanted `if/else` ladders, or ad-hoc regex hacks where structured parsing or algorithms belong. Prefer proper logic, algorithms, data structures (graphs, tries, sets, B-Trees, finite-state machines, AST/Tree-sitter parsers), declarative tables, and algebraic enums/traits.
+- Organize clean, domain-separated folders and focused modules (`< ~250` lines) — never dump an entire subsystem into a single monolithic file.
+- Omit features, flags, helper layers, or configurability beyond what was asked. If a 200-line abstraction can be written cleanly in 40 lines using algebraic enums, declarative tables, and standard algorithms, rewrite it simpler.
 
 ## 3. Surgical Changes
 - Every changed line must trace directly to the user's request. Leave adjacent formatting, comments, and unrelated code untouched (`power_review` audits scope drift and churn automatically).

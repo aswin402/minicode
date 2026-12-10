@@ -394,6 +394,10 @@ impl SubagentWorker {
             );
         }
 
+        full_prompt.push_str("\n\n<engineering_invariants>\n");
+        full_prompt.push_str(crate::agent::prompt::SHARED_ENGINEERING_INVARIANTS);
+        full_prompt.push_str("\n</engineering_invariants>");
+
         full_prompt.push_str(
             "\n\n<adaptation_protocol>\n\
             ## Adaptation Over Escalation & Fast Exploration Protocol\n\
@@ -3773,5 +3777,21 @@ mod tests {
             should_abort_zero_edit_spin(10, 16, Some(6), &repeat_steps),
             "Repeated identical reads with zero novel files must abort as spin"
         );
+    }
+
+    #[test]
+    fn test_minipub_workers_inherit_shared_engineering_invariants() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = SubagentConfig::for_role(SubagentRole::Coder);
+        let worker = SubagentWorker::new(
+            "coder-invariants-1".to_string(),
+            "Implement clean modular parser".to_string(),
+            cfg,
+            dir.path(),
+        );
+        let prompt = worker.build_system_prompt();
+        assert!(prompt.contains("<engineering_invariants>"));
+        assert!(prompt.contains(crate::agent::prompt::SHARED_ENGINEERING_INVARIANTS));
+        assert!(prompt.contains("</engineering_invariants>"));
     }
 }
