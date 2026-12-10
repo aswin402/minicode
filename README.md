@@ -127,7 +127,7 @@ cargo install --git https://github.com/aswin402/minicode.git --locked minicode
 
 ```bash
 # Pin a release or custom directory (Linux / macOS)
-MINICODE_VERSION=v0.7.2 MINICODE_INSTALL_DIR=~/.local/bin \
+MINICODE_VERSION=v0.7.3 MINICODE_INSTALL_DIR=~/.local/bin \
   curl -fsSL https://raw.githubusercontent.com/aswin402/minicode/main/install.sh | bash
 
 # Local source build of all 3 workspace binaries (laptop-friendly RAM profile)

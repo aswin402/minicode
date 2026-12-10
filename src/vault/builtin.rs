@@ -5180,4 +5180,121 @@ mod tests {
             ev_skill.frontmatter.allowed_tools.len()
         );
     }
+
+    #[test]
+    fn test_design_craft_suite_emil_mengto_ronykax_aladicf_astryx_superfuture_and_shadcn() {
+        let pack = crate::vault::builtin_packs::design_craft_suite::DESIGN_CRAFT_SUITE_PACK_SKILLS;
+        assert_eq!(pack.len(), 10);
+
+        for def in pack {
+            let s = find_builtin_skill(def.name)
+                .unwrap_or_else(|| panic!("Missing new built-in skill in MiniVault: {}", def.name));
+            assert!(
+                crate::tools::minikit::builtin_skills::find_builtin_skill(def.name).is_some(),
+                "Missing new built-in skill in MiniKit: {}",
+                def.name
+            );
+            let report = crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
+            assert_eq!(
+                report.recommendation,
+                crate::vault::skillspector::InstallRecommendation::Safe,
+                "New skill '{}' failed SkillSpector gate: {:?}",
+                def.name,
+                report.findings
+            );
+        }
+
+        // Verify canonical hub merging & legacy alias resolution
+        for (alias, expected_canon) in [
+            ("better-web-ui", "frontend-design"),
+            ("add-ui", "frontend-design"),
+            ("beautiful-shadows", "frontend-design"),
+            ("ronykax-visual-assets", "data-visualization-and-icons"),
+            ("draw-icons", "data-visualization-and-icons"),
+            ("shadcn-theme", "data-visualization-and-icons"),
+            ("emil-design-eng", "better-interface"),
+            ("improve-animations", "web-motion-and-3d"),
+            ("apple-design", "web-motion-and-3d"),
+            ("design-review", "ui-audit-and-anti-slop"),
+            ("impeccable-adapt", "ui-audit-and-anti-slop"),
+            ("shadcn", "ui-audit-and-anti-slop"),
+            ("astryx", "astryx"),
+        ] {
+            let resolved = find_builtin_skill(alias)
+                .unwrap_or_else(|| panic!("Alias '{alias}' must resolve cleanly"));
+            assert_eq!(
+                resolved.name, expected_canon,
+                "Expected '{alias}' -> '{expected_canon}', got '{}'",
+                resolved.name
+            );
+        }
+
+        // Verify natural-language BM25F auto-activation + bounded section compilation
+        let empty_ws = tempfile::tempdir().expect("tempdir");
+        let empty_store = crate::vault::store::VaultStore::new(empty_ws.path())
+            .with_custom_global_vault(empty_ws.path().join("global"));
+
+        for (prompt, expected_canon) in [
+            (
+                "Use better-web-ui forms spatial label grouping and non-blaming validation for our signup form",
+                "frontend-design",
+            ),
+            (
+                "Apply MengTo beautiful-shadows multi-layered neutral elevation shadow utilities on our cards",
+                "frontend-design",
+            ),
+            (
+                "Use ronykax draw-icons to create a custom 24x24 SVG icon set and ICONS.md registry",
+                "data-visualization-and-icons",
+            ),
+            (
+                "Apply emil-design-eng custom cubic-bezier(0.23, 1, 0.32, 1) easing and 300ms budget",
+                "better-interface",
+            ),
+            (
+                "Audit choppy transitions with improve-animations and apple-design fluid spring velocity inheritance",
+                "web-motion-and-3d",
+            ),
+            (
+                "Run superfuture design-review quantitative WCAG contrast and 44px tap target P0-P3 critique",
+                "ui-audit-and-anti-slop",
+            ),
+            (
+                "Use pbakaus/adapt impeccable-adapt container queries and empty state resilience",
+                "ui-audit-and-anti-slop",
+            ),
+            (
+                "Inspect components.json with shadcn-ui/shadcn and compose semantic bg-primary primitives",
+                "ui-audit-and-anti-slop",
+            ),
+            (
+                "Build a React 19 UI with Meta Astryx @astryxdesign/core and StyleX semantic tokens",
+                "astryx",
+            ),
+        ] {
+            let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            assert!(
+                active.iter().any(|s| s == expected_canon),
+                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                prompt,
+                expected_canon,
+                active
+            );
+            let skill = find_builtin_skill(expected_canon).expect("canonical skill");
+            let brief = crate::vault::compiler::SkillCompiler::compile_brief(
+                empty_ws.path(),
+                &[skill],
+                prompt,
+                crate::constants::VAULT_MAX_INLINE_SKILL_CHARS,
+                4,
+                None,
+            );
+            assert!(!brief.is_empty());
+            assert!(brief.total_chars <= crate::constants::VAULT_MAX_INLINE_SKILL_CHARS);
+        }
+
+        // Verify Astryx does not eagerly sync on unrelated fresh workspace
+        let synced = empty_store.sync_project_active_skills::<&str>(&[]);
+        assert!(!synced.contains(&"astryx".to_string()));
+    }
 }

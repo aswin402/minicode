@@ -1030,6 +1030,29 @@ impl SkillCompiler {
             }
         }
 
+        // Also map member-declared aliases (e.g. `draw-icons`, `add-ui`, `shadcn-theme`) directly
+        // to the exact kept section mentioning them, or fall back to their parent member's anchor.
+        for member in members {
+            let m_slug = member.name.trim().to_ascii_lowercase();
+            let member_anchor = alias_sections.get(&m_slug).cloned();
+            for alias in &member.frontmatter.aliases {
+                let al = alias.trim().to_ascii_lowercase();
+                if al.is_empty() || al == canonical_lower || alias_sections.contains_key(&al) {
+                    continue;
+                }
+                let direct_heading = kept_indices
+                    .iter()
+                    .map(|&i| &raw_sections[i])
+                    .find(|s| {
+                        s.member_slug == m_slug && s.heading.to_ascii_lowercase().contains(&al)
+                    })
+                    .map(|s| s.heading.clone());
+                if let Some(h) = direct_heading.or_else(|| member_anchor.clone()) {
+                    alias_sections.insert(al, h);
+                }
+            }
+        }
+
         // 4. Assemble clean section-structured markdown body & per-section allowed_tools map
         let mut merged_body = String::new();
         let mut section_allowed_tools: BTreeMap<String, Vec<String>> = BTreeMap::new();

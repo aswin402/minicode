@@ -5,6 +5,27 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.3] — 2026-12-10
+
+### 12-Domain Canonical Skill Catalog (`249 → 74` Skills), Design-Craft Pack, Declarative `[[hooks]]`, 25-Tool Surface Consolidation & Cross-Platform Kernel Sandboxing
+
+#### 🧩 12-Domain Canonical Skill Catalog & Precision Section Loading (`src/vault/builtin_packs/{consolidation,design_craft_suite}.rs`, `src/vault/{compiler,models,ranking,store,builtin}.rs`, `src/vault/store_impl/context_and_bundles.rs`)
+- **Algorithmic Canonical Consolidation (`249 → 74` Canonical Skills, 0 `"general"` Leaks)**: Consolidated 208 overlapping micro-skills across 33 canonical hubs while preserving 41 standalone 1:1 stack references and core protocols across **12 orthogonal domains** (`frontend`, `motion-creative`, `mobile`, `backend`, `data-ml`, `testing`, `security`, `devops`, `browser-web`, `architecture`, `docs`, `workflow`). All 249 legacy slugs remain backward-compatible via first-class `aliases` and exact section-pinned `vault_show(name="<alias>")`.
+- **Zero-Padding Relevance-Knee Compiler & Section-Scoped Tool Promotion**: Added bracketed alias boost and a `0.25` relevance-knee cutoff in `SkillCompiler::compile_brief` so merged hubs never pad prompts with zero-hit sibling sections, recorded per-section `section_allowed_tools` so `collect_active_skill_allowed_tools` promotes only tools belonging to active compiled sections, and excluded cross-cutting `workflow` skills from `compute_domain_spread()` Shannon entropy so meta/style skills never cause false `MiniPub` fan-out.
+- **10 New Native Design-Craft & Interaction Physics Built-in Skills**: Added `better-web-ui` (`aladicf/better-web-ui`), `ronykax-visual-assets` (`ronykax/skills`), `emil-design-eng`, `improve-animations`, `apple-design` (`emilkowalski/skills`), `beautiful-shadows` (`MengTo/Skills`), `astryx` (`meta/astryx`), `design-review` (`superfuture/design-review`), `impeccable-adapt` (`pbakaus/adapt`), and `shadcn` (`shadcn-ui/shadcn`)—all verified `Safe` by `SkillSpector` and merged seamlessly into the 12-domain catalog.
+
+#### 🪝 Declarative User Hooks (`[[hooks]]` in `config.toml`) (`src/agent/user_hooks.rs`, `src/agent/{lifecycle,loop}.rs`, `src/tools/middleware.rs`, `src/config.rs`)
+- Added native Rust declarative hook execution for `pre_tool_use`, `post_tool_use`, `pre_compact`, `post_compact`, `session_start`, `session_end`, and `phase_completed` with sanitized environment, JSON stdin payloads, bounded redacted output (`8 KiB`), strict `timeout_ms` enforcement, and `block`/`warn`/`ignore` policies wired into `LifecycleBus` and `ToolPipeline`.
+
+#### 🎯 Consolidated 25-Tool Default Surface & Real `pass@k` Ablation (`src/tools/category.rs`, `src/agent/replay.rs`, `src/agent/loop.rs`)
+- Tightened Turn-1 `ToolFilterMode::Dynamic` schema assembly to `DEFAULT_DYNAMIC_TOOL_BUDGET = 25` razor-sharp primary tools while keeping all 219 internal engines reachable via `activate_tools` or direct call, fixed premature Turn-1 accrual before skill enrichment, and added `ReplayHarness::run_tool_surface_ablation` (`CompactDynamic` vs `FullCatalog` vs `CoreOnly`) proving `≤25` active tools and `≥75%` schema token savings with full recall parity.
+
+#### 🛡️ Cross-Platform Kernel Sandboxing (`src/sandbox/{seatbelt,linux_isolation,windows_sandbox,dynamic,landlock}.rs`, `src/tools/exec.rs`)
+- Added macOS Seatbelt (`sandbox-exec` SBPL with workspace write confinement & credential denials), Linux classic seccomp-BPF (`x86_64` + `aarch64`) paired with Landlock (fixing union-additive `/tmp` read-only confinement and adding cached `bwrap --unshare-user` fallback probing), and zero-dependency Windows Job Object isolation (`KILL_ON_JOB_CLOSE`, memory/process/UI limits), configurable under `[sandbox]` in `config.toml`.
+
+#### ✅ CI Reliability & Test Suite Isolation
+- Fixed all 6 failing CI unit tests and eliminated parallel `DevRegistry` / `DevLifecycleGuard` / subagent-event singleton races (`1,639 / 1,639` workspace unit tests passing, `cargo clippy -- -D warnings` clean).
+
 ## [0.7.2] — 2026-12-10
 
 ### Skills-First Architecture Upgrade: Section-Level MMR Skill Compiler, Zone-1 Diet, Domain-Scoped MiniPub Teams & ACE / SkillRL Self-Distilling SkillBank

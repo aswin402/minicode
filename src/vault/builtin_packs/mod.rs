@@ -7,6 +7,7 @@ pub mod anything_suite;
 pub mod composio;
 pub mod consolidation;
 pub mod core_superpowers;
+pub mod design_craft_suite;
 pub mod diagrams_icons;
 pub mod effective_html;
 pub mod fullstack;
@@ -42,4 +43,5 @@ pub const ALL_PACK_SKILLS: &[&[BuiltinSkillDef]] = &[
     web_craft::WEB_CRAFT_PACK_SKILLS,
     jakub_interfaces::JAKUB_INTERFACES_PACK_SKILLS,
     anything_suite::ANYTHING_SUITE_PACK_SKILLS,
+    design_craft_suite::DESIGN_CRAFT_SUITE_PACK_SKILLS,
 ];
