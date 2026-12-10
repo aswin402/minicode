@@ -531,9 +531,8 @@ impl SubagentWorker {
             // Enforce domain-orthogonal context isolation for specialized MiniPub roles:
             // e.g. a `frontend` worker stays free of backend/DB rules and vice versa.
             if role_domain != "general" {
-                let skill_domain =
-                    crate::vault::compiler::canonical_domain_family(skill.category());
-                if skill_domain != "general" && skill_domain != role_domain {
+                let skill_domain = skill.domain_family();
+                if !crate::vault::compiler::domain_matches_role_family(skill_domain, role_domain) {
                     continue;
                 }
             }

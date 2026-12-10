@@ -1586,7 +1586,7 @@ mod tests {
         )
         .unwrap();
         assert!(post_plan.contains("<post_tool_skill_guidance tool=\"create_plan\">"));
-        assert!(post_plan.contains("executing-plans"));
+        assert!(post_plan.contains("planning-and-specs"));
     }
 
     #[test]

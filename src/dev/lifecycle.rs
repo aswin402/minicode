@@ -105,16 +105,24 @@ pub fn install_lifecycle_hooks() -> DevLifecycleGuard {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_lifecycle_guard_drop_is_safe() {
+    #[tokio::test]
+    async fn test_lifecycle_guard_drop_is_safe() {
+        let _global_lock = crate::dev::registry::global_dev_registry_test_lock()
+            .lock()
+            .await;
         let guard = DevLifecycleGuard;
         drop(guard);
     }
 
     #[tokio::test]
     async fn test_install_lifecycle_hooks_idempotency() {
-        let _g1 = install_lifecycle_hooks();
-        let _g2 = install_lifecycle_hooks();
+        let _global_lock = crate::dev::registry::global_dev_registry_test_lock()
+            .lock()
+            .await;
+        let g1 = install_lifecycle_hooks();
+        let g2 = install_lifecycle_hooks();
         assert!(LIFECYCLE_INITIALIZED.load(Ordering::SeqCst));
+        drop(g1);
+        drop(g2);
     }
 }

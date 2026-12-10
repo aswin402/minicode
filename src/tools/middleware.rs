@@ -256,6 +256,18 @@ impl ToolPipeline {
         Self { middlewares }
     }
 
+    /// Builds the default pipeline extended with declarative `PreToolUse`/`PostToolUse`
+    /// `[[hooks]]` from `config.toml`.
+    #[must_use]
+    pub fn with_user_hooks(user_hooks: Vec<crate::agent::user_hooks::UserHookConfig>) -> Self {
+        let mut pipeline = Self::default();
+        let mw = crate::agent::user_hooks::UserToolHookMiddleware::new(user_hooks);
+        if !mw.is_empty() {
+            pipeline.middlewares.push(Box::new(mw));
+        }
+        pipeline
+    }
+
     /// Runs all middlewares' `before` admission hooks in order, short-circuiting on the first
     /// [`AdmissionDecision::ShortCircuit`].
     pub fn run_before(

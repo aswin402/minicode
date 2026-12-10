@@ -637,20 +637,29 @@ fn test_awesome_design_md_import_normalization_and_root_design_md_discovery() {
     let ws = dir.path();
     let store = VaultStore::new(ws);
 
-    // Verify prompt matching for `awesome-readme` and `design-md`
+    // Verify prompt matching for `awesome-readme` (consolidated into `technical-writing`) and
+    // `design-md` (consolidated into `frontend-design`)
     let readme_matches = store.resolve_turn_active_skills::<&str>(
         "make the readme file way better with architecture tables and badges",
         None,
         &["README.md"],
     );
-    assert!(readme_matches.contains(&"awesome-readme".to_string()));
+    assert!(
+        readme_matches.contains(&"technical-writing".to_string()),
+        "Expected technical-writing (awesome-readme alias), got: {:?}",
+        readme_matches
+    );
 
     let design_matches = store.resolve_turn_active_skills::<&str>(
         "create a DESIGN.md design system following awesome-design-md",
         None,
         &["DESIGN.md"],
     );
-    assert!(design_matches.contains(&"design-md".to_string()));
+    assert!(
+        design_matches.contains(&"frontend-design".to_string()),
+        "Expected frontend-design (design-md alias), got: {:?}",
+        design_matches
+    );
 
     // Drop a VoltAgent/Stitch-style DESIGN.md into workspace root and verify auto-discovery
     // and YAML token preservation
@@ -1111,8 +1120,8 @@ fn test_bm25f_search_orchestrator_slate_cap_fork_and_capability_algebra() {
     // 1. Multi-term natural-language BM25F search (where substring `.contains()` previously returned 0 results)
     let nl_results = store.search_skills("async rust tokio channel cancellation");
     assert!(
-        !nl_results.is_empty() && nl_results[0].name == "rust-tokio",
-        "Expected BM25F natural-language search to rank `rust-tokio` #1, got: {:?}",
+        !nl_results.is_empty() && nl_results[0].name == "rust-engineering",
+        "Expected BM25F natural-language search to rank `rust-engineering` (rust-tokio alias) #1, got: {:?}",
         nl_results.iter().map(|s| &s.name).collect::<Vec<_>>()
     );
 

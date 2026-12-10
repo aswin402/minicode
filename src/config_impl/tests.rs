@@ -993,3 +993,40 @@ fn test_empty_provider_name_returns_clear_setup_error() {
         "Must never emit bogus '_API_KEY' placeholder for empty provider, got: {err}"
     );
 }
+
+#[test]
+fn test_declarative_hooks_and_sandbox_config_merge_from_toml() {
+    let raw_toml = r#"
+[sandbox]
+enabled = true
+seccomp = true
+deny_sensitive_home_dirs = true
+network_policy = "localhost"
+
+[[hooks]]
+name = "veto-rm"
+event = "PreToolUse"
+command = "exit 0"
+tools = ["exec_cmd"]
+timeout_ms = 3000
+on_error = "block"
+
+[[hooks]]
+name = "session-audit"
+event = "session_end"
+command = "echo done"
+"#;
+    let parsed: RawConfig = toml::from_str(raw_toml).expect("parse hooks + sandbox raw config");
+    let mut cfg = Config::default();
+    cfg.merge_raw(parsed.clone());
+    // Merging the same raw config twice must deduplicate identical hooks cleanly
+    cfg.merge_raw(parsed);
+
+    assert_eq!(cfg.hooks.len(), 2);
+    assert_eq!(cfg.hooks[0].event, crate::config::UserHookEvent::PreToolUse);
+    assert_eq!(cfg.hooks[1].event, crate::config::UserHookEvent::SessionEnd);
+    assert!(cfg.sandbox.enabled);
+    assert!(cfg.sandbox.seccomp);
+    assert!(cfg.sandbox.deny_sensitive_home_dirs);
+    assert_eq!(cfg.sandbox.network_policy, "localhost");
+}

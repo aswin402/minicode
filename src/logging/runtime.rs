@@ -40,7 +40,19 @@ impl Drop for ActiveSessionGuard {
 }
 
 /// Returns the global runtime registry directory (`~/.config/minicode/runtime`).
+///
+/// In unit/integration test harnesses (`Config::is_isolated_test_env()`), isolates runtime
+/// lockfiles under the OS temp directory so tests never mutate `~/.config/minicode/runtime`
+/// and continue passing inside read-only home sandboxes.
 pub fn runtime_dir() -> PathBuf {
+    if let Some(global_dir) = crate::config::Config::resolve_global_config_dir() {
+        return global_dir.join(RUNTIME_DIR_NAME);
+    }
+    if crate::config::Config::is_isolated_test_env() {
+        return std::env::temp_dir()
+            .join(format!("{}-test-runtime", CONFIG_DIR_NAME))
+            .join(RUNTIME_DIR_NAME);
+    }
     if let Some(config_dir) = dirs::config_dir() {
         config_dir.join(CONFIG_DIR_NAME).join(RUNTIME_DIR_NAME)
     } else {

@@ -451,14 +451,31 @@ impl VaultStore {
                             })
                             .map(|p| format!(" or `read_file(\"{}\")`", p.display()))
                             .unwrap_or_default();
+                        let section_toc: Vec<String> =
+                            crate::vault::evaluator::overlap::split_markdown_sections(body)
+                                .into_iter()
+                                .map(|s| format!("`{}`", s.heading))
+                                .take(12)
+                                .collect();
+                        let toc_line = if section_toc.len() >= 2 {
+                            format!(
+                                "\n> Available sections (load any via `vault_show(name=\"{}\", section=\"<heading>\")`): {}\n",
+                                skill.name,
+                                section_toc.join(", ")
+                            )
+                        } else {
+                            String::new()
+                        };
                         out.push_str(&format!(
-                            "## Skill `{}` ({}) [Progressive Level-2 Summary]\n_{}_{}{}\n\n{}\n\n> Full specification available on-demand via `vault_show(\"{}\")`{}.\n\n",
+                            "## Skill `{}` ({} | domain: {}) [Progressive Level-2 Summary]\n_{}_{}{}\n\n{}{}\n> Full specification available on-demand via `vault_show(\"{}\")`{}.\n\n",
                             skill.name,
                             skill.category(),
+                            skill.domain_family(),
                             skill.description,
                             bundled_line,
                             stale_line,
                             preview,
+                            toc_line,
                             skill.name,
                             path_hint
                         ));
@@ -677,7 +694,7 @@ impl VaultStore {
 
         let mut newly_inlined_names = Vec::new();
         let mut out = String::from("<auto_activated_skills>\n");
-        out.push_str("  Hermes Section-Compiled Progressive Skill Intelligence Activated:\n");
+        out.push_str("  Hermes Progressive Skill Intelligence Activated (Section-Compiled):\n");
         let section_util = crate::vault::compiler::SectionUtilityStore::load(&self.workspace_root);
         let compile_query = [prompt.unwrap_or(""), session_objective.unwrap_or("")]
             .join(" ")
@@ -978,6 +995,10 @@ impl VaultStore {
             self.active_tools.as_ref(),
             Some(&telemetry),
         );
+        let compile_query = [prompt.unwrap_or(""), session_objective.unwrap_or("")]
+            .join(" ")
+            .trim()
+            .to_string();
         let mut allowed = Vec::new();
         for cand in ranked
             .into_iter()
@@ -988,7 +1009,46 @@ impl VaultStore {
             })
             .take(2)
         {
-            for tool_name in cand.skill.frontmatter.allowed_tools {
+            // Section-scoped tool promotion for consolidated multi-section skills: when a skill
+            // records per-section `allowed_tools` and a task query is present, promote ONLY the
+            // tools belonging to the exact compiled sections so dormant sibling sections never
+            // dilute the 25-tool active surface.
+            let candidate_tools: Vec<String> =
+                if !cand.skill.frontmatter.section_allowed_tools.is_empty()
+                    && !compile_query.is_empty()
+                {
+                    let brief = crate::vault::compiler::SkillCompiler::compile_brief(
+                        &self.workspace_root,
+                        std::slice::from_ref(&cand.skill),
+                        &compile_query,
+                        crate::constants::VAULT_MAX_INLINE_SKILL_CHARS,
+                        6,
+                        None,
+                    );
+                    let mut scoped = Vec::new();
+                    for sec in &brief.selected_sections {
+                        if let Some(sec_tools) = cand
+                            .skill
+                            .frontmatter
+                            .section_allowed_tools
+                            .get(&sec.heading)
+                        {
+                            for t in sec_tools {
+                                if !scoped.contains(t) {
+                                    scoped.push(t.clone());
+                                }
+                            }
+                        }
+                    }
+                    if scoped.is_empty() {
+                        cand.skill.frontmatter.allowed_tools
+                    } else {
+                        scoped
+                    }
+                } else {
+                    cand.skill.frontmatter.allowed_tools
+                };
+            for tool_name in candidate_tools {
                 let trimmed = tool_name.trim().to_string();
                 if !trimmed.is_empty()
                     && trimmed != "*"
@@ -1104,6 +1164,7 @@ impl VaultStore {
     }
 
     /// Loads all skills in a bundle into the active project (.minicode/skills/).
+    /// Deduplicates resolved canonical skill names when a bundle contains legacy aliases.
     /// Returns (loaded_skills, failed_skills).
     pub fn load_bundle_to_project(&self, bundle_name: &str) -> Result<(Vec<String>, Vec<String>)> {
         let bundle = self.get_bundle(bundle_name).ok_or_else(|| {
@@ -1111,11 +1172,16 @@ impl VaultStore {
         })?;
 
         let mut loaded = Vec::new();
+        let mut seen_canonical = std::collections::HashSet::new();
         let mut failed = Vec::new();
 
         for skill_name in &bundle.skills {
             match self.load_to_project(skill_name) {
-                Ok(_) => loaded.push(skill_name.clone()),
+                Ok(skill) => {
+                    if seen_canonical.insert(skill.name.to_ascii_lowercase()) {
+                        loaded.push(skill.name);
+                    }
+                }
                 Err(_) => failed.push(skill_name.clone()),
             }
         }
@@ -1130,9 +1196,14 @@ impl VaultStore {
         })?;
 
         let mut unloaded = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for skill_name in &bundle.skills {
-            if self.unload_from_project(skill_name).is_ok() {
-                unloaded.push(skill_name.clone());
+            let target = crate::vault::builtin::find_builtin_skill(skill_name)
+                .map(|s| s.name)
+                .unwrap_or_else(|| skill_name.clone());
+            if seen.insert(target.to_ascii_lowercase()) && self.unload_from_project(&target).is_ok()
+            {
+                unloaded.push(target);
             }
         }
         Ok(unloaded)

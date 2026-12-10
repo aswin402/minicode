@@ -2449,6 +2449,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_await_workers_yields_immediately_on_live_steering_prompt() {
+        let _global_lock = crate::dev::registry::global_dev_registry_test_lock()
+            .lock()
+            .await;
         let temp_dir = tempfile::tempdir().unwrap();
         let pool = SubagentPool::new(temp_dir.path());
         let dev_reg = crate::dev::registry::get_global_dev_registry();

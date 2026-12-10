@@ -1,6 +1,6 @@
 use super::{
     set_active_provider_timeouts, Config, IntentConfig, McpConfig, McpServerConfig,
-    MiniPubModelChain, ModelSlot, OllamaConfig, RawBrowserConfig, ToolFilterMode,
+    MiniPubModelChain, ModelSlot, OllamaConfig, RawBrowserConfig, ToolFilterMode, UserHookConfig,
     RUNTIME_TIMEOUTS_OVERRIDDEN,
 };
 use crate::constants::env_vars;
@@ -160,6 +160,14 @@ pub struct RawLoggingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RawSandboxConfig {
+    pub enabled: Option<bool>,
+    pub seccomp: Option<bool>,
+    pub deny_sensitive_home_dirs: Option<bool>,
+    pub network_policy: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RawConfig {
     #[serde(default)]
     pub provider: RawProviderConfig,
@@ -175,6 +183,10 @@ pub struct RawConfig {
     pub git: RawGitConfig,
     #[serde(default)]
     pub browser: RawBrowserConfig,
+    #[serde(default)]
+    pub hooks: Option<Vec<UserHookConfig>>,
+    #[serde(default)]
+    pub sandbox: RawSandboxConfig,
 }
 
 impl Config {
@@ -1142,6 +1154,32 @@ impl Config {
         if let Some(dbg) = other.browser.debug_engine {
             if !dbg.trim().is_empty() {
                 self.browser.debug_engine = dbg;
+            }
+        }
+        if let Some(hooks) = other.hooks {
+            for hook in hooks {
+                if !self.hooks.iter().any(|existing| {
+                    existing.event == hook.event
+                        && existing.command == hook.command
+                        && existing.tools == hook.tools
+                }) {
+                    self.hooks.push(hook);
+                }
+            }
+        }
+        if let Some(enabled) = other.sandbox.enabled {
+            self.sandbox.enabled = enabled;
+        }
+        if let Some(seccomp) = other.sandbox.seccomp {
+            self.sandbox.seccomp = seccomp;
+        }
+        if let Some(deny) = other.sandbox.deny_sensitive_home_dirs {
+            self.sandbox.deny_sensitive_home_dirs = deny;
+        }
+        if let Some(net) = other.sandbox.network_policy {
+            let norm = net.trim().to_ascii_lowercase();
+            if matches!(norm.as_str(), "allow" | "localhost" | "deny") {
+                self.sandbox.network_policy = norm;
             }
         }
     }

@@ -2124,6 +2124,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_minitask_dispatch_lifecycle() {
+        let _global_lock = crate::dev::registry::global_dev_registry_test_lock()
+            .lock()
+            .await;
         let temp = tempdir().unwrap();
 
         // 1. Start a mock server via canonical name "minitask"
@@ -2174,6 +2177,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_minitask_workers_dispatch() {
+        let _global_lock = crate::dev::registry::global_dev_registry_test_lock()
+            .lock()
+            .await;
         let temp = tempdir().unwrap();
         let registry = get_global_dev_registry();
 

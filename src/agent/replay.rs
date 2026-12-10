@@ -181,6 +181,62 @@ pub struct EvalSuiteReport {
     pub results: Vec<CapsuleEvalResult>,
 }
 
+/// Tool-surface exposure profile compared in a [`ToolSurfaceAblationReport`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSurfaceProfile {
+    /// Default consolidated dynamic surface (10 core + ranked primary tools, capped at 25).
+    CompactDynamic,
+    /// Full catalog baseline (all registered tools exposed upfront).
+    FullCatalog,
+    /// Strict minimal core surface (10 core tools only).
+    CoreOnly,
+}
+
+impl ToolSurfaceProfile {
+    #[must_use]
+    pub const fn filter_mode(self) -> crate::config::ToolFilterMode {
+        match self {
+            Self::CompactDynamic => crate::config::ToolFilterMode::Dynamic,
+            Self::FullCatalog => crate::config::ToolFilterMode::Full,
+            Self::CoreOnly => crate::config::ToolFilterMode::CoreOnly,
+        }
+    }
+}
+
+/// Empirical tool-surface footprint + `pass@k` / `pass^k` metrics measured inside `AgentLoop`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SurfaceProfileMetrics {
+    pub profile: ToolSurfaceProfile,
+    pub mean_active_tools: f64,
+    pub max_active_tools: usize,
+    pub mean_schema_bytes: usize,
+    pub mean_schema_tokens_est: usize,
+    pub turn1_direct_recall: f64,
+    pub mean_pass_at_1: f64,
+    pub mean_pass_at_k: f64,
+    pub mean_pass_pow_k: f64,
+    pub total_tokens: usize,
+}
+
+/// Side-by-side empirical ablation comparing `CompactDynamic` (~18–25 tools) vs `FullCatalog`
+/// (219+ tools) and `CoreOnly` (10 tools) across identical [`EvalCapsule`] suites.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolSurfaceAblationReport {
+    pub timestamp: String,
+    pub capsules_evaluated: usize,
+    pub trials_per_capsule: usize,
+    pub k: usize,
+    pub compact_dynamic: SurfaceProfileMetrics,
+    pub full_catalog: SurfaceProfileMetrics,
+    pub core_only: SurfaceProfileMetrics,
+    pub active_tool_reduction_pct: f64,
+    pub schema_token_savings_pct: f64,
+    pub pass_at_k_delta_vs_full: f64,
+    pub pass_pow_k_delta_vs_full: f64,
+    pub verdict: String,
+}
+
 /// Lightweight summary of workspace eval capsules and historical journal metrics for diagnostics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkspaceEvalSummary {
@@ -1001,6 +1057,266 @@ impl ReplayHarness {
         }
         Ok(report)
     }
+
+    /// Executes an empirical `pass@k` / `pass^k` tool-surface ablation comparing
+    /// [`ToolSurfaceProfile::CompactDynamic`] (<=25 consolidated tools),
+    /// [`ToolSurfaceProfile::FullCatalog`] (all registered tools), and
+    /// [`ToolSurfaceProfile::CoreOnly`] (10 core tools) over identical [`EvalCapsule`]s.
+    ///
+    /// Wraps each trial's provider with a live schema observer so active tool counts,
+    /// serialized schema byte/token overhead, and Turn-1 direct tool recall are measured
+    /// directly from the exact `tools: &[ToolSchema]` delivered by `AgentLoop`.
+    pub async fn run_tool_surface_ablation(
+        capsules: &[EvalCapsule],
+        trials: usize,
+        k: usize,
+        base_config: Config,
+    ) -> Result<ToolSurfaceAblationReport> {
+        Self::run_tool_surface_ablation_with_provider(
+            capsules,
+            trials,
+            k,
+            base_config,
+            |capsule, _profile, _trial_idx| Box::new(capsule.tape.build_mock_provider()),
+        )
+        .await
+    }
+
+    /// Executes a tool-surface `pass@k` / `pass^k` ablation using a caller-supplied provider
+    /// factory (mock, surface-sensitive, or live LLM).
+    pub async fn run_tool_surface_ablation_with_provider<F>(
+        capsules: &[EvalCapsule],
+        trials: usize,
+        k: usize,
+        base_config: Config,
+        mut make_provider: F,
+    ) -> Result<ToolSurfaceAblationReport>
+    where
+        F: FnMut(&EvalCapsule, ToolSurfaceProfile, usize) -> Box<dyn Provider>,
+    {
+        let n_trials = trials.max(1);
+        let k_eff = k.clamp(1, n_trials);
+
+        let compact_dynamic = Self::evaluate_surface_profile(
+            capsules,
+            ToolSurfaceProfile::CompactDynamic,
+            n_trials,
+            k_eff,
+            &base_config,
+            &mut make_provider,
+        )
+        .await?;
+        let full_catalog = Self::evaluate_surface_profile(
+            capsules,
+            ToolSurfaceProfile::FullCatalog,
+            n_trials,
+            k_eff,
+            &base_config,
+            &mut make_provider,
+        )
+        .await?;
+        let core_only = Self::evaluate_surface_profile(
+            capsules,
+            ToolSurfaceProfile::CoreOnly,
+            n_trials,
+            k_eff,
+            &base_config,
+            &mut make_provider,
+        )
+        .await?;
+
+        let active_tool_reduction_pct = if full_catalog.mean_active_tools > 0.0 {
+            round3(
+                (1.0 - (compact_dynamic.mean_active_tools / full_catalog.mean_active_tools))
+                    * 100.0,
+            )
+        } else {
+            0.0
+        };
+        let schema_token_savings_pct = if full_catalog.mean_schema_tokens_est > 0 {
+            round3(
+                (1.0 - (compact_dynamic.mean_schema_tokens_est as f64
+                    / full_catalog.mean_schema_tokens_est as f64))
+                    * 100.0,
+            )
+        } else {
+            0.0
+        };
+        let pass_at_k_delta_vs_full =
+            round3(compact_dynamic.mean_pass_at_k - full_catalog.mean_pass_at_k);
+        let pass_pow_k_delta_vs_full =
+            round3(compact_dynamic.mean_pass_pow_k - full_catalog.mean_pass_pow_k);
+
+        let verdict = if pass_at_k_delta_vs_full > 0.01 || pass_pow_k_delta_vs_full > 0.01 {
+            "compact_superior".to_string()
+        } else if pass_at_k_delta_vs_full >= -0.01 && schema_token_savings_pct >= 50.0 {
+            "compact_parity_lower_cost".to_string()
+        } else {
+            "compact_regression".to_string()
+        };
+
+        Ok(ToolSurfaceAblationReport {
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            capsules_evaluated: capsules.len(),
+            trials_per_capsule: n_trials,
+            k: k_eff,
+            compact_dynamic,
+            full_catalog,
+            core_only,
+            active_tool_reduction_pct,
+            schema_token_savings_pct,
+            pass_at_k_delta_vs_full,
+            pass_pow_k_delta_vs_full,
+            verdict,
+        })
+    }
+
+    async fn evaluate_surface_profile<F>(
+        capsules: &[EvalCapsule],
+        profile: ToolSurfaceProfile,
+        n_trials: usize,
+        k_eff: usize,
+        base_config: &Config,
+        make_provider: &mut F,
+    ) -> Result<SurfaceProfileMetrics>
+    where
+        F: FnMut(&EvalCapsule, ToolSurfaceProfile, usize) -> Box<dyn Provider>,
+    {
+        let mut cfg = base_config.clone();
+        cfg.agent.tool_mode = profile.filter_mode();
+
+        let telemetry = std::sync::Arc::new(std::sync::Mutex::new(SurfaceTelemetryAcc::default()));
+        let mut results = Vec::with_capacity(capsules.len());
+        let mut total_tokens = 0usize;
+        let mut required_hits = 0usize;
+        let mut required_total = 0usize;
+
+        for capsule in capsules {
+            let expected_turn1_tools: Vec<String> = capsule
+                .tape
+                .turns
+                .first()
+                .map(|t| t.tool_calls.iter().map(|c| c.name.clone()).collect())
+                .unwrap_or_default();
+
+            let trial_turn1_names = std::sync::Arc::new(std::sync::Mutex::new(None::<Vec<String>>));
+            let res = Self::run_capsule_with_provider(
+                capsule,
+                n_trials,
+                k_eff,
+                cfg.clone(),
+                |trial_idx| {
+                    let inner = make_provider(capsule, profile, trial_idx);
+                    Box::new(SurfaceObservingProvider {
+                        inner,
+                        acc: std::sync::Arc::clone(&telemetry),
+                        first_turn_names: std::sync::Arc::clone(&trial_turn1_names),
+                    })
+                },
+            )
+            .await?;
+
+            if let Ok(guard) = trial_turn1_names.lock() {
+                if let Some(ref observed_active) = *guard {
+                    for req in &expected_turn1_tools {
+                        required_total += 1;
+                        if observed_active.iter().any(|a| a == req) {
+                            required_hits += 1;
+                        }
+                    }
+                }
+            }
+
+            total_tokens =
+                total_tokens.saturating_add(res.trials.iter().map(|t| t.tokens_used).sum());
+            results.push(res);
+        }
+
+        let acc = telemetry.lock().map(|g| g.clone()).unwrap_or_default();
+        let samples = acc.samples.max(1);
+        let mean_active_tools = round3(acc.total_active_tools as f64 / samples as f64);
+        let mean_schema_bytes = acc.total_schema_bytes / samples;
+        let mean_schema_tokens_est = mean_schema_bytes / 4;
+        let turn1_direct_recall = if required_total == 0 {
+            1.0
+        } else {
+            round3(required_hits as f64 / required_total as f64)
+        };
+
+        let (mean_pass_at_1, mean_pass_at_k, mean_pass_pow_k) = if results.is_empty() {
+            (0.0, 0.0, 0.0)
+        } else {
+            let n = results.len() as f64;
+            (
+                round3(results.iter().map(|r| r.pass_at_1).sum::<f64>() / n),
+                round3(results.iter().map(|r| r.pass_at_k).sum::<f64>() / n),
+                round3(results.iter().map(|r| r.pass_pow_k).sum::<f64>() / n),
+            )
+        };
+
+        Ok(SurfaceProfileMetrics {
+            profile,
+            mean_active_tools,
+            max_active_tools: acc.max_active_tools,
+            mean_schema_bytes,
+            mean_schema_tokens_est,
+            turn1_direct_recall,
+            mean_pass_at_1,
+            mean_pass_at_k,
+            mean_pass_pow_k,
+            total_tokens,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct SurfaceTelemetryAcc {
+    samples: usize,
+    total_active_tools: usize,
+    max_active_tools: usize,
+    total_schema_bytes: usize,
+}
+
+/// Transparent provider wrapper observing the exact `tools: &[ToolSchema]` delivered by `AgentLoop`.
+struct SurfaceObservingProvider {
+    inner: Box<dyn Provider>,
+    acc: std::sync::Arc<std::sync::Mutex<SurfaceTelemetryAcc>>,
+    first_turn_names: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
+}
+
+#[async_trait::async_trait]
+impl Provider for SurfaceObservingProvider {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn default_model(&self) -> &str {
+        self.inner.default_model()
+    }
+
+    async fn stream_completion(
+        &self,
+        messages: &[crate::agent::types::Message],
+        tools: &[crate::agent::provider::ToolSchema],
+        options: &crate::agent::provider::CompletionOptions,
+    ) -> Result<crate::agent::provider::ChunkStream> {
+        let bytes: usize = tools
+            .iter()
+            .map(|s| serde_json::to_string(s).map_or(0, |j| j.len()))
+            .sum();
+        if let Ok(mut guard) = self.acc.lock() {
+            guard.samples += 1;
+            guard.total_active_tools = guard.total_active_tools.saturating_add(tools.len());
+            guard.max_active_tools = guard.max_active_tools.max(tools.len());
+            guard.total_schema_bytes = guard.total_schema_bytes.saturating_add(bytes);
+        }
+        if let Ok(mut names_guard) = self.first_turn_names.lock() {
+            if names_guard.is_none() {
+                *names_guard = Some(tools.iter().map(|t| t.name.clone()).collect());
+            }
+        }
+        self.inner.stream_completion(messages, tools, options).await
+    }
 }
 
 fn evaluate_assertions(
@@ -1443,5 +1759,91 @@ mod tests {
         assert_eq!(regressions.len(), 2);
         assert!(regressions.iter().any(|r| r.metric == "pass@k"));
         assert!(regressions.iter().any(|r| r.metric == "pass^k"));
+    }
+
+    #[tokio::test]
+    async fn test_tool_surface_pass_at_k_ablation_compact_vs_full() {
+        let mut tape_git = SessionTape::new("git_status_capsule", "mock-ablation");
+        tape_git.add_turn(
+            1,
+            "check git status and inspect git diff".to_string(),
+            "Checked git status.".to_string(),
+            vec![RecordedToolCall {
+                id: "call_git_1".to_string(),
+                name: "git_status".to_string(),
+                arguments: serde_json::json!({}),
+                output: String::new(),
+                success: true,
+            }],
+        );
+        let capsule_git = EvalCapsule {
+            id: "ablation-git-v1".to_string(),
+            description: "Git status prompt verifying compact dynamic surface recall".to_string(),
+            setup_files: BTreeMap::new(),
+            tape: tape_git,
+            assertions: vec![EvalAssertion::ToolUsed {
+                name: "git_status".to_string(),
+            }],
+        };
+
+        let mut tape_file = SessionTape::new("write_file_capsule", "mock-ablation");
+        tape_file.add_turn(
+            1,
+            "write hello.txt with ablation ok".to_string(),
+            "Wrote hello.txt.".to_string(),
+            vec![RecordedToolCall {
+                id: "call_file_1".to_string(),
+                name: "write_file".to_string(),
+                arguments: serde_json::json!({
+                    "path": "hello.txt",
+                    "content": "ablation ok\n"
+                }),
+                output: String::new(),
+                success: true,
+            }],
+        );
+        let capsule_file = EvalCapsule {
+            id: "ablation-write-v1".to_string(),
+            description: "Core write_file prompt comparing CompactDynamic vs FullCatalog"
+                .to_string(),
+            setup_files: BTreeMap::new(),
+            tape: tape_file,
+            assertions: vec![EvalAssertion::FileContains {
+                path: "hello.txt".to_string(),
+                needle: "ablation ok".to_string(),
+            }],
+        };
+
+        let report = ReplayHarness::run_tool_surface_ablation(
+            &[capsule_git, capsule_file],
+            2,
+            2,
+            Config::default(),
+        )
+        .await
+        .expect("run_tool_surface_ablation");
+
+        assert_eq!(report.capsules_evaluated, 2);
+        assert!(
+            report.compact_dynamic.max_active_tools
+                <= crate::tools::category::DEFAULT_DYNAMIC_TOOL_BUDGET,
+            "CompactDynamic must stay within {} active tools, got {}",
+            crate::tools::category::DEFAULT_DYNAMIC_TOOL_BUDGET,
+            report.compact_dynamic.max_active_tools
+        );
+        assert!(
+            report.full_catalog.mean_active_tools >= 150.0,
+            "FullCatalog baseline must reflect full tool catalog, got {}",
+            report.full_catalog.mean_active_tools
+        );
+        assert!(
+            report.schema_token_savings_pct >= 75.0,
+            "Expected >=75% schema token savings, got {}%",
+            report.schema_token_savings_pct
+        );
+        assert_eq!(report.compact_dynamic.turn1_direct_recall, 1.0);
+        assert_eq!(report.compact_dynamic.mean_pass_at_k, 1.0);
+        assert_eq!(report.compact_dynamic.mean_pass_pow_k, 1.0);
+        assert_eq!(report.verdict, "compact_parity_lower_cost");
     }
 }

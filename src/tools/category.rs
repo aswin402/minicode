@@ -27,6 +27,11 @@ pub enum ToolCategory {
     Vault,
 }
 
+/// Target ceiling for default agent-facing schemas assembled automatically on Turn 1 in
+/// `ToolFilterMode::Dynamic` (10 core tools + ranked primary tools from detected categories),
+/// keeping prompt dilution minimal while preserving all 219 internal engines behind `activate_tools`.
+pub const DEFAULT_DYNAMIC_TOOL_BUDGET: usize = 25;
+
 impl ToolCategory {
     #[allow(non_upper_case_globals, dead_code)]
     pub const Power: ToolCategory = ToolCategory::MiniPower;
@@ -81,6 +86,76 @@ impl ToolCategory {
             Self::Dev => "Unified task manager, process vault, development servers & daemons (minitask)",
             Self::Vault => "MiniVault multi-tier agent skills warehouse, SkillSpector security scanner, SkillEvaluator quality/overlap/lift auditor, SkillOpt-Sleep consolidator, Skill Seeker & cross-agent exporter, bundles & lifecycle (vault_search, vault_show, vault_scan, vault_eval, vault_sleep, vault_seek, vault_export, vault_load, vault_unload, vault_create, vault_update, vault_delete, vault_import_url, vault_bundle_list, vault_bundle_load, vault_bundle_create)",
         }
+    }
+
+    /// Returns the curated, high-signal primary tools exposed automatically when this category
+    /// is intent-detected in `ToolFilterMode::Dynamic`. All remaining tools in the category
+    /// remain registered in `ToolRegistry` and can be activated via `activate_tools` or called directly.
+    #[must_use]
+    pub fn primary_tool_names(&self) -> &'static [&'static str] {
+        match self {
+            Self::Files => &[
+                "read_file",
+                "patch_file",
+                "write_file",
+                "replace_in_files",
+                "batch_read",
+            ],
+            Self::Exec => &["exec_cmd", "sandbox_exec"],
+            Self::Search => &[
+                "grep_search",
+                "locate_symbol",
+                "file_search",
+                "hybrid_search",
+                "ast_query",
+            ],
+            Self::Git => &["git_status", "git_diff", "git_commit", "git_log"],
+            Self::Web => &[
+                "search_web",
+                "webfetch",
+                "browser_navigate",
+                "browser_interact",
+                "browser_screenshot",
+            ],
+            Self::MiniKit => &["kit_stack_add", "kit_stack_list", "kit_add", "kit_sync"],
+            Self::Codegraph => &["code_explore", "graph_query", "code_impact", "diff_impact"],
+            Self::Agent => &[
+                "delegate_task",
+                "execute_task_dag",
+                "manage_subagents",
+                "fanout_subagents",
+            ],
+            Self::Memory => &[
+                "create_plan",
+                "update_progress",
+                "archive_plan",
+                "record_decision",
+                "project_brain",
+                "context_fs",
+            ],
+            Self::MiniPower => &[
+                "power_verify",
+                "power_plan",
+                "power_review",
+                "power_diagnose",
+                "power_brainstorm",
+            ],
+            Self::Blocks => &[
+                "block_search",
+                "block_get",
+                "block_palettes",
+                "design_system",
+                "design_audit",
+            ],
+            Self::Dev => &["minitask"],
+            Self::Vault => &["vault_search", "vault_show", "vault_load", "vault_eval"],
+        }
+    }
+
+    /// Returns `true` if `tool_name` is part of this category's consolidated primary tool surface.
+    #[must_use]
+    pub fn is_primary_tool(&self, tool_name: &str) -> bool {
+        self.primary_tool_names().contains(&tool_name)
     }
 
     /// Returns the complete list of tool schemas belonging to this category.
@@ -474,6 +549,30 @@ pub fn assemble_active_tools_full(
     dynamic_mcp_servers: &HashSet<String>,
     dynamic_tool_names: &HashSet<String>,
 ) -> Vec<ToolSchema> {
+    assemble_active_tools_budgeted(
+        mode,
+        user_prompt,
+        dynamic_categories,
+        mcp_tools_by_server,
+        dynamic_mcp_servers,
+        dynamic_tool_names,
+        &[],
+    )
+}
+
+/// Assembles active schemas with strict distinction between:
+/// - `dynamic_tool_names`: explicitly selected tools (`activate_tools(select:...)`) that are ALWAYS exposed, and
+/// - `auto_promoted_tools`: opportunistic skill/liveness tool promotions bounded inside
+///   `DEFAULT_DYNAMIC_TOOL_BUDGET` (~18–25 active tools) in `ToolFilterMode::Dynamic`.
+pub fn assemble_active_tools_budgeted(
+    mode: crate::config::ToolFilterMode,
+    user_prompt: &str,
+    dynamic_categories: &HashSet<ToolCategory>,
+    mcp_tools_by_server: &std::collections::HashMap<String, Vec<ToolSchema>>,
+    dynamic_mcp_servers: &HashSet<String>,
+    dynamic_tool_names: &HashSet<String>,
+    auto_promoted_tools: &[String],
+) -> Vec<ToolSchema> {
     let mcp_server_info: Vec<(&str, usize)> = mcp_tools_by_server
         .iter()
         .map(|(k, v)| (k.as_str(), v.len()))
@@ -510,17 +609,19 @@ pub fn assemble_active_tools_full(
             let mut included_names: HashSet<String> =
                 schemas.iter().map(|s| s.name.clone()).collect();
 
-            // 1. Detect native categories from prompt intent
-            let detected =
-                crate::context::search::intent_filter::IntentClassifier::detect(user_prompt);
+            // 1. Detect native categories from prompt intent in descending BM25F confidence order
+            let mut detected_ranked =
+                crate::context::search::intent_filter::IntentClassifier::detect_ranked(user_prompt);
 
-            // Merge detected intent + explicitly activated categories
-            let mut active_cats = dynamic_categories.clone();
-            active_cats.extend(detected);
+            // Explicit categories activated via `activate_tools` or swarm mode unlock the
+            // category's full standard schema set; auto-detected intent categories and runtime
+            // liveness promotions expose ONLY their consolidated primary tool surface within
+            // `DEFAULT_DYNAMIC_TOOL_BUDGET` (~18–25 razor-sharp tools) to eliminate prompt dilution.
+            let explicit_cats = dynamic_categories.clone();
 
             // Automatic Liveness Promotion:
             // If background tasks or a live browser session are running (and the user is not asking a
-            // conversational meta-introspection question), ensure Dev and Web tools are available.
+            // conversational meta-introspection question), promote Dev/Web cleanly within budget.
             let is_meta =
                 crate::context::search::intent_filter::IntentClassifier::is_meta_introspection_query(
                     user_prompt,
@@ -530,23 +631,34 @@ pub fn assemble_active_tools_full(
             let browser_active =
                 crate::tools::browser::BrowserManager::is_live_engine_running_sync();
             if !is_meta && (active_task_count > 0 || browser_active) {
-                active_cats.insert(ToolCategory::Dev);
-                if browser_active {
-                    active_cats.insert(ToolCategory::Web);
+                if !explicit_cats.contains(&ToolCategory::Dev)
+                    && !detected_ranked.contains(&ToolCategory::Dev)
+                {
+                    detected_ranked.push(ToolCategory::Dev);
+                }
+                if browser_active
+                    && !explicit_cats.contains(&ToolCategory::Web)
+                    && !detected_ranked.contains(&ToolCategory::Web)
+                {
+                    detected_ranked.push(ToolCategory::Web);
                 }
             }
 
             // Swarm Worker Promotion:
-            // If running inside a swarm worker process, ensure Agent tools (send_worker_message)
-            // are unconditionally available for inter-worker coordination.
+            // If running inside a swarm worker process, promote inter-worker messaging tools
+            // (`send_worker_message`, `read_worker_messages`) cleanly within budget instead of
+            // dumping all 17 `Agent` schemas into the worker's prompt.
+            let mut swarm_worker_tools: Vec<&'static str> = Vec::new();
             if std::env::var("MINICODE_SWARM_DIR")
-                .map(|s| !s.trim().is_empty())
+                .map(|s| !s.trim().is_empty() && std::path::Path::new(s.trim()).is_dir())
                 .unwrap_or(false)
             {
-                active_cats.insert(ToolCategory::Agent);
+                swarm_worker_tools.push("send_worker_message");
+                swarm_worker_tools.push("read_worker_messages");
             }
 
-            for cat in &active_cats {
+            // 1a. Explicitly activated categories (full standard surface; Web still defers auxiliary wrappers)
+            for cat in &explicit_cats {
                 for schema in cat.get_schemas() {
                     if *cat == ToolCategory::Web
                         && registry::web_tools::is_deferred_auxiliary_web_tool(&schema.name)
@@ -566,10 +678,84 @@ pub fn assemble_active_tools_full(
                     }
                 }
             }
-            if active_cats.contains(&ToolCategory::Codegraph) {
+            if explicit_cats.contains(&ToolCategory::Codegraph) {
                 for schema in registry::context_tools::graph::get_schemas() {
                     if included_names.insert(schema.name.clone()) {
                         schemas.push(schema);
+                    }
+                }
+            }
+
+            // 1b. High-priority workspace/plan-lifecycle auto-promotions (first up to 5 slots, e.g.
+            //     `archive_plan`, `power_verify`, `power_review`, `kit_stack_add`, `project_brain`)
+            //     so active-plan closeout tools are never crowded out by lower-ranked categories.
+            let mut all_catalog_cache: Option<Vec<ToolSchema>> = None;
+            let (priority_auto, tail_auto) = if auto_promoted_tools.len() > 5 {
+                auto_promoted_tools.split_at(5)
+            } else {
+                (auto_promoted_tools, &[][..])
+            };
+            if !priority_auto.is_empty() || !swarm_worker_tools.is_empty() {
+                let catalog = all_catalog_cache
+                    .get_or_insert_with(|| collect_all_schemas(mcp_tools_by_server));
+                for &swarm_tool in &swarm_worker_tools {
+                    if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
+                        break;
+                    }
+                    if included_names.contains(swarm_tool) {
+                        continue;
+                    }
+                    if let Some(schema) = catalog.iter().find(|s| s.name == swarm_tool) {
+                        included_names.insert(schema.name.clone());
+                        schemas.push(
+                            crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
+                                schema, 260, 120,
+                            ),
+                        );
+                    }
+                }
+                for auto_name in priority_auto {
+                    if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
+                        break;
+                    }
+                    if included_names.contains(auto_name) {
+                        continue;
+                    }
+                    if let Some(schema) = catalog.iter().find(|s| &s.name == auto_name) {
+                        included_names.insert(schema.name.clone());
+                        schemas.push(
+                            crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
+                                schema, 260, 120,
+                            ),
+                        );
+                    }
+                }
+            }
+
+            // 1c. Auto-detected intent categories: primary tools only, ordered by confidence,
+            //     strictly bounded by `DEFAULT_DYNAMIC_TOOL_BUDGET` (~18–25 tools).
+            for cat in detected_ranked {
+                if explicit_cats.contains(&cat) {
+                    continue;
+                }
+                if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
+                    break;
+                }
+                let cat_schemas = cat.get_schemas();
+                for &primary_name in cat.primary_tool_names() {
+                    if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
+                        break;
+                    }
+                    if included_names.contains(primary_name) {
+                        continue;
+                    }
+                    if let Some(schema) = cat_schemas.iter().find(|s| s.name == primary_name) {
+                        included_names.insert(schema.name.clone());
+                        schemas.push(
+                            crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
+                                schema, 260, 120,
+                            ),
+                        );
                     }
                 }
             }
@@ -611,12 +797,34 @@ pub fn assemble_active_tools_full(
             }
 
             // 3. Individually activated tools (via `select:<tool>` or keyword search in `activate_tools`)
-            if !dynamic_tool_names.is_empty() {
-                for schema in collect_all_schemas(mcp_tools_by_server) {
-                    if dynamic_tool_names.contains(&schema.name)
-                        && included_names.insert(schema.name.clone())
-                    {
-                        schemas.push(schema);
+            if !dynamic_tool_names.is_empty() || !tail_auto.is_empty() {
+                let all_catalog = all_catalog_cache
+                    .get_or_insert_with(|| collect_all_schemas(mcp_tools_by_server));
+                if !dynamic_tool_names.is_empty() {
+                    for schema in all_catalog.iter() {
+                        if dynamic_tool_names.contains(&schema.name)
+                            && included_names.insert(schema.name.clone())
+                        {
+                            schemas.push(schema.clone());
+                        }
+                    }
+                }
+                // 4. Remaining opportunistic skill auto-promotions strictly bounded within
+                //    `DEFAULT_DYNAMIC_TOOL_BUDGET` (25 tools) so turn-1 prompt surface stays sharp.
+                for auto_name in tail_auto {
+                    if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
+                        break;
+                    }
+                    if included_names.contains(auto_name) {
+                        continue;
+                    }
+                    if let Some(schema) = all_catalog.iter().find(|s| &s.name == auto_name) {
+                        included_names.insert(schema.name.clone());
+                        schemas.push(
+                            crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
+                                schema, 260, 120,
+                            ),
+                        );
                     }
                 }
             }
@@ -753,6 +961,14 @@ mod tests {
         }
 
         for cat in ToolCategory::ALL {
+            for &primary in cat.primary_tool_names() {
+                assert!(
+                    valid_tools.contains(primary),
+                    "ToolCategory::{:?} primary_tool_names() references unregistered tool '{}'",
+                    cat,
+                    primary
+                );
+            }
             let desc = cat.description();
             if let (Some(open), Some(close)) = (desc.rfind('('), desc.rfind(')')) {
                 for raw in desc[open + 1..close].split(',') {
@@ -832,5 +1048,69 @@ mod tests {
             dyn_web_only_bytes * 100 < raw_web_bytes * 72,
             "Expected >=28% Web schema byte reduction in Dynamic mode (got {dyn_web_only_bytes} vs {raw_web_bytes})"
         );
+    }
+
+    #[test]
+    fn test_default_dynamic_tool_surface_consolidation_stays_within_budget() {
+        let empty_cats = HashSet::new();
+        let full_tools = assemble_active_tools(
+            crate::config::ToolFilterMode::Full,
+            "implement user authentication feature with tests",
+            &empty_cats,
+        );
+        let full_bytes: usize = full_tools
+            .iter()
+            .map(|s| serde_json::to_string(s).unwrap().len())
+            .sum();
+
+        for (prompt, must_contain) in [
+            (
+                "create a modern landing page with a pricing table in dark mode",
+                vec!["read_file", "block_search", "kit_stack_add"],
+            ),
+            (
+                "implement user authentication feature with tests",
+                vec!["read_file", "exec_cmd", "power_verify", "context_fs"],
+            ),
+            (
+                "analyze the blast radius of changing this function",
+                vec!["read_file", "code_impact", "graph_query"],
+            ),
+            (
+                "commit changes to git main branch",
+                vec!["read_file", "git_commit", "git_status"],
+            ),
+        ] {
+            let active =
+                assemble_active_tools(crate::config::ToolFilterMode::Dynamic, prompt, &empty_cats);
+            assert!(
+                active.len() <= DEFAULT_DYNAMIC_TOOL_BUDGET,
+                "Prompt {:?} exceeded consolidated tool surface budget ({} > {})",
+                prompt,
+                active.len(),
+                DEFAULT_DYNAMIC_TOOL_BUDGET
+            );
+            let names: Vec<&str> = active.iter().map(|s| s.name.as_str()).collect();
+            for req in must_contain {
+                assert!(
+                    names.contains(&req),
+                    "Consolidated dynamic surface for {:?} missing primary tool '{}'; got {:?}",
+                    prompt,
+                    req,
+                    names
+                );
+            }
+            let active_bytes: usize = active
+                .iter()
+                .map(|s| serde_json::to_string(s).unwrap().len())
+                .sum();
+            assert!(
+                active_bytes * 100 < full_bytes * 25,
+                "Expected >=75% schema byte reduction for {:?} (got {} vs {})",
+                prompt,
+                active_bytes,
+                full_bytes
+            );
+        }
     }
 }

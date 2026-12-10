@@ -5023,7 +5023,7 @@ fn test_minitest7_scaffold_smoke_substep_does_not_freeze_plan_progression() {
     wm2.update_progress("1", "completed").unwrap();
     fs::write(
         temp_dir2.join("src/index.css"),
-        "@import \"tailwindcss\";\n",
+        "@import \"tailwindcss\";\n@theme {\n  --color-brand: #6366f1;\n}\n",
     )
     .unwrap();
     let r_cross = wm2.reconcile_workspace_tasks(&["src/index.css".to_string()]);

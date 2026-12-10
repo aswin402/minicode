@@ -178,10 +178,14 @@ impl AgentLoop {
 
         crate::context::budget::donut::set_active_context_limit(compactor.model_token_limit());
 
+        let has_pre_tool_user_hooks = config
+            .hooks
+            .iter()
+            .any(|h| h.enabled && h.event == crate::agent::user_hooks::UserHookEvent::PreToolUse);
         let speculative_executor = crate::agent::speculative::SpeculativeExecutor::new(
             workspace_root.to_path_buf(),
             config.agent.max_parallel_tools,
-            config.agent.speculative_execution,
+            config.agent.speculative_execution && !has_pre_tool_user_hooks,
             config.agent.parallel_tools,
         );
 
@@ -210,7 +214,11 @@ impl AgentLoop {
         );
         crate::context::budget::economy::MiniEconomy::set_active_session_id(&session_id);
 
-        let lifecycle_bus = crate::agent::lifecycle::LifecycleBus::with_defaults();
+        let lifecycle_bus = crate::agent::lifecycle::LifecycleBus::with_defaults_and_user_hooks(
+            config.hooks.clone(),
+        );
+        let tool_pipeline =
+            crate::tools::middleware::ToolPipeline::with_user_hooks(config.hooks.clone());
         lifecycle_bus.emit(&crate::agent::lifecycle::LifecycleEvent::SessionStart {
             workspace_root,
             session_id: &session_id,
@@ -225,7 +233,7 @@ impl AgentLoop {
             session_persisted,
             backup_manager: BackupManager::new(workspace_root),
             mcp_client,
-            tool_pipeline: crate::tools::middleware::ToolPipeline::default(),
+            tool_pipeline,
             lifecycle_bus,
             messages: Vec::new(),
             current_turn_id: 0,
@@ -328,10 +336,15 @@ impl AgentLoop {
             if let Some(pool) = crate::agent::subagent::try_get_global_subagent_pool() {
                 pool.kill_all().await;
             }
-            let _ = dev_reg.stop_active_non_daemon_tasks().await;
+            let _ = dev_reg
+                .stop_active_non_daemon_tasks_for_workspace(&self.workspace_root)
+                .await;
         }
         let stopped = dev_reg
-            .cleanup_after_turn_completion(preserve_persistent_preview)
+            .cleanup_after_turn_completion_for_workspace(
+                &self.workspace_root,
+                preserve_persistent_preview,
+            )
             .await;
         if stopped > 0 {
             tracing::info!(
@@ -694,26 +707,12 @@ impl AgentLoop {
             &mut self.session_tool_order,
             &mut tools,
         );
-        let tool_registry_telemetry =
-            crate::tools::category::format_tool_registry_telemetry_block_with_detail(
-                &tools,
-                &mcp_tools_by_server,
-                prompt_signal.has_actionable_task_intent() || prompt_signal.is_meta_query,
-            );
         if !prompt_signal.has_actionable_task_intent() && !prompt_signal.is_meta_query {
             // Only clear Zone-0 tools when no KV-cached prefix exists yet; clearing Zone 0 on a
             // cached multi-turn session would invalidate hundreds of thousands of cached tokens.
             if self.kv_watermark_idx == 0 {
                 tools.clear();
             }
-        } else if prompt_signal.has_actionable_task_intent() {
-            // Accrue active tool names monotonically across the session so follow-up prompts
-            // ("continue", "ok go on", "fix that") never drop previously cached Zone-0 schemas.
-            for t in &tools {
-                active_tool_names.insert(t.name.clone());
-            }
-            self.session_active_tool_names
-                .clone_from(&active_tool_names);
         }
 
         // Autonomous State-Driven Context Enrichment + Stateful Session Skill Harness
@@ -774,27 +773,23 @@ impl AgentLoop {
             for s in &newly_inlined_skills {
                 self.session_active_skills.insert(s.clone());
             }
-            // Promote `allowed_tools` of newly activated turn skills when the prompt introduces
-            // substantive task intent (skipping bare "continue" nudges so baseline stays lean).
+            // Refresh active tools cleanly when new turn skills activated so their primary
+            // `allowed_tools` enter via `auto_promoted_tools` inside `DEFAULT_DYNAMIC_TOOL_BUDGET`
+            // without overflowing the consolidated turn-1 tool surface.
             if prompt_signal.has_substantive_goal_intent() {
-                let mut promoted_tools = false;
-                for allowed_tool in crate::vault::store::VaultStore::new(&self.workspace_root)
-                    .collect_allowed_tools_for_skill_names(&newly_inlined_skills)
-                {
-                    if active_tool_names.insert(allowed_tool) {
-                        promoted_tools = true;
-                    }
-                }
-                if promoted_tools {
-                    self.session_active_tool_names
-                        .clone_from(&active_tool_names);
-                    let rebuilt = self.rebuild_active_tools(
-                        user_prompt,
-                        &active_categories,
-                        &mcp_tools_by_server,
-                        &active_mcp_servers,
-                        &active_tool_names,
-                    );
+                let rebuilt = self.rebuild_active_tools(
+                    user_prompt,
+                    &active_categories,
+                    &mcp_tools_by_server,
+                    &active_mcp_servers,
+                    &active_tool_names,
+                );
+                if self.kv_watermark_idx == 0 {
+                    // No LLM request has established a Zone-0 KV cache yet, so replace cleanly
+                    // rather than append-only unioning with the provisional pre-skill set.
+                    tools = rebuilt;
+                    self.session_tool_order = tools.iter().map(|t| t.name.clone()).collect();
+                } else {
                     let (merged, changed, _) =
                         crate::context::budget::prefix_cache::append_only_merge_tools(
                             &tools, rebuilt,
@@ -806,6 +801,22 @@ impl AgentLoop {
                 }
             }
         }
+        if prompt_signal.has_actionable_task_intent() {
+            // Accrue active tool names monotonically across the session AFTER Turn-1 skill
+            // enrichment has finalized `tools`, so follow-up prompts ("continue", "ok go on",
+            // "fix that") never drop previously cached Zone-0 schemas.
+            for t in &tools {
+                active_tool_names.insert(t.name.clone());
+            }
+            self.session_active_tool_names
+                .clone_from(&active_tool_names);
+        }
+        let tool_registry_telemetry =
+            crate::tools::category::format_tool_registry_telemetry_block_with_detail(
+                &tools,
+                &mcp_tools_by_server,
+                prompt_signal.has_actionable_task_intent() || prompt_signal.is_meta_query,
+            );
 
         let session_skills_pin = if prompt_signal.has_actionable_task_intent()
             && !prior_dynamic_session_skills.is_empty()
@@ -1808,25 +1819,80 @@ impl AgentLoop {
                                 2000,
                             );
 
-                            let parallel_fut = self
-                                .speculative_executor
-                                .execute_parallel_stage_with_backup(
-                                    &parallel_calls,
-                                    turn_id,
-                                    Some(&self.backup_manager),
-                                );
-                            let parallel_results = if let Some(cancel) = &cancel_token {
-                                tokio::select! {
-                                    _ = cancel.cancelled() => {
-                                        was_cancelled = true;
-                                        self.speculative_executor.cancel_all().await;
-                                        break;
+                            // Pre-execution user & admission hook gate for parallel tool batch:
+                            // short-circuited calls never spawn and keep their exact result slot.
+                            let mut allowed_indices: Vec<usize> =
+                                Vec::with_capacity(parallel_calls.len());
+                            let mut allowed_calls: Vec<ToolCall> =
+                                Vec::with_capacity(parallel_calls.len());
+                            let mut pre_blocked: HashMap<usize, crate::agent::types::ToolResult> =
+                                HashMap::new();
+                            for (idx, call) in parallel_calls.iter().enumerate() {
+                                match self.tool_pipeline.run_before(
+                                    &call.id,
+                                    &call.name,
+                                    &self.workspace_root,
+                                    &call.arguments,
+                                ) {
+                                    crate::tools::middleware::AdmissionDecision::Allow => {
+                                        allowed_indices.push(idx);
+                                        allowed_calls.push(call.clone());
                                     }
-                                    res = parallel_fut => res,
+                                    crate::tools::middleware::AdmissionDecision::ShortCircuit(
+                                        short_res,
+                                    ) => {
+                                        pre_blocked.insert(idx, short_res);
+                                    }
                                 }
+                            }
+
+                            let allowed_results = if allowed_calls.is_empty() {
+                                Vec::new()
                             } else {
-                                parallel_fut.await
+                                let parallel_fut = self
+                                    .speculative_executor
+                                    .execute_parallel_stage_with_backup(
+                                        &allowed_calls,
+                                        turn_id,
+                                        Some(&self.backup_manager),
+                                    );
+                                if let Some(cancel) = &cancel_token {
+                                    tokio::select! {
+                                        _ = cancel.cancelled() => {
+                                            was_cancelled = true;
+                                            self.speculative_executor.cancel_all().await;
+                                            break;
+                                        }
+                                        res = parallel_fut => res,
+                                    }
+                                } else {
+                                    parallel_fut.await
+                                }
                             };
+                            let mut parallel_results: Vec<Option<crate::agent::types::ToolResult>> =
+                                vec![None; parallel_calls.len()];
+                            for (idx, res) in pre_blocked {
+                                parallel_results[idx] = Some(res);
+                            }
+                            for (idx, res) in allowed_indices.into_iter().zip(allowed_results) {
+                                parallel_results[idx] = Some(res);
+                            }
+                            let parallel_results: Vec<crate::agent::types::ToolResult> =
+                                parallel_results
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(idx, opt)| {
+                                        opt.unwrap_or_else(|| crate::agent::types::ToolResult {
+                                            tool_id: parallel_calls[idx].id.clone(),
+                                            tool_name: parallel_calls[idx].name.clone(),
+                                            success: false,
+                                            output: "Tool call aborted before completion"
+                                                .to_string(),
+                                            display_output: String::new(),
+                                            duration_ms: 0,
+                                        })
+                                    })
+                                    .collect();
                             drop(_hb_guard);
 
                             let mut batch_had_mutation = false;
@@ -2293,88 +2359,105 @@ impl AgentLoop {
                                 }
                             }
 
-                            // Execute tool (MCP vs Built-in)
-                            let is_mcp = tool_call.name.starts_with(MCP_TOOL_PREFIX);
-                            let mcp_client = self.mcp_client.clone();
-                            let ws_root = self.workspace_root.clone();
-                            let backup_mgr = self.backup_manager.clone();
-                            let tool_id = tool_call.id.clone();
-                            let tool_name = tool_call.name.clone();
-                            let tool_args = tool_call.arguments.clone();
-
-                            let tool_fut = async move {
-                                if is_mcp {
-                                    let start = std::time::Instant::now();
-                                    let res = match crate::agent::minipower::MiniPowerEngine::guard_tool_call(
-                                        &ws_root, &tool_name, &tool_args,
-                                    ) {
-                                        Err(reason) => Err(reason),
-                                        Ok(()) => mcp_client
-                                            .call_tool(&tool_name, &tool_args)
-                                            .await
-                                            .map_err(|e| format!("MCP tool error: {}", e)),
-                                    };
-                                    let duration_ms = start.elapsed().as_millis() as u64;
-                                    match res {
-                                        Ok(output) => crate::agent::types::ToolResult {
-                                            tool_id,
-                                            tool_name,
-                                            success: true,
-                                            output,
-                                            display_output: String::new(),
-                                            duration_ms,
-                                        },
-                                        Err(e) => crate::agent::types::ToolResult {
-                                            tool_id,
-                                            tool_name,
-                                            success: false,
-                                            output: e,
-                                            display_output: String::new(),
-                                            duration_ms,
-                                        },
-                                    }
-                                } else {
-                                    crate::tools::ToolRegistry::dispatch(
-                                        &ws_root,
-                                        &tool_id,
-                                        &tool_name,
-                                        &tool_args,
-                                        Some(&backup_mgr),
-                                        turn_id,
-                                    )
-                                    .await
-                                }
-                            };
-
-                            let _hb_guard = crate::agent::speculative::HeartbeatGuard::spawn(
-                                event_sender.clone(),
-                                turn_id,
-                                tool_call.name.clone(),
-                                1500,
-                                2000,
+                            // Pre-execution user & admission hook gate (`PreToolUse` in `config.toml`)
+                            let pre_decision = self.tool_pipeline.run_before(
+                                &tool_call.id,
+                                &tool_call.name,
+                                &self.workspace_root,
+                                &tool_call.arguments,
                             );
-                            let tool_started = std::time::Instant::now();
-                            let tool_result = if let Some(cancel) = &cancel_token {
-                                tokio::select! {
-                                    _ = cancel.cancelled() => {
-                                        was_cancelled = true;
-                                        let elapsed_ms = tool_started.elapsed().as_millis() as u64;
-                                        Self::emit_cancelled_tool_result(
-                                            self,
-                                            &event_sender,
+
+                            let tool_result = match pre_decision {
+                                crate::tools::middleware::AdmissionDecision::ShortCircuit(
+                                    short_res,
+                                ) => short_res,
+                                crate::tools::middleware::AdmissionDecision::Allow => {
+                                    // Execute tool (MCP vs Built-in)
+                                    let is_mcp = tool_call.name.starts_with(MCP_TOOL_PREFIX);
+                                    let mcp_client = self.mcp_client.clone();
+                                    let ws_root = self.workspace_root.clone();
+                                    let backup_mgr = self.backup_manager.clone();
+                                    let tool_id = tool_call.id.clone();
+                                    let tool_name = tool_call.name.clone();
+                                    let tool_args = tool_call.arguments.clone();
+
+                                    let tool_fut = async move {
+                                        if is_mcp {
+                                            let start = std::time::Instant::now();
+                                            let res = match crate::agent::minipower::MiniPowerEngine::guard_tool_call(
+                                                &ws_root, &tool_name, &tool_args,
+                                            ) {
+                                                Err(reason) => Err(reason),
+                                                Ok(()) => mcp_client
+                                                    .call_tool(&tool_name, &tool_args)
+                                                    .await
+                                                    .map_err(|e| format!("MCP tool error: {}", e)),
+                                            };
+                                            let duration_ms = start.elapsed().as_millis() as u64;
+                                            match res {
+                                                Ok(output) => crate::agent::types::ToolResult {
+                                                    tool_id,
+                                                    tool_name,
+                                                    success: true,
+                                                    output,
+                                                    display_output: String::new(),
+                                                    duration_ms,
+                                                },
+                                                Err(e) => crate::agent::types::ToolResult {
+                                                    tool_id,
+                                                    tool_name,
+                                                    success: false,
+                                                    output: e,
+                                                    display_output: String::new(),
+                                                    duration_ms,
+                                                },
+                                            }
+                                        } else {
+                                            crate::tools::ToolRegistry::dispatch(
+                                                &ws_root,
+                                                &tool_id,
+                                                &tool_name,
+                                                &tool_args,
+                                                Some(&backup_mgr),
+                                                turn_id,
+                                            )
+                                            .await
+                                        }
+                                    };
+
+                                    let _hb_guard =
+                                        crate::agent::speculative::HeartbeatGuard::spawn(
+                                            event_sender.clone(),
                                             turn_id,
-                                            &tool_call,
-                                            elapsed_ms,
-                                            &mut turn_tool_results,
+                                            tool_call.name.clone(),
+                                            1500,
+                                            2000,
                                         );
-                                        break;
-                                    }
-                                    res = tool_fut => res,
+                                    let tool_started = std::time::Instant::now();
+                                    let res = if let Some(cancel) = &cancel_token {
+                                        tokio::select! {
+                                            _ = cancel.cancelled() => {
+                                                was_cancelled = true;
+                                                let elapsed_ms = tool_started.elapsed().as_millis() as u64;
+                                                Self::emit_cancelled_tool_result(
+                                                    self,
+                                                    &event_sender,
+                                                    turn_id,
+                                                    &tool_call,
+                                                    elapsed_ms,
+                                                    &mut turn_tool_results,
+                                                );
+                                                break;
+                                            }
+                                            res = tool_fut => res,
+                                        }
+                                    } else {
+                                        tool_fut.await
+                                    };
+                                    drop(_hb_guard);
+                                    res
                                 }
-                            } else {
-                                tool_fut.await
                             };
-                            drop(_hb_guard);
 
                             let used_tokens_est =
                                 last_prompt_tokens.saturating_add(cumulative_completion_tokens);
@@ -2630,7 +2713,9 @@ impl AgentLoop {
                         .as_ref()
                         .map(|p| p.active_worker_count())
                         .unwrap_or(0);
-                    let active_tasks = dev_registry.active_non_daemon_task_count().await;
+                    let active_tasks = dev_registry
+                        .active_non_daemon_task_count_for_workspace(&self.workspace_root)
+                        .await;
 
                     if (active_workers > 0 || active_tasks > 0)
                         && !dev_registry.has_steering_prompts()
@@ -2752,8 +2837,9 @@ impl AgentLoop {
                                 crate::agent::subagent::try_get_global_subagent_pool()
                                     .map(|p| p.active_worker_count())
                                     .unwrap_or(0);
-                            let still_active_tasks =
-                                dev_registry.active_non_daemon_task_count().await;
+                            let still_active_tasks = dev_registry
+                                .active_non_daemon_task_count_for_workspace(&self.workspace_root)
+                                .await;
                             if still_active_workers > 0 || still_active_tasks > 0 {
                                 dev_registry.set_continuation_armed(true);
                                 yielded_for_async_background = true;
@@ -3252,7 +3338,7 @@ impl AgentLoop {
         let background_workers_active = crate::agent::subagent::try_get_global_subagent_pool()
             .is_some_and(|p| p.active_worker_count() > 0);
         let background_tasks_active = crate::dev::registry::get_global_dev_registry()
-            .active_non_daemon_task_count()
+            .active_non_daemon_task_count_for_workspace(&self.workspace_root)
             .await
             > 0;
         let background_still_in_flight = yielded_for_async_background
@@ -3777,7 +3863,7 @@ impl AgentLoop {
         }
         event_sender.send(end_event)?;
         if !background_workers_active {
-            crate::agent::subagent::clear_live_event_sender();
+            crate::agent::subagent::clear_live_event_sender_for_workspace(&self.workspace_root);
         }
 
         // MiniEconomy: persist cross-session cost ledger, tool utilization pruning state, and micro-skills

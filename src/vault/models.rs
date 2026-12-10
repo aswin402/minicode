@@ -479,8 +479,19 @@ pub struct SkillFrontmatter {
     pub author: Option<String>,
     #[serde(default)]
     pub category: Option<String>,
+    /// Canonical 12-domain family (`frontend`, `motion-creative`, `mobile`, `backend`, `data-ml`,
+    /// `testing`, `security`, `devops`, `browser-web`, `architecture`, `docs`, `workflow`).
+    #[serde(default)]
+    pub domain: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
+    /// Legacy or absorbed skill slugs that transparently resolve to this canonical skill.
+    #[serde(default, alias = "supersedes")]
+    pub aliases: Vec<String>,
+    /// Optional per-section `allowed_tools` mapping populated when merging multi-member skill
+    /// families so `collect_active_skill_allowed_tools` promotes ONLY tools for active compiled sections.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub section_allowed_tools: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub globs: Vec<String>,
     #[serde(default)]
@@ -548,7 +559,10 @@ impl Default for SkillFrontmatter {
             version: default_version(),
             author: None,
             category: None,
+            domain: None,
             kind: None,
+            aliases: Vec::new(),
+            section_allowed_tools: std::collections::BTreeMap::new(),
             globs: Vec::new(),
             triggers: Vec::new(),
             always_apply: false,
@@ -634,6 +648,36 @@ impl VaultSkill {
     /// Returns the category of this skill (e.g. 'frontend', 'backend', 'testing', 'security').
     pub fn category(&self) -> &str {
         self.frontmatter.category_name()
+    }
+
+    /// Returns the canonical 12-domain engineering family for this skill
+    /// (`frontend`, `motion-creative`, `mobile`, `backend`, `data-ml`, `testing`, `security`,
+    /// `devops`, `browser-web`, `architecture`, `docs`, `workflow`).
+    #[must_use]
+    pub fn domain_family(&self) -> &'static str {
+        if let Some(ref d) = self.frontmatter.domain {
+            let norm = crate::vault::compiler::canonical_domain_family(d);
+            if norm != "general" {
+                return norm;
+            }
+        }
+        crate::vault::compiler::canonical_domain_family(self.category())
+    }
+
+    /// Returns `true` if `query` matches this skill's canonical name or any declared alias
+    /// (case-insensitive).
+    #[must_use]
+    pub fn matches_name_or_alias(&self, query: &str) -> bool {
+        let q = query.trim();
+        if q.is_empty() {
+            return false;
+        }
+        self.name.eq_ignore_ascii_case(q)
+            || self
+                .frontmatter
+                .aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(q))
     }
     /// Checks if this skill matches a file path based on its concrete globs or `always_apply` rule.
     /// Catch-all wildcards (`**/*` or `*`) are ignored for file-specific matching so only concrete
@@ -1119,6 +1163,7 @@ fn parse_yaml_frontmatter_fields(frontmatter: &str, fm: &mut SkillFrontmatter) {
             let clean_item = unquote_yaml(trimmed.trim_start_matches('-')).to_string();
             if !clean_item.is_empty() {
                 match current_list_key {
+                    Some("aliases") => fm.aliases.push(clean_item.to_lowercase()),
                     Some("globs") => fm.globs.push(clean_item),
                     Some("triggers") => fm.triggers.push(clean_item),
                     Some("allowed_tools") => fm.allowed_tools.push(clean_item),
@@ -1173,6 +1218,18 @@ fn parse_yaml_frontmatter_fields(frontmatter: &str, fm: &mut SkillFrontmatter) {
                     current_list_key = None;
                     if !clean.is_empty() {
                         fm.category = Some(clean.to_lowercase());
+                    }
+                }
+                "domain" => {
+                    current_list_key = None;
+                    if !clean.is_empty() {
+                        fm.domain = Some(clean.to_lowercase());
+                    }
+                }
+                "aliases" | "supersedes" => {
+                    parse_yaml_list_value(v, "aliases", &mut fm.aliases, &mut current_list_key);
+                    for a in &mut fm.aliases {
+                        *a = a.to_lowercase();
                     }
                 }
                 "kind" | "type" => {
@@ -1298,6 +1355,11 @@ pub fn format_skill_markdown(fm: &SkillFrontmatter, instructions: &str) -> Strin
     if let Some(category) = &fm.category {
         out.push_str(&format!("category: {}\n", quote_yaml_scalar(category)));
     }
+    if let Some(domain) = &fm.domain {
+        if !domain.trim().is_empty() {
+            out.push_str(&format!("domain: {}\n", quote_yaml_scalar(domain)));
+        }
+    }
     if let Some(kind) = &fm.kind {
         out.push_str(&format!("kind: {}\n", quote_yaml_scalar(kind)));
     }
@@ -1315,6 +1377,7 @@ pub fn format_skill_markdown(fm: &SkillFrontmatter, instructions: &str) -> Strin
         }
     }
     for (key, list) in [
+        ("aliases", &fm.aliases),
         ("globs", &fm.globs),
         ("triggers", &fm.triggers),
         ("allowed_tools", &fm.allowed_tools),

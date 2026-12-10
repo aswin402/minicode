@@ -258,10 +258,11 @@ impl MetadataBm25Index {
         id_tf: &mut HashMap<String, f64>,
         prose_tf: &mut HashMap<String, f64>,
         schema: &ToolSchema,
+        scale: f64,
     ) {
-        Self::add_weighted_terms(id_tf, &schema.name, 4.0);
+        Self::add_weighted_terms(id_tf, &schema.name, 4.0 * scale);
         for (idx, clause) in positive_prose_clauses(&schema.description) {
-            let w = if idx == 0 { 3.0 } else { 1.0 };
+            let w = if idx == 0 { 3.0 } else { 1.0 } * scale;
             Self::add_weighted_terms(prose_tf, clause, w);
         }
         if let Some(props) = schema
@@ -270,20 +271,20 @@ impl MetadataBm25Index {
             .and_then(|p| p.as_object())
         {
             for (prop_name, prop_val) in props {
-                Self::add_weighted_terms(prose_tf, prop_name, 2.0);
+                Self::add_weighted_terms(prose_tf, prop_name, 2.0 * scale);
                 let is_action_prop = matches!(prop_name.as_str(), "action" | "subcommand" | "mode");
                 if let Some(enums) = prop_val.get("enum").and_then(|e| e.as_array()) {
                     for val in enums.iter().filter_map(|v| v.as_str()) {
                         if is_action_prop {
-                            Self::add_weighted_terms(id_tf, val, 3.0);
+                            Self::add_weighted_terms(id_tf, val, 3.0 * scale);
                         } else {
-                            Self::add_weighted_terms(prose_tf, val, 2.5);
+                            Self::add_weighted_terms(prose_tf, val, 2.5 * scale);
                         }
                     }
                 }
                 if let Some(desc) = prop_val.get("description").and_then(|d| d.as_str()) {
                     for (_, clause) in positive_prose_clauses(desc) {
-                        Self::add_weighted_terms(prose_tf, clause, 1.0);
+                        Self::add_weighted_terms(prose_tf, clause, 1.0 * scale);
                     }
                 }
             }
@@ -317,11 +318,16 @@ impl MetadataBm25Index {
             Self::add_weighted_terms(&mut id_tf, Self::category_serde_aliases(cat), 5.0);
             Self::add_weighted_terms(&mut prose_tf, cat.description(), 4.0);
             for schema in cat.get_schemas() {
-                Self::index_schema(&mut id_tf, &mut prose_tf, &schema);
+                let scale = if cat.is_primary_tool(&schema.name) {
+                    1.0
+                } else {
+                    0.30
+                };
+                Self::index_schema(&mut id_tf, &mut prose_tf, &schema, scale);
             }
             if cat == ToolCategory::Codegraph {
                 for schema in crate::tools::registry::context_tools::graph::get_schemas() {
-                    Self::index_schema(&mut id_tf, &mut prose_tf, &schema);
+                    Self::index_schema(&mut id_tf, &mut prose_tf, &schema, 0.35);
                 }
             }
             cat_fields.insert(cat, (id_tf, prose_tf));
@@ -338,8 +344,10 @@ impl MetadataBm25Index {
             })
             .collect();
 
-        // Index built-in + global MiniVault SKILL.md metadata onto owning ToolCategories via inverse tool-ubiquity weighting
-        let mut indexed_skills = crate::vault::builtin::get_all_builtin_skills();
+        // Index atomic built-in skill facets + global MiniVault SKILL.md metadata onto owning
+        // ToolCategories via inverse tool-ubiquity weighting (using atomic facets preserves sharp
+        // 1-to-1 tool-category specificity while the agent-facing vault exposes consolidated hubs).
+        let mut indexed_skills = crate::vault::builtin::get_builtin_skill_facets_for_intent_index();
         let global_store = crate::vault::store::VaultStore::new(std::path::Path::new("."));
         for gskill in global_store.list_by_scope(Some(crate::vault::models::SkillScope::Global)) {
             if let Some(pos) = indexed_skills
@@ -360,11 +368,39 @@ impl MetadataBm25Index {
             }
         }
 
+        let max_inv_ubiq = (1.0 + total_skills).ln().max(1.0);
+        // Track per-category skill term projections separately so repeated ancillary tool
+        // co-occurrences across dozens of skills saturate sublinearly (max + log tail) instead
+        // of drowning out dedicated domain categories (`MiniKit`, `Exec`, `Dev`).
+        let mut skill_id_proj: HashMap<ToolCategory, HashMap<String, (f64, f64)>> = HashMap::new();
+        let mut skill_prose_proj: HashMap<ToolCategory, HashMap<String, (f64, f64)>> =
+            HashMap::new();
+        let record_proj = |map: &mut HashMap<ToolCategory, HashMap<String, (f64, f64)>>,
+                           cat: ToolCategory,
+                           text: &str,
+                           weight: f64| {
+            if weight <= 0.0 {
+                return;
+            }
+            let cat_map = map.entry(cat).or_default();
+            for term in extract_terms_and_bigrams(text) {
+                let entry = cat_map.entry(term).or_insert((0.0, 0.0));
+                if weight > entry.0 {
+                    entry.1 += entry.0;
+                    entry.0 = weight;
+                } else {
+                    entry.1 += weight;
+                }
+            }
+        };
+
         let mut mcp_profiles = Vec::with_capacity(builtin_skills.len());
         for skill in &builtin_skills {
-            // Project skill triggers & description onto its specialized domain categories
-            let mut cat_weights: HashMap<ToolCategory, (f64, usize)> = HashMap::new();
-            let mut non_core_total = 0usize;
+            // Project skill triggers & description onto its specialized domain categories using
+            // inverse-ubiquity specificity simplex weighting (`p(cat|skill) = spec(cat) / sum(spec)`)
+            // so consolidated single-tool categories (`MiniPower`, `Dev`) are never outvoted by
+            // ubiquitous multi-tool ancillary wrappers (`browser_*`, `delegate_task`).
+            let mut cat_max_norm: HashMap<ToolCategory, f64> = HashMap::new();
             for tool in &skill.frontmatter.allowed_tools {
                 if let Some(cat) = crate::tools::meta::category_of(tool) {
                     if cat == ToolCategory::Files
@@ -372,46 +408,49 @@ impl MetadataBm25Index {
                     {
                         continue;
                     }
-                    non_core_total += 1;
                     let df_t = *tool_skill_df.get(tool).unwrap_or(&1) as f64;
                     let inv_ubiq = (1.0 + total_skills / df_t).ln();
-                    let entry = cat_weights.entry(cat).or_insert((0.0, 0));
-                    if inv_ubiq > entry.0 {
-                        entry.0 = inv_ubiq;
+                    let norm_ubiq = (inv_ubiq / max_inv_ubiq).clamp(0.15, 1.0);
+                    let entry = cat_max_norm.entry(cat).or_insert(0.0);
+                    if norm_ubiq > *entry {
+                        *entry = norm_ubiq;
                     }
-                    entry.1 += 1;
                 }
             }
-            let multi_cat = cat_weights.len() > 1;
-            for (&cat, &(w_scale, cat_tool_count)) in &cat_weights {
-                let scale = (w_scale / 2.5).clamp(0.5, 1.5);
-                let share = if multi_cat {
-                    (cat_tool_count as f64 / non_core_total.max(1) as f64).clamp(0.25, 1.0)
+            let multi_cat = cat_max_norm.len() > 1;
+            let cat_specs: HashMap<ToolCategory, f64> = cat_max_norm
+                .into_iter()
+                .map(|(cat, norm)| {
+                    let spec = if multi_cat { norm } else { norm.max(0.75) };
+                    (cat, spec)
+                })
+                .collect();
+            let total_spec: f64 = cat_specs.values().sum::<f64>().max(1e-6);
+
+            for (&cat, &spec) in &cat_specs {
+                let weight = if multi_cat {
+                    spec * (spec / total_spec).clamp(0.15, 1.0)
                 } else {
-                    1.0
+                    spec
                 };
-                if let Some((id_tf, prose_tf)) = cat_fields.get_mut(&cat) {
-                    Self::add_weighted_terms(
-                        id_tf,
-                        &skill.name.replace('-', " "),
-                        2.5 * scale * share,
-                    );
-                    for (_, clause) in positive_prose_clauses(&skill.description) {
-                        Self::add_weighted_terms(prose_tf, clause, 2.0 * scale * share);
-                    }
+                record_proj(
+                    &mut skill_id_proj,
+                    cat,
+                    &skill.name.replace('-', " "),
+                    3.0 * weight,
+                );
+                for (_, clause) in positive_prose_clauses(&skill.description) {
+                    record_proj(&mut skill_prose_proj, cat, clause, 2.2 * weight);
                 }
             }
             for trig in &skill.frontmatter.triggers {
                 if !multi_cat {
-                    for (&cat, &(w_scale, _)) in &cat_weights {
-                        let scale = (w_scale / 2.5).clamp(0.5, 1.5);
-                        if let Some((id_tf, _)) = cat_fields.get_mut(&cat) {
-                            Self::add_weighted_terms(id_tf, trig, 4.0 * scale);
-                        }
+                    for (&cat, &spec) in &cat_specs {
+                        record_proj(&mut skill_id_proj, cat, trig, 5.0 * spec);
                     }
                 } else {
                     let trig_terms = extract_terms_and_bigrams(trig);
-                    let anchored_cats: Vec<ToolCategory> = cat_weights
+                    let anchored_cats: Vec<ToolCategory> = cat_specs
                         .keys()
                         .copied()
                         .filter(|cat| {
@@ -421,22 +460,21 @@ impl MetadataBm25Index {
                         })
                         .collect();
                     if !anchored_cats.is_empty() {
+                        let anchored_total: f64 = anchored_cats
+                            .iter()
+                            .filter_map(|c| cat_specs.get(c))
+                            .sum::<f64>()
+                            .max(1e-6);
                         for cat in anchored_cats {
-                            if let Some(&(w_scale, _)) = cat_weights.get(&cat) {
-                                let scale = (w_scale / 2.5).clamp(0.5, 1.5);
-                                if let Some((id_tf, _)) = cat_fields.get_mut(&cat) {
-                                    Self::add_weighted_terms(id_tf, trig, 4.0 * scale);
-                                }
+                            if let Some(&spec) = cat_specs.get(&cat) {
+                                let share = (spec / anchored_total).clamp(0.20, 1.0);
+                                record_proj(&mut skill_id_proj, cat, trig, 4.5 * spec * share);
                             }
                         }
                     } else {
-                        for (&cat, &(w_scale, cat_tool_count)) in &cat_weights {
-                            let scale = (w_scale / 2.5).clamp(0.5, 1.5);
-                            let share = (cat_tool_count as f64 / non_core_total.max(1) as f64)
-                                .clamp(0.35, 1.0);
-                            if let Some((id_tf, _)) = cat_fields.get_mut(&cat) {
-                                Self::add_weighted_terms(id_tf, trig, 4.0 * scale * share);
-                            }
+                        for (&cat, &spec) in &cat_specs {
+                            let share = (spec / total_spec).clamp(0.15, 1.0);
+                            record_proj(&mut skill_id_proj, cat, trig, 4.0 * spec * share);
                         }
                     }
                 }
@@ -470,6 +508,24 @@ impl MetadataBm25Index {
                     tf: stf,
                     len: slen,
                 });
+            }
+        }
+
+        // Merge saturated skill projections (`max_w + 0.15 * ln(1 + tail_sum)`) into category fields.
+        for (cat, term_map) in skill_id_proj {
+            if let Some((id_tf, _)) = cat_fields.get_mut(&cat) {
+                for (term, (max_w, tail_sum)) in term_map {
+                    let effective = max_w + 0.15 * (1.0 + tail_sum).ln();
+                    *id_tf.entry(term).or_insert(0.0) += effective;
+                }
+            }
+        }
+        for (cat, term_map) in skill_prose_proj {
+            if let Some((_, prose_tf)) = cat_fields.get_mut(&cat) {
+                for (term, (max_w, tail_sum)) in term_map {
+                    let effective = max_w + 0.15 * (1.0 + tail_sum).ln();
+                    *prose_tf.entry(term).or_insert(0.0) += effective;
+                }
             }
         }
 
@@ -909,10 +965,11 @@ impl IntentClassifier {
         }
     }
 
-    /// Detects relevant tool categories from user prompt text via opening-clause-weighted BM25
-    /// over live tool/skill metadata, capped at `MAX_INTENT_AUTO_CATEGORIES`.
-    pub fn detect(prompt: &str) -> HashSet<ToolCategory> {
-        let mut categories = HashSet::new();
+    /// Detects relevant tool categories from user prompt text in descending BM25F confidence order,
+    /// capped at `MAX_INTENT_AUTO_CATEGORIES`.
+    #[must_use]
+    pub fn detect_ranked(prompt: &str) -> Vec<ToolCategory> {
+        let mut categories = Vec::new();
         if Self::is_meta_introspection_query(prompt) {
             return categories;
         }
@@ -929,10 +986,18 @@ impl IntentClassifier {
             {
                 break;
             }
-            categories.insert(cat);
+            if !categories.contains(&cat) {
+                categories.push(cat);
+            }
         }
 
         categories
+    }
+
+    /// Detects relevant tool categories from user prompt text via opening-clause-weighted BM25
+    /// over live tool/skill metadata, capped at `MAX_INTENT_AUTO_CATEGORIES`.
+    pub fn detect(prompt: &str) -> HashSet<ToolCategory> {
+        Self::detect_ranked(prompt).into_iter().collect()
     }
 
     /// Detects relevant MCP server names using direct server-name matching + BM25 over live MCP
@@ -1123,8 +1188,20 @@ mod tests {
         let detected4 = IntentClassifier::detect(
             "create a modern landing page with a pricing table in dark mode",
         );
-        assert!(detected4.contains(&ToolCategory::Blocks));
-        assert!(detected4.contains(&ToolCategory::MiniKit));
+        assert!(
+            detected4.contains(&ToolCategory::Blocks),
+            "expected Blocks in {:?} (scored: {:?})",
+            detected4,
+            MetadataBm25Index::global()
+                .score_categories("create a modern landing page with a pricing table in dark mode")
+        );
+        assert!(
+            detected4.contains(&ToolCategory::MiniKit),
+            "expected MiniKit in {:?} (scored: {:?})",
+            detected4,
+            MetadataBm25Index::global()
+                .score_categories("create a modern landing page with a pricing table in dark mode")
+        );
         let detected5 = IntentClassifier::detect("style the sidebar and button with tailwind");
         assert!(detected5.contains(&ToolCategory::Blocks));
     }
@@ -1137,8 +1214,18 @@ mod tests {
         assert!(det_ast.contains(&ToolCategory::Search));
 
         let det_dev = IntentClassifier::detect("start the dev server on port 3000");
-        assert!(det_dev.contains(&ToolCategory::Dev));
-        assert!(det_dev.contains(&ToolCategory::Exec));
+        assert!(
+            det_dev.contains(&ToolCategory::Dev),
+            "expected Dev in {:?} (scored: {:?})",
+            det_dev,
+            MetadataBm25Index::global().score_categories("start the dev server on port 3000")
+        );
+        assert!(
+            det_dev.contains(&ToolCategory::Exec),
+            "expected Exec in {:?} (scored: {:?})",
+            det_dev,
+            MetadataBm25Index::global().score_categories("start the dev server on port 3000")
+        );
 
         let det_res = IntentClassifier::detect("so how much resource its taking");
         assert!(det_res.contains(&ToolCategory::Dev));
@@ -1150,8 +1237,20 @@ mod tests {
         assert!(det_browser.contains(&ToolCategory::Web));
 
         let det_eng = IntentClassifier::detect("implement user authentication feature with tests");
-        assert!(det_eng.contains(&ToolCategory::MiniPower));
-        assert!(det_eng.contains(&ToolCategory::Memory));
+        assert!(
+            det_eng.contains(&ToolCategory::MiniPower),
+            "expected MiniPower in {:?} (scored: {:?})",
+            det_eng,
+            MetadataBm25Index::global()
+                .score_categories("implement user authentication feature with tests")
+        );
+        assert!(
+            det_eng.contains(&ToolCategory::Memory),
+            "expected Memory in {:?} (scored: {:?})",
+            det_eng,
+            MetadataBm25Index::global()
+                .score_categories("implement user authentication feature with tests")
+        );
     }
 
     #[test]

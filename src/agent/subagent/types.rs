@@ -119,9 +119,9 @@ impl SubagentRole {
             SubagentRole::Security => "security",
             SubagentRole::Tester | SubagentRole::Debugger => "testing",
             SubagentRole::Architect | SubagentRole::Planner => "architecture",
+            SubagentRole::ContentWriter => "docs",
             SubagentRole::Scout
             | SubagentRole::Coder
-            | SubagentRole::ContentWriter
             | SubagentRole::Reviewer
             | SubagentRole::Simplifier => "general",
         }

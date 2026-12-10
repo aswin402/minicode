@@ -7,6 +7,9 @@ use tempfile::tempdir;
 
 #[tokio::test]
 async fn test_registry_crud_lifecycle() {
+    let _global_lock = crate::dev::registry::global_dev_registry_test_lock()
+        .lock()
+        .await;
     let registry = MiniDevRegistry::new();
     let temp = tempdir().unwrap();
 
@@ -409,6 +412,7 @@ async fn test_live_steering_prompt_wakes_active_minitask_barrier_without_killing
 
 #[tokio::test]
 async fn test_exec_managed_background_task_detaches_on_steering_and_fast_kill_all_sync() {
+    let _global_lock = super::global_dev_registry_test_lock().lock().await;
     let temp = tempdir().expect("tempdir");
     let global_reg = get_global_dev_registry();
     let _ = global_reg.drain_steering_prompts();

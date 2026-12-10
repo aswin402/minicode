@@ -8,9 +8,10 @@ mod provider_resolution;
 #[path = "config_impl/tests.rs"]
 mod tests;
 
+pub use crate::agent::user_hooks::{HookErrorPolicy, UserHookConfig, UserHookEvent};
 pub use load_and_merge::{
     RawAgentConfig, RawConfig, RawGitConfig, RawLoggingConfig, RawMiniPubConfig, RawProviderConfig,
-    RawUiConfig,
+    RawSandboxConfig, RawUiConfig,
 };
 pub use provider_resolution::{
     load_workspace_preference_from_file, mask_api_key, save_workspace_preference_to_file,
@@ -39,6 +40,14 @@ pub struct Config {
 
     #[serde(default)]
     pub browser: BrowserSettingsConfig,
+
+    /// Declarative user lifecycle & tool hooks (`[[hooks]]` in `config.toml`).
+    #[serde(default)]
+    pub hooks: Vec<UserHookConfig>,
+
+    /// Cross-platform kernel sandbox configuration (`[sandbox]` in `config.toml`).
+    #[serde(default)]
+    pub sandbox: SandboxSettingsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -3242,6 +3251,38 @@ pub struct RawBrowserConfig {
     pub gui_priority: Option<Vec<String>>,
     pub default_engine: Option<String>,
     pub debug_engine: Option<String>,
+}
+
+/// Cross-platform kernel sandbox settings (`[sandbox]` in `config.toml`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SandboxSettingsConfig {
+    /// Enforce OS kernel sandboxing (`Landlock+seccomp` on Linux, `Seatbelt` on macOS, `JobObject` on Windows).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Enable Linux seccomp-BPF syscall filtering alongside Landlock (default: true).
+    #[serde(default = "default_true")]
+    pub seccomp: bool,
+    /// Deny read access to sensitive host credential stores (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`) inside sandboxed commands.
+    #[serde(default = "default_true")]
+    pub deny_sensitive_home_dirs: bool,
+    /// Preferred network policy for `exec_cmd`: `"allow"` (default for dev builds/servers), `"localhost"`, or `"deny"`.
+    #[serde(default = "default_sandbox_network_policy")]
+    pub network_policy: String,
+}
+
+fn default_sandbox_network_policy() -> String {
+    "allow".to_string()
+}
+
+impl Default for SandboxSettingsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            seccomp: true,
+            deny_sensitive_home_dirs: true,
+            network_policy: default_sandbox_network_policy(),
+        }
+    }
 }
 
 fn default_mcp_transport() -> McpTransport {

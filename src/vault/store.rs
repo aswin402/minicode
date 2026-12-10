@@ -2180,12 +2180,22 @@ impl VaultStore {
         let clean = sanitize_skill_name(name);
         let all = self.list_all_skills_unfiltered();
 
-        // 1. Exact name match
+        // 1. Exact canonical name match
         if let Some(s) = all.iter().find(|s| s.name.eq_ignore_ascii_case(&clean)) {
             return Ok(s.clone());
         }
 
-        // 2. Trigger or prefix alias match (e.g. "tailwind" -> "tailwind-v4", "next" -> "nextjs", "rust" -> "rust-tokio")
+        // 2. Exact absorbed alias match (e.g. "gsap-scrolltrigger" -> "gsap", "impeccable-audit" -> "ui-audit-and-anti-slop")
+        if let Some(s) = all.iter().find(|s| {
+            s.frontmatter
+                .aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(&clean))
+        }) {
+            return Ok(s.clone());
+        }
+
+        // 3. Trigger or prefix alias match (e.g. "tailwind" -> "tailwind-v4", "next" -> "nextjs", "rust" -> "rust-engineering")
         if let Some(s) = all.iter().find(|s| {
             s.frontmatter
                 .triggers

@@ -122,7 +122,25 @@ pub fn matches_stack_set_inclusion(skill: &VaultSkill, stack_tokens: &HashSet<St
         return true;
     }
     let id_tokens = extract_skill_identifier_tokens(&full_name);
-    !id_tokens.is_empty() && id_tokens.iter().all(|tok| stack_tokens.contains(tok))
+    if !id_tokens.is_empty() && id_tokens.iter().all(|tok| stack_tokens.contains(tok)) {
+        return true;
+    }
+    // For consolidated Reference/Runtime skills (e.g. `rust-engineering` with alias `rust-tokio`),
+    // check exact set-inclusion on declared aliases so stack manifests still match deterministically.
+    if matches!(skill.kind(), SkillKind::Reference | SkillKind::Runtime) {
+        for alias in &skill.frontmatter.aliases {
+            let a_lower = alias.to_ascii_lowercase();
+            if stack_tokens.contains(&a_lower) {
+                return true;
+            }
+            let alias_tokens = extract_skill_identifier_tokens(&a_lower);
+            if !alias_tokens.is_empty() && alias_tokens.iter().all(|tok| stack_tokens.contains(tok))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Evaluates set-theoretic tool capability eligibility for a skill:
@@ -282,7 +300,7 @@ impl<'a> SkillCorpusIndex<'a> {
             let mut phrase_triggers: Vec<Vec<u64>> = Vec::new();
             let mut single_triggers: Vec<(String, u64)> = Vec::new();
 
-            // Field 0: Identifier (`skill.name`)
+            // Field 0: Identifier (`skill.name` + absorbed canonical `aliases`)
             let id_tokens = tokenize_with_stems(&skill.name);
             let id_stem_seq: Vec<u64> = id_tokens.iter().map(|(_, h)| *h).collect();
             for (_, h) in &id_tokens {
@@ -297,6 +315,26 @@ impl<'a> SkillCorpusIndex<'a> {
                 }
             } else if let Some((raw, h)) = id_tokens.first() {
                 single_triggers.push((raw.clone(), *h));
+            }
+            for alias in &skill.frontmatter.aliases {
+                let alias_tokens = tokenize_with_stems(alias);
+                if alias_tokens.is_empty() {
+                    continue;
+                }
+                for (_, h) in &alias_tokens {
+                    *field_tf[FIELD_ID].entry(*h).or_insert(0) += 1;
+                    field_len[FIELD_ID] += 1;
+                    doc_unique_stems.insert(*h);
+                }
+                if alias_tokens.len() >= 2 {
+                    let seq: Vec<u64> = alias_tokens.iter().map(|(_, h)| *h).collect();
+                    for pair in seq.windows(2) {
+                        bigrams.insert(hash_bigram(pair[0], pair[1]));
+                    }
+                    phrase_triggers.push(seq);
+                } else {
+                    single_triggers.push(alias_tokens[0].clone());
+                }
             }
 
             // Field 1: Explicit frontmatter triggers
@@ -332,11 +370,21 @@ impl<'a> SkillCorpusIndex<'a> {
                 bigrams.insert(hash_bigram(pair[0].1, pair[1].1));
             }
 
-            // Field 3: Category, concrete glob tokens, and structural Markdown headings (`# ...`)
+            // Field 3: Category, canonical domain family, concrete glob tokens, and structural
+            // Markdown headings (`# ` and `## `) so sub-sections inside merged canonical skills
+            // rank accurately before `SkillCompiler::compile_brief` extracts the exact section.
             for (_, h) in tokenize_with_stems(skill.category()) {
                 *field_tf[FIELD_CAT].entry(h).or_insert(0) += 1;
                 field_len[FIELD_CAT] += 1;
                 doc_unique_stems.insert(h);
+            }
+            let domain_fam = skill.domain_family();
+            if domain_fam != "general" && !domain_fam.eq_ignore_ascii_case(skill.category()) {
+                for (_, h) in tokenize_with_stems(domain_fam) {
+                    *field_tf[FIELD_CAT].entry(h).or_insert(0) += 1;
+                    field_len[FIELD_CAT] += 1;
+                    doc_unique_stems.insert(h);
+                }
             }
             for glob in &skill.frontmatter.globs {
                 for (_, h) in tokenize_with_stems(glob) {
@@ -345,15 +393,23 @@ impl<'a> SkillCorpusIndex<'a> {
                     doc_unique_stems.insert(h);
                 }
             }
+            let mut headings_indexed = 0usize;
             for line in skill.instructions.lines() {
                 let trimmed = line.trim_start();
-                if trimmed.starts_with("# ") {
-                    for (_, h) in tokenize_with_stems(trimmed) {
-                        *field_tf[FIELD_CAT].entry(h).or_insert(0) += 1;
+                if trimmed.starts_with("# ") || trimmed.starts_with("## ") {
+                    let h_tokens = tokenize_with_stems(trimmed);
+                    for (_, h) in &h_tokens {
+                        *field_tf[FIELD_CAT].entry(*h).or_insert(0) += 1;
                         field_len[FIELD_CAT] += 1;
-                        doc_unique_stems.insert(h);
+                        doc_unique_stems.insert(*h);
                     }
-                    break;
+                    for pair in h_tokens.windows(2) {
+                        bigrams.insert(hash_bigram(pair[0].1, pair[1].1));
+                    }
+                    headings_indexed += 1;
+                    if headings_indexed >= 48 {
+                        break;
+                    }
                 }
             }
 
@@ -534,7 +590,12 @@ impl<'a> SkillCorpusIndex<'a> {
             return self
                 .skills
                 .iter()
-                .filter(|s| cat_clean.is_none_or(|c| s.category().eq_ignore_ascii_case(c)))
+                .filter(|s| {
+                    cat_clean.is_none_or(|c| {
+                        s.category().eq_ignore_ascii_case(c)
+                            || s.domain_family().eq_ignore_ascii_case(c)
+                    })
+                })
                 .cloned()
                 .collect();
         }
@@ -544,11 +605,23 @@ impl<'a> SkillCorpusIndex<'a> {
             .skills
             .iter()
             .enumerate()
-            .filter(|(_, s)| cat_clean.is_none_or(|c| s.category().eq_ignore_ascii_case(c)))
+            .filter(|(_, s)| {
+                cat_clean.is_none_or(|c| {
+                    s.category().eq_ignore_ascii_case(c)
+                        || s.domain_family().eq_ignore_ascii_case(c)
+                })
+            })
             .filter_map(|(idx, s)| {
                 let mut score = self.score_query_bm25f(idx, q_trim);
                 if s.name.to_ascii_lowercase() == q_lower {
                     score += 25.0;
+                } else if s
+                    .frontmatter
+                    .aliases
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&q_lower))
+                {
+                    score += 20.0;
                 } else if s.name.to_ascii_lowercase().contains(&q_lower) {
                     score += 8.0;
                 } else if s
@@ -749,8 +822,18 @@ impl<'a> SkillCorpusIndex<'a> {
             Some(RepoState::FreshWorkspace | RepoState::DocsOnly)
         );
         let is_inlinable = |c: &RankedSkillCandidate| -> bool {
-            let size_ok =
-                c.skill.instructions.trim().len() <= max_inline_skill_chars.saturating_mul(3);
+            let trimmed_body = c.skill.instructions.trim();
+            // Multi-section canonical skills (`>= 2` `## ` headings) are section-compiled down to
+            // `<= max_inline_skill_chars` by `SkillCompiler::compile_brief`, so their full on-disk
+            // manual size never disqualifies them from Single-Pin inline compilation.
+            let has_multiple_sections = trimmed_body
+                .lines()
+                .filter(|l| l.trim_start().starts_with("## "))
+                .take(2)
+                .count()
+                >= 2;
+            let size_ok = has_multiple_sections
+                || trimmed_body.len() <= max_inline_skill_chars.saturating_mul(3);
             // On a fresh/docs-only workspace before stack scaffolding, no skill has stack/glob
             // priors yet; allow a decisive prompt BM25F match (e.g. `frontend-design` on a landing
             // page prompt) to claim the Single-Pin inline slot on Turn 1.

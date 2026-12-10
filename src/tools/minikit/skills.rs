@@ -585,9 +585,12 @@ Follow design tokens.
         let resolved =
             MiniKitSkillsManager::resolve_skills_for_stack(ws, &stack_files, &stack_packages);
 
-        // Must include behavioral frontend/UI workflow skills
+        // Must include consolidated behavioral frontend/UI workflow skill (`frontend-design` absorbs `ui-ux-pro-max`)
         assert!(resolved.contains(&"frontend-design".to_string()));
-        assert!(resolved.contains(&"ui-ux-pro-max".to_string()));
+        assert_eq!(
+            find_builtin_skill("ui-ux-pro-max").map(|s| s.name),
+            Some("frontend-design")
+        );
 
         // Must NOT falsely activate poster/PDF canvas-design on favicon.svg or tdd-workflow on non-test src/ files
         assert!(!resolved.contains(&"canvas-design".to_string()));

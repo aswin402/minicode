@@ -51,6 +51,14 @@ pub fn get_global_dev_registry() -> &'static Arc<MiniDevRegistry> {
     GLOBAL_DEV_REGISTRY.get_or_init(|| Arc::new(MiniDevRegistry::new()))
 }
 
+/// Process-wide async test lock serializing unit tests that mutate shared process-global
+/// `GLOBAL_DEV_REGISTRY` flags, steering queues, or child process lists.
+#[cfg(test)]
+pub(crate) fn global_dev_registry_test_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 /// Thread-safe registry coordinating all running daemons and background tasks.
 pub struct MiniDevRegistry {
     processes: Arc<RwLock<HashMap<DevProcessId, Arc<DevProcessHandle>>>>,

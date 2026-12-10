@@ -847,20 +847,56 @@ pub async fn dispatch(
                 }
             }
 
-            if let Some(section_q) = opt_str(args, "section") {
-                if !section_q.trim().is_empty() {
-                    if let Some((heading, body)) =
-                        crate::vault::compiler::SkillCompiler::select_section_from_skill(
-                            workspace_root,
-                            &skill,
-                            section_q,
-                        )
-                    {
-                        return Ok(format!(
-                            "📖 **Skill `{}` — Section `{}`**:\n\n{}\n",
-                            skill.name, heading, body
-                        ));
+            let full_requested = args
+                .get("full")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            // Auto-pin exact section when called via an absorbed canonical alias (e.g.
+            // `vault_show(name="gsap-scrolltrigger")`) unless the caller explicitly passed `full=true`.
+            let effective_section: Option<String> = opt_str(args, "section")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    if !full_requested && !skill.name.eq_ignore_ascii_case(name.trim()) {
+                        crate::vault::builtin::find_builtin_skill_section(name)
+                            .or_else(|| {
+                                skill
+                                    .frontmatter
+                                    .aliases
+                                    .iter()
+                                    .find(|a| a.eq_ignore_ascii_case(name.trim()))
+                                    .cloned()
+                            })
+                    } else {
+                        None
                     }
+                });
+
+            if let Some(section_q) = effective_section.as_deref() {
+                if let Some((heading, body)) =
+                    crate::vault::compiler::SkillCompiler::select_section_from_skill(
+                        workspace_root,
+                        &skill,
+                        section_q,
+                    )
+                {
+                    let alias_note = if !skill.name.eq_ignore_ascii_case(name.trim()) {
+                        format!(
+                            " (resolved alias `{}` -> canonical `{}` [domain: `{}`])\n\n",
+                            name.trim(),
+                            skill.name,
+                            skill.domain_family()
+                        )
+                    } else {
+                        "\n\n".to_string()
+                    };
+                    return Ok(format!(
+                        "📖 **Skill `{}` — Section `{}`**:{}{}\n",
+                        skill.name, heading, alias_note, body
+                    ));
+                }
+                if opt_str(args, "section").is_some_and(|s| !s.trim().is_empty()) {
                     let available_headings: Vec<String> =
                         crate::vault::evaluator::overlap::split_markdown_sections(
                             &skill.render_instructions(workspace_root),
@@ -891,7 +927,7 @@ pub async fn dispatch(
             };
 
             let mut out = format!(
-                "📖 **Skill `{}`** [{} | {}]\n*{}*\n\n• **Type**: `[{}] {}` ({})\n• **Category**: `{}`\n",
+                "📖 **Skill `{}`** [{} | {}]\n*{}*\n\n• **Type**: `[{}] {}` ({})\n• **Domain / Category**: `{}` / `{}`\n",
                 skill.name,
                 scope_str,
                 status_str,
@@ -899,8 +935,16 @@ pub async fn dispatch(
                 skill.kind().badge(),
                 skill.kind().as_str(),
                 skill.kind().description(),
+                skill.domain_family(),
                 skill.category()
             );
+
+            if !skill.frontmatter.aliases.is_empty() {
+                out.push_str(&format!(
+                    "• **Absorbed Aliases**: `{}`\n",
+                    skill.frontmatter.aliases.join(", ")
+                ));
+            }
 
             if !skill.frontmatter.globs.is_empty() {
                 out.push_str(&format!(

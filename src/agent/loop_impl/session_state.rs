@@ -702,9 +702,16 @@ impl AgentLoop {
         active_mcp_servers: &std::collections::HashSet<String>,
         active_tool_names: &std::collections::HashSet<String>,
     ) -> Vec<crate::agent::provider::ToolSchema> {
-        // Plan Lifecycle Liveness Promotion: when an active plan exists on disk, ensure its
-        // verification and closeout tools are active without requiring extra `activate_tools` turns.
-        let mut effective_tool_names = active_tool_names.clone();
+        // Plan Lifecycle Liveness Promotion & Skill-Allowed Tool Promotion:
+        // Keep explicit `active_tool_names` (`activate_tools(select:...)`) unconditional, while
+        // routing opportunistic auto-promotions through `auto_promoted_tools` so `Dynamic` mode
+        // honors `DEFAULT_DYNAMIC_TOOL_BUDGET` (~18–25 razor-sharp tools) without prompt dilution.
+        let mut auto_promoted_tools: Vec<String> = Vec::new();
+        let mut push_auto = |name: String| {
+            if !active_tool_names.contains(&name) && !auto_promoted_tools.contains(&name) {
+                auto_promoted_tools.push(name);
+            }
+        };
         let is_meta =
             crate::context::search::intent_filter::IntentClassifier::is_meta_introspection_query(
                 user_prompt,
@@ -713,15 +720,20 @@ impl AgentLoop {
             if crate::context::memory::working_memory::WorkingMemory::new(&self.workspace_root)
                 .has_active_plan()
             {
-                effective_tool_names.insert("archive_plan".to_string());
-                effective_tool_names.insert("power_verify".to_string());
-                effective_tool_names.insert("power_review".to_string());
+                push_auto("archive_plan".to_string());
+                push_auto("power_verify".to_string());
+                push_auto("power_review".to_string());
             }
             if crate::agent::orchestrator::WorkflowRouter::project_manifest(&self.workspace_root)
                 .is_none()
             {
-                effective_tool_names.insert("kit_stack_list".to_string());
-                effective_tool_names.insert("kit_stack_add".to_string());
+                push_auto("kit_stack_add".to_string());
+                push_auto("kit_stack_list".to_string());
+            }
+            // Auto-promote `project_brain` when the workspace has a `BRAIN.md` or `brain/pages/`
+            // (zero schema token cost in workspaces that have not opted into Project Brain)
+            if crate::context::memory::brain::ProjectBrain::is_initialized(&self.workspace_root) {
+                push_auto("project_brain".to_string());
             }
             // Auto-promote `allowed_tools` declared in frontmatter of BM25F-matched active skills
             // AND sticky `session_active_skills` (preserving tool availability on follow-ups like "fix line 42")
@@ -731,37 +743,38 @@ impl AgentLoop {
                 None,
                 &Vec::<String>::new(),
             ) {
-                effective_tool_names.insert(skill_tool);
+                push_auto(skill_tool);
             }
             if !self.session_active_skills.is_empty() {
                 for sticky_tool in
                     vstore.collect_allowed_tools_for_skill_names(&self.session_active_skills)
                 {
-                    effective_tool_names.insert(sticky_tool);
+                    push_auto(sticky_tool);
                 }
-            }
-            // Auto-promote `project_brain` when the workspace has a `BRAIN.md` or `brain/pages/`
-            // (zero schema token cost in workspaces that have not opted into Project Brain)
-            if crate::context::memory::brain::ProjectBrain::is_initialized(&self.workspace_root) {
-                effective_tool_names.insert("project_brain".to_string());
             }
         }
 
-        let mut tools = crate::tools::category::assemble_active_tools_full(
+        let mut tools = crate::tools::category::assemble_active_tools_budgeted(
             self.config.agent.tool_mode,
             user_prompt,
             active_categories,
             mcp_tools_by_server,
             active_mcp_servers,
-            &effective_tool_names,
+            active_tool_names,
+            &auto_promoted_tools,
         );
+
+        let mut protected_names = active_tool_names.clone();
+        for name in auto_promoted_tools {
+            protected_names.insert(name);
+        }
 
         // MiniEconomy: experience-driven pruning of cold non-essential tool schemas
         let (pruned_names, est_saved) =
             crate::context::budget::economy::MiniEconomy::prune_inactive_schemas(
                 &self.workspace_root,
                 &mut tools,
-                &effective_tool_names,
+                &protected_names,
             );
         self.turn_pruned_tools_count
             .store(pruned_names.len(), std::sync::atomic::Ordering::Relaxed);

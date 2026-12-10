@@ -416,8 +416,29 @@ impl SkillCompiler {
         let bm25_scores = if query.trim().is_empty() {
             vec![1.0f32; candidates.len()]
         } else {
-            score_bm25f_batch(query, &docs)
+            let mut scores = score_bm25f_batch(query, &docs);
+            let q_lower = query.to_ascii_lowercase();
+            // Boost exact bracketed member-slug tags (`## Heading [member-slug]`) when the user
+            // explicitly names that absorbed specialty in the prompt.
+            for (c, score) in candidates.iter().zip(scores.iter_mut()) {
+                if let Some(open) = c.heading.rfind('[') {
+                    if let Some(close) = c.heading[open + 1..].find(']') {
+                        let tag = c.heading[open + 1..open + 1 + close]
+                            .trim()
+                            .to_ascii_lowercase();
+                        if tag.len() >= 3
+                            && (q_lower.contains(&tag) || q_lower.contains(&tag.replace('-', " ")))
+                        {
+                            *score += 4.5;
+                        }
+                    }
+                }
+            }
+            scores
         };
+
+        let max_bm25 = bm25_scores.iter().copied().fold(0.0f32, f32::max);
+        let has_lexical_hits = !query.trim().is_empty() && max_bm25 > 0.0;
 
         let raw_rel: Vec<(f64, f64)> = candidates
             .iter()
@@ -427,10 +448,15 @@ impl SkillCompiler {
                 let util_prior = utility_opt
                     .map(|u| u.multiplier_for(&c.section_key))
                     .unwrap_or(1.0);
-                // When query terms hit the section, BM25F dominates; otherwise preserve a smooth
-                // lead-section fallback for explicitly requested `load_skills` so they never drop to 0.
+                // Relevance-knee hygiene: once at least one section matches the query lexically
+                // (`has_lexical_hits`), zero-hit sibling sections receive `0.0` so merged canonical
+                // skills NEVER pad the prompt with unrelated sections just to fill the budget.
+                // When no section matched lexically (e.g. explicit `load_skills` with an empty or
+                // generic query), preserve a smooth lead-section fallback.
                 let base_signal = if bm25 > 0.0 {
                     (bm25 as f64) + 0.25 * parent_prior
+                } else if has_lexical_hits {
+                    0.0
                 } else {
                     0.20 * parent_prior
                 };
@@ -445,8 +471,12 @@ impl SkillCompiler {
             .max(1e-6);
 
         // 4. Greedy Maximal Marginal Relevance (MMR) selection with hard redundancy suppression
+        //    and relevance-knee cutoff (prevents weak tail sections from diluting prompt focus).
+        const TAIL_REL_KNEE: f64 = 0.25;
         let mut chosen_indices: Vec<usize> = Vec::new();
-        let mut remaining: Vec<usize> = (0..candidates.len()).collect();
+        let mut remaining: Vec<usize> = (0..candidates.len())
+            .filter(|&i| !has_lexical_hits || raw_rel[i].0 > 0.0)
+            .collect();
         let mut suppressed_duplicates = 0usize;
         let mut chars_used = 0usize;
         let mut deferred_pointers = Vec::new();
@@ -458,6 +488,9 @@ impl SkillCompiler {
 
             for (pos, &idx) in remaining.iter().enumerate() {
                 let norm_rel = raw_rel[idx].0 / max_rel;
+                if has_lexical_hits && !chosen_indices.is_empty() && norm_rel < TAIL_REL_KNEE {
+                    continue;
+                }
                 let max_sim = chosen_indices
                     .iter()
                     .map(|&sel_idx| {
@@ -531,7 +564,7 @@ impl SkillCompiler {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         for idx in remaining.into_iter().take(6) {
-            if raw_rel[idx].0 > 0.25 * max_rel {
+            if raw_rel[idx].0 > 0.15 * max_rel {
                 let c = &candidates[idx];
                 let ptr = format!("{}#{}", c.skill_name, c.heading);
                 if !deferred_pointers.contains(&ptr) {
@@ -697,10 +730,19 @@ impl SkillCompiler {
         }
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for skill in skills {
-            let domain = canonical_domain_family(skill.category());
+            let domain = skill.domain_family();
+            // Exclude cross-cutting process/communication skills (`workflow`, `general`) from
+            // execution-domain entropy so e.g. `frontend-design` + `caveman` never triggers a
+            // false multi-domain MiniPub team fan-out.
+            if matches!(domain, "workflow" | "general") {
+                continue;
+            }
             *counts.entry(domain.to_string()).or_insert(0) += 1;
         }
-        let total = skills.len() as f64;
+        if counts.is_empty() {
+            return TaskDomainSpread::default();
+        }
+        let total: f64 = counts.values().sum::<usize>() as f64;
         let entropy: f64 = counts
             .values()
             .map(|&c| {
@@ -821,7 +863,7 @@ impl SkillCompiler {
                     canonical_representative: skills[rep_idx].name.clone(),
                     members,
                     max_pairwise_cosine: max_sim,
-                    domain: canonical_domain_family(skills[rep_idx].category()).to_string(),
+                    domain: skills[rep_idx].domain_family().to_string(),
                 });
             }
         }
@@ -835,32 +877,414 @@ impl SkillCompiler {
         });
         clusters
     }
+
+    /// Algorithmically merges a family of related skills into ONE clean, section-structured
+    /// canonical `VaultSkill`, deduplicating overlapping `## Sections` via TF-IDF cosine +
+    /// Sørensen–Dice bigram overlap while preserving every member's unique sections and producing
+    /// an exact `alias -> section_heading` routing table.
+    #[must_use]
+    pub fn merge_skill_family(
+        spec: &CanonicalFamilySpec<'_>,
+        members: &[VaultSkill],
+    ) -> Option<MergedSkillFamily> {
+        if members.is_empty() {
+            return None;
+        }
+
+        let primary = &members[0];
+        let canonical_lower = spec.canonical_name.trim().to_ascii_lowercase();
+
+        // 1. Collect all atomic sections across all family members
+        struct RawMemberSection {
+            member_slug: String,
+            heading: String,
+            body: String,
+            member_allowed_tools: Vec<String>,
+        }
+
+        let mut raw_sections: Vec<RawMemberSection> = Vec::new();
+        for (member_idx, member) in members.iter().enumerate() {
+            let is_primary = member_idx == 0;
+            let member_slug = member.name.trim().to_ascii_lowercase();
+            let member_tools = member.frontmatter.allowed_tools.clone();
+            let parsed = split_markdown_sections(&member.instructions);
+            if parsed.is_empty() {
+                let body = member.instructions.trim().to_string();
+                if !body.is_empty() {
+                    let heading = if is_primary {
+                        "Overview".to_string()
+                    } else {
+                        format!("{} [{}]", member.name, member_slug)
+                    };
+                    raw_sections.push(RawMemberSection {
+                        member_slug,
+                        heading,
+                        body,
+                        member_allowed_tools: member_tools,
+                    });
+                }
+            } else {
+                for sec in parsed {
+                    let body = sec.body.trim().to_string();
+                    if body.len() < 12 {
+                        continue;
+                    }
+                    let clean_h = sec.heading.trim();
+                    let heading = if is_primary && member_slug == canonical_lower {
+                        if clean_h.is_empty() || clean_h.eq_ignore_ascii_case("Overview") {
+                            format!("{} — Overview", member.name)
+                        } else {
+                            clean_h.to_string()
+                        }
+                    } else if clean_h.is_empty() {
+                        format!("{} [{}]", member.name, member_slug)
+                    } else {
+                        format!("{} [{}]", clean_h, member_slug)
+                    };
+                    raw_sections.push(RawMemberSection {
+                        member_slug: member_slug.clone(),
+                        heading,
+                        body,
+                        member_allowed_tools: member_tools.clone(),
+                    });
+                }
+            }
+        }
+
+        if raw_sections.is_empty() {
+            return None;
+        }
+
+        // 2. Build corpus TF-IDF vectors over all family sections for algorithmic deduplication
+        let n = raw_sections.len();
+        let mut df: HashMap<u64, usize> = HashMap::new();
+        for s in &raw_sections {
+            let mut seen = BTreeSet::new();
+            for tok in tokenize_terms(&s.body) {
+                let stem = normalize_morph_stem(&tok);
+                if stem.len() >= 2 {
+                    seen.insert(fnv1a64(stem.as_bytes()));
+                }
+            }
+            for h in seen {
+                *df.entry(h).or_insert(0) += 1;
+            }
+        }
+        let vecs: Vec<HashMap<u64, f64>> = raw_sections
+            .iter()
+            .map(|s| build_normalized_stem_vec(&s.body, &df, n))
+            .collect();
+
+        // 3. Deduplicate clone/boilerplate sections while guaranteeing every absorbed member
+        //    retains at least one anchor heading for alias -> section lookup.
+        let mut kept_indices: Vec<usize> = Vec::new();
+        let mut kept_member_counts: HashMap<String, usize> = HashMap::new();
+        let mut alias_sections: BTreeMap<String, String> = BTreeMap::new();
+        let mut duplicate_sections_merged = 0usize;
+
+        for idx in 0..raw_sections.len() {
+            let cand = &raw_sections[idx];
+            let member_already_represented = kept_member_counts
+                .get(&cand.member_slug)
+                .copied()
+                .unwrap_or(0)
+                > 0;
+
+            let mut dup_of: Option<usize> = None;
+            for &k_idx in &kept_indices {
+                let cos = cosine_sparse(&vecs[idx], &vecs[k_idx]);
+                if cos >= SECTION_COSINE_DUP_CUTOFF
+                    || sorensen_dice_bigrams(&cand.body, &raw_sections[k_idx].body)
+                        >= SECTION_BIGRAM_DUP_CUTOFF
+                {
+                    dup_of = Some(k_idx);
+                    break;
+                }
+            }
+
+            if let Some(existing_idx) = dup_of {
+                if cand.member_slug != canonical_lower
+                    && !alias_sections.contains_key(&cand.member_slug)
+                {
+                    alias_sections.insert(
+                        cand.member_slug.clone(),
+                        raw_sections[existing_idx].heading.clone(),
+                    );
+                }
+                if member_already_represented
+                    || cosine_sparse(&vecs[idx], &vecs[existing_idx]) >= 0.72
+                {
+                    duplicate_sections_merged += 1;
+                    continue;
+                }
+            }
+
+            kept_indices.push(idx);
+            *kept_member_counts
+                .entry(cand.member_slug.clone())
+                .or_insert(0) += 1;
+            if cand.member_slug != canonical_lower
+                && !alias_sections.contains_key(&cand.member_slug)
+            {
+                alias_sections.insert(cand.member_slug.clone(), cand.heading.clone());
+            }
+        }
+
+        // 4. Assemble clean section-structured markdown body & per-section allowed_tools map
+        let mut merged_body = String::new();
+        let mut section_allowed_tools: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let _ = writeln!(merged_body, "# {}\n", spec.canonical_name);
+        let _ = writeln!(merged_body, "{}\n", spec.description.trim());
+        for &idx in &kept_indices {
+            let sec = &raw_sections[idx];
+            let _ = writeln!(merged_body, "## {}\n", sec.heading);
+            let _ = writeln!(merged_body, "{}\n", sec.body.trim());
+            if !sec.member_allowed_tools.is_empty() {
+                let entry = section_allowed_tools
+                    .entry(sec.heading.clone())
+                    .or_default();
+                for tool in &sec.member_allowed_tools {
+                    let trimmed = tool.trim();
+                    if !trimmed.is_empty()
+                        && !entry
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+                    {
+                        entry.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+
+        // 5. Merge metadata cleanly across all members
+        let mut triggers: Vec<String> = Vec::new();
+        let mut aliases: Vec<String> = Vec::new();
+        let mut globs: Vec<String> = Vec::new();
+        let mut allowed_tools: Vec<String> = Vec::new();
+        let mut after_tools: Vec<String> = Vec::new();
+        let mut enrichments: Vec<String> = Vec::new();
+
+        let push_unique = |vec: &mut Vec<String>, val: &str| {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && !vec.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                vec.push(trimmed.to_string());
+            }
+        };
+
+        for member in members {
+            let m_slug = member.name.trim().to_ascii_lowercase();
+            if m_slug != canonical_lower {
+                push_unique(&mut aliases, &m_slug);
+                push_unique(&mut triggers, &m_slug);
+            }
+            for a in &member.frontmatter.aliases {
+                let al = a.trim().to_ascii_lowercase();
+                if al != canonical_lower {
+                    push_unique(&mut aliases, &al);
+                    push_unique(&mut triggers, &al);
+                }
+            }
+            for t in &member.frontmatter.triggers {
+                push_unique(&mut triggers, t);
+            }
+            for g in &member.frontmatter.globs {
+                push_unique(&mut globs, g);
+            }
+            for tool in &member.frontmatter.allowed_tools {
+                push_unique(&mut allowed_tools, tool);
+            }
+            for tool in &member.frontmatter.after_tools {
+                push_unique(&mut after_tools, tool);
+            }
+            for e in &member.frontmatter.enrichments {
+                push_unique(&mut enrichments, e);
+            }
+        }
+
+        let when_repo_state = if members
+            .iter()
+            .all(|m| !m.frontmatter.when_repo_state.is_empty())
+        {
+            let mut merged = Vec::new();
+            for m in members {
+                for s in &m.frontmatter.when_repo_state {
+                    push_unique(&mut merged, s);
+                }
+            }
+            merged
+        } else {
+            Vec::new()
+        };
+        let requires_tools = if members
+            .iter()
+            .all(|m| !m.frontmatter.requires_tools.is_empty())
+        {
+            primary.frontmatter.requires_tools.clone()
+        } else {
+            Vec::new()
+        };
+        let fallback_for_tools = if members
+            .iter()
+            .all(|m| !m.frontmatter.fallback_for_tools.is_empty())
+        {
+            primary.frontmatter.fallback_for_tools.clone()
+        } else {
+            Vec::new()
+        };
+        let context = if members
+            .iter()
+            .all(|m| m.frontmatter.context_mode() == crate::vault::models::SkillContextMode::Fork)
+        {
+            primary.frontmatter.context.clone()
+        } else {
+            None
+        };
+        let agent = if context.is_some() {
+            primary.frontmatter.agent.clone()
+        } else {
+            None
+        };
+
+        let fm = crate::vault::models::SkillFrontmatter {
+            name: canonical_lower.clone(),
+            description: spec.description.trim().to_string(),
+            version: primary.frontmatter.version.clone(),
+            author: primary
+                .frontmatter
+                .author
+                .clone()
+                .or_else(|| Some("minicode".to_string())),
+            category: Some(spec.category.to_string()),
+            domain: Some(spec.domain.to_string()),
+            kind: Some(
+                spec.kind_override
+                    .unwrap_or_else(|| primary.kind().as_str())
+                    .to_string(),
+            ),
+            aliases,
+            section_allowed_tools,
+            globs,
+            triggers,
+            always_apply: primary.frontmatter.always_apply,
+            allowed_tools,
+            when_repo_state,
+            after_tools,
+            requires_tools,
+            fallback_for_tools,
+            enrichments,
+            context,
+            agent,
+        };
+        let instructions = merged_body.trim().to_string();
+        let raw_content = crate::vault::models::format_skill_markdown(&fm, &instructions);
+        let skill = VaultSkill {
+            name: canonical_lower,
+            description: fm.description.clone(),
+            scope: primary.scope,
+            frontmatter: fm,
+            instructions,
+            raw_content,
+            path: primary.path.clone(),
+            is_active_in_project: members.iter().any(|m| m.is_active_in_project),
+        };
+
+        Some(MergedSkillFamily {
+            skill,
+            alias_sections: alias_sections.into_iter().collect(),
+            sections_kept: kept_indices.len(),
+            duplicate_sections_merged,
+        })
+    }
 }
 
-/// Maps fine-grained vault categories to orthogonal engineering domain families.
+/// Specification for consolidating a family of overlapping skills into one canonical skill.
+#[derive(Debug, Clone, Copy)]
+pub struct CanonicalFamilySpec<'a> {
+    pub canonical_name: &'a str,
+    pub domain: &'a str,
+    pub category: &'a str,
+    pub description: &'a str,
+    pub kind_override: Option<&'a str>,
+}
+
+/// Output of [`SkillCompiler::merge_skill_family`] including the deduplicated canonical skill and
+/// exact `alias -> section_heading` routing map.
+#[derive(Debug, Clone)]
+pub struct MergedSkillFamily {
+    pub skill: VaultSkill,
+    pub alias_sections: Vec<(String, String)>,
+    pub sections_kept: usize,
+    pub duplicate_sections_merged: usize,
+}
+
+/// The 12 canonical orthogonal engineering domains covering the entire MiniVault catalog with
+/// zero catch-all buckets and zero unmapped `"general"` leaks.
+pub const CANONICAL_DOMAINS: [&str; 12] = [
+    "frontend",
+    "motion-creative",
+    "mobile",
+    "backend",
+    "data-ml",
+    "testing",
+    "security",
+    "devops",
+    "browser-web",
+    "architecture",
+    "docs",
+    "workflow",
+];
+
+/// Maps fine-grained vault categories to the 12 canonical orthogonal engineering domain families.
 #[must_use]
 pub fn canonical_domain_family(category: &str) -> &'static str {
     match category.trim().to_ascii_lowercase().as_str() {
-        "frontend" | "ui-styling" | "creative" | "design" | "mobile" => "frontend",
-        "backend" | "api" | "database" | "systems" | "rust" | "python" => "backend",
+        "frontend" | "ui-styling" | "design" => "frontend",
+        "motion-creative" | "creative" | "motion" | "video" | "animation" => "motion-creative",
+        "mobile" | "ios" | "android" | "flutter" => "mobile",
+        "backend" | "api" | "api-architecture" | "database" | "systems" | "runtime"
+        | "language" | "rust" | "python" => "backend",
+        "data-ml" | "ai" | "ml" | "llm" => "data-ml",
+        "testing" | "frontend-e2e" | "quality" | "quality-review" | "debugging" => "testing",
         "security" | "audit" => "security",
-        "testing" | "frontend-e2e" | "quality" | "debugging" => "testing",
-        "devops" | "cloud" | "infra" | "git" => "devops",
-        "architecture" | "planning" | "docs" | "orchestrator" => "architecture",
+        "devops" | "cloud" | "infra" | "infrastructure" | "git" => "devops",
+        "browser-web" | "browser" => "browser-web",
+        "architecture" | "planning" => "architecture",
+        "docs" | "documentation" | "writing" => "docs",
+        "workflow" | "orchestrator" | "efficiency" => "workflow",
         _ => "general",
     }
 }
 
+/// Maps a canonical skill domain to its default `MiniPub` specialist role slug.
 #[must_use]
 pub fn domain_to_minipub_role(domain: &str) -> Option<&'static str> {
     match domain {
-        "frontend" => Some("frontend"),
-        "backend" => Some("backend"),
+        "frontend" | "mobile" => Some("frontend"),
+        "motion-creative" => Some("designer"),
+        "backend" | "data-ml" => Some("backend"),
         "security" => Some("security"),
         "testing" => Some("tester"),
-        "architecture" => Some("architect"),
         "devops" => Some("coder"),
+        "browser-web" => Some("scout"),
+        "docs" => Some("content_writer"),
+        "architecture" | "workflow" => Some("architect"),
         _ => None,
+    }
+}
+
+/// Returns `true` when a skill's canonical domain is compatible with a `MiniPub` role's domain
+/// family (e.g., `frontend` workers accept `frontend`, `motion-creative`, and `mobile`, while
+/// staying isolated from `backend`, `data-ml`, `devops`, and `security`).
+#[must_use]
+pub fn domain_matches_role_family(skill_domain: &str, role_domain: &str) -> bool {
+    if role_domain == "general" || skill_domain == "general" {
+        return true;
+    }
+    match role_domain {
+        "frontend" => matches!(skill_domain, "frontend" | "motion-creative" | "mobile"),
+        "backend" => matches!(skill_domain, "backend" | "data-ml"),
+        "architecture" => matches!(skill_domain, "architecture" | "workflow" | "docs"),
+        other => skill_domain == other,
     }
 }
 
@@ -1003,5 +1427,68 @@ mod tests {
         assert!(!clusters[0]
             .members
             .contains(&"postgres-migrations".to_string()));
+    }
+
+    #[test]
+    fn test_compile_brief_relevance_knee_drops_zero_hit_padding_and_keeps_fallback() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let hub = make_skill(
+            "better-interface",
+            "ui-styling",
+            "Multi-section UI hub",
+            "## WCAG Accessibility [better-accessibility]\nEnforce WCAG 2.2 keyboard roving tabindex, visible focus rings, and 320px reflow.\n\n## Print Typography [better-typography]\nMaintain 60-75ch line measure and tabular numbers on invoices.\n\n## Audio Waveform Sync [audio-sync]\nAlign PCM frame buffers with WebAudio clock timestamps cleanly.\n\n## Shader Lighting [webgl-shaders]\nCompile GLSL fragment shaders with normal mapping and Fresnel specular.\n",
+        );
+
+        let focused = SkillCompiler::compile_brief(
+            tmp.path(),
+            std::slice::from_ref(&hub),
+            "Audit WCAG 2.2 keyboard roving tabindex focus rings",
+            4_500,
+            6,
+            None,
+        );
+        assert_eq!(
+            focused.selected_sections.len(),
+            1,
+            "Relevance knee must not pad zero-hit sibling sections, got: {:?}",
+            focused
+                .selected_sections
+                .iter()
+                .map(|s| &s.heading)
+                .collect::<Vec<_>>()
+        );
+        assert!(focused.selected_sections[0]
+            .heading
+            .contains("Accessibility"));
+
+        // Explicit empty query keeps graceful lead-section fallback
+        let fallback = SkillCompiler::compile_brief(tmp.path(), &[hub], "", 4_500, 2, None);
+        assert!(!fallback.selected_sections.is_empty());
+    }
+
+    #[test]
+    fn test_workflow_domain_excluded_from_entropy_while_mobile_and_motion_trigger_split() {
+        let fe = make_skill(
+            "frontend-design",
+            "frontend",
+            "web ui",
+            "## UI\nDesign tokens.",
+        );
+        let caveman = make_skill("caveman", "efficiency", "terse", "## Mode\nBe concise.");
+        let with_workflow = SkillCompiler::compute_domain_spread(&[fe.clone(), caveman]);
+        assert!(
+            !with_workflow.recommends_specialist_team,
+            "Meta workflow skills must never trigger false multi-domain MiniPub fan-out: {:?}",
+            with_workflow
+        );
+        assert_eq!(with_workflow.distinct_domains, vec!["frontend"]);
+
+        let mobile = make_skill("flutter", "mobile", "dart", "## Mobile\nWidget trees.");
+        let motion = make_skill("remotion", "creative", "video", "## Video\nFrame timeline.");
+        let cross = SkillCompiler::compute_domain_spread(&[fe, mobile, motion]);
+        assert!(cross.recommends_specialist_team);
+        assert_eq!(cross.distinct_domains.len(), 3);
+        assert!(cross.recommended_roles.contains(&"frontend".to_string()));
+        assert!(cross.recommended_roles.contains(&"designer".to_string()));
     }
 }

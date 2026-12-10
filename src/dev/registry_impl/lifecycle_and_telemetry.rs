@@ -133,6 +133,26 @@ impl MiniDevRegistry {
     /// keeps live `Frontend`/`Backend` daemons and GUI browsers running while still closing
     /// headless inspection browsers.
     pub async fn cleanup_after_turn_completion(&self, preserve_persistent_preview: bool) -> usize {
+        self.cleanup_after_turn_completion_inner(None, preserve_persistent_preview)
+            .await
+    }
+
+    /// Workspace-scoped turn-boundary cleanup so an `AgentLoop` turn completing in one workspace
+    /// never terminates active background processes belonging to a different workspace.
+    pub async fn cleanup_after_turn_completion_for_workspace(
+        &self,
+        workspace_root: &Path,
+        preserve_persistent_preview: bool,
+    ) -> usize {
+        self.cleanup_after_turn_completion_inner(Some(workspace_root), preserve_persistent_preview)
+            .await
+    }
+
+    async fn cleanup_after_turn_completion_inner(
+        &self,
+        workspace_filter: Option<&Path>,
+        preserve_persistent_preview: bool,
+    ) -> usize {
         let mut stopped = 0usize;
 
         if preserve_persistent_preview {
@@ -149,14 +169,17 @@ impl MiniDevRegistry {
                 let lock = self.processes.read().await;
                 lock.values()
                     .filter(|h| {
-                        matches!(
+                        let type_ok = matches!(
                             h.process_type,
                             DevProcessType::Frontend
                                 | DevProcessType::Backend
                                 | DevProcessType::Script
                                 | DevProcessType::Docker
                                 | DevProcessType::Timer
-                        )
+                        );
+                        let ws_ok = workspace_filter
+                            .is_none_or(|ws| Self::task_belongs_to_workspace(&h.working_dir, ws));
+                        type_ok && ws_ok
                     })
                     .cloned()
                     .collect()
@@ -238,15 +261,29 @@ impl MiniDevRegistry {
     /// Terminates all currently running non-daemon background tasks (builds, tests, scripts,
     /// timers) — used on turn cancellation (`Ctrl+C`) or fatal turn abort.
     pub async fn stop_active_non_daemon_tasks(&self) -> usize {
+        self.stop_active_non_daemon_tasks_inner(None).await
+    }
+
+    /// Workspace-scoped variant of [`Self::stop_active_non_daemon_tasks`] so a turn boundary
+    /// only stops tasks running inside its own workspace (preventing cross-workspace interference).
+    pub async fn stop_active_non_daemon_tasks_for_workspace(&self, workspace_root: &Path) -> usize {
+        self.stop_active_non_daemon_tasks_inner(Some(workspace_root))
+            .await
+    }
+
+    async fn stop_active_non_daemon_tasks_inner(&self, workspace_filter: Option<&Path>) -> usize {
         let handles: Vec<Arc<DevProcessHandle>> = {
             let lock = self.processes.read().await;
             lock.values()
                 .filter(|h| {
-                    !h.is_daemon
+                    let type_ok = !h.is_daemon
                         && !matches!(
                             h.process_type,
                             DevProcessType::Worker | DevProcessType::Swarm | DevProcessType::Cron
-                        )
+                        );
+                    let ws_ok = workspace_filter
+                        .is_none_or(|ws| Self::task_belongs_to_workspace(&h.working_dir, ws));
+                    type_ok && ws_ok
                 })
                 .cloned()
                 .collect()

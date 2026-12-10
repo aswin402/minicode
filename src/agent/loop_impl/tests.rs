@@ -1265,7 +1265,11 @@ async fn test_minitest62_async_background_yield_and_kill_guard_protection() {
     ));
     std::fs::create_dir_all(&temp_dir).unwrap();
 
+    let _global_lock = crate::dev::registry::global_dev_registry_test_lock()
+        .lock()
+        .await;
     let global_reg = crate::dev::registry::get_global_dev_registry();
+    let _ = global_reg.drain_steering_prompts();
     let req = crate::dev::models::SpawnDevRequest {
         command: "sleep 3 && echo async_done".to_string(),
         name: Some("test-async-cargo-build".to_string()),
@@ -1315,7 +1319,8 @@ async fn test_minitest62_async_background_yield_and_kill_guard_protection() {
         "TurnPromptGuard must clear recorded user prompt once execute_turn finishes"
     );
 
-    // Clean up background test task & global flag
+    // Clean up background test task & global flags
+    global_reg.set_async_idle_wakeup_enabled(false);
     global_reg.set_continuation_armed(false);
     let _ = global_reg.stop(&task_summary.id).await;
     let _ = std::fs::remove_dir_all(&temp_dir);
@@ -1408,7 +1413,11 @@ async fn test_algorithmic_polarity_epoch_universal_async_and_pagerank_reviewer()
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(ws.join("src/core")).unwrap();
+    let _global_lock = crate::dev::registry::global_dev_registry_test_lock()
+        .lock()
+        .await;
     let global_reg = crate::dev::registry::get_global_dev_registry();
+    let _ = global_reg.drain_steering_prompts();
     global_reg.set_async_idle_wakeup_enabled(true);
 
     // 3a. Fast unrecognized command (`echo`) in async TUI mode runs synchronously and prunes itself
@@ -1426,9 +1435,9 @@ async fn test_algorithmic_polarity_epoch_universal_async_and_pagerank_reviewer()
         leaked
     );
 
-    // 3b. Slow unrecognized command (`sleep 0.6`) exceeding `wait_ms = 100` auto-promotes to `minitask`
+    // 3b. Slow unrecognized command (`sleep 1.5`) exceeding `wait_ms = 100` auto-promotes to `minitask`
     //     and sets structured `is_command_currently_detached` until exit!
-    let slow_cmd = "sleep 0.6";
+    let slow_cmd = "sleep 1.5";
     let slow_out = crate::tools::exec::exec_managed_background_task(&ws, slow_cmd, 100, None)
         .await
         .expect("slow_out");
@@ -1437,7 +1446,12 @@ async fn test_algorithmic_polarity_epoch_universal_async_and_pagerank_reviewer()
         "Detached command must be tracked structurally in MiniDevRegistry, out:\n{}",
         slow_out
     );
-    tokio::time::sleep(std::time::Duration::from_millis(850)).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+    while global_reg.is_command_currently_detached(slow_cmd)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert!(
         !global_reg.is_command_currently_detached(slow_cmd),
         "Structured detach state must clear automatically once background process exits"

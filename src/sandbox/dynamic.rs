@@ -15,8 +15,12 @@ use std::time::{Duration, Instant};
 pub enum SandboxBackendType {
     /// Linux unprivileged namespaces via Bubblewrap (`bwrap`).
     Bubblewrap,
-    /// Linux kernel Landlock filesystem & network ruleset with POSIX rlimits.
+    /// Linux kernel Landlock filesystem/network ruleset + seccomp-BPF syscall filter + POSIX rlimits.
     Landlock,
+    /// macOS kernel Seatbelt (`sandbox-exec` SBPL) filesystem/credential/network confinement.
+    Seatbelt,
+    /// Windows kernel Job Object (`KILL_ON_JOB_CLOSE`, memory/process/UI restrictions).
+    WindowsJobObject,
     /// Cross-platform process-isolated execution with sanitized environment.
     ProcessIsolated,
 }
@@ -25,7 +29,9 @@ impl std::fmt::Display for SandboxBackendType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Bubblewrap => write!(f, "bubblewrap (namespaces)"),
-            Self::Landlock => write!(f, "landlock (kernel fs/net)"),
+            Self::Landlock => write!(f, "landlock+seccomp (kernel fs/net/bpf)"),
+            Self::Seatbelt => write!(f, "seatbelt (macOS SBPL)"),
+            Self::WindowsJobObject => write!(f, "windows-job-object (Win32 kernel)"),
             Self::ProcessIsolated => write!(f, "process-isolated"),
         }
     }
@@ -34,14 +40,19 @@ impl std::fmt::Display for SandboxBackendType {
 /// Preferred backend selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SandboxBackendPreference {
-    /// Automatically selects the most secure available backend (Bubblewrap -> Landlock -> ProcessIsolated).
+    /// Automatically selects the strongest available OS kernel backend
+    /// (Linux: Bubblewrap -> Landlock+seccomp; macOS: Seatbelt; Windows: JobObject; fallback: ProcessIsolated).
     #[default]
     Auto,
     /// Force Bubblewrap namespaces (fails if bwrap is missing).
     Bubblewrap,
-    /// Force Landlock kernel sandboxing.
+    /// Force Landlock + seccomp kernel sandboxing.
     Landlock,
-    /// Standard sanitized process isolation without namespaces.
+    /// Force macOS Seatbelt (`sandbox-exec`) sandboxing.
+    Seatbelt,
+    /// Force Windows Job Object sandboxing.
+    WindowsJobObject,
+    /// Standard sanitized process isolation without kernel namespaces.
     ProcessIsolated,
 }
 
@@ -97,9 +108,32 @@ pub struct SandboxExecutionResult {
     pub discarded_files: Vec<String>,
 }
 
-/// Checks if bubblewrap (`bwrap`) is available on the system PATH.
+/// Checks if bubblewrap (`bwrap`) is installed AND allowed to create unprivileged user namespaces
+/// on this host (cached once per process). Prevents runtime failures inside Docker/K8s containers
+/// or Ubuntu 24.04+ AppArmor profiles where the `bwrap` binary exists on PATH yet `--unshare-user`
+/// is denied by the kernel, allowing automatic fallback to `Landlock+seccomp`.
 pub fn is_bwrap_available() -> bool {
-    which::which("bwrap").is_ok()
+    static BWRAP_USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BWRAP_USABLE.get_or_init(|| {
+        if which::which("bwrap").is_err() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            std::process::Command::new("bwrap")
+                .args(["--ro-bind", "/", "/", "--unshare-user", "--", "/bin/true"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    })
 }
 
 /// Determines the best active sandbox backend given the host environment and preference.
@@ -116,8 +150,40 @@ pub fn resolve_backend(pref: SandboxBackendPreference) -> Result<SandboxBackendT
             }
         }
         SandboxBackendPreference::Landlock => Ok(SandboxBackendType::Landlock),
+        SandboxBackendPreference::Seatbelt => {
+            if crate::sandbox::seatbelt::is_seatbelt_available() {
+                Ok(SandboxBackendType::Seatbelt)
+            } else {
+                Err(ToolError::CommandExec(
+                    "macOS Seatbelt (`sandbox-exec`) is unavailable on this host".to_string(),
+                )
+                .into())
+            }
+        }
+        SandboxBackendPreference::WindowsJobObject => {
+            if crate::sandbox::windows_sandbox::is_windows_job_sandbox_available() {
+                Ok(SandboxBackendType::WindowsJobObject)
+            } else {
+                Err(ToolError::CommandExec(
+                    "Windows Job Object sandboxing is only available on Windows".to_string(),
+                )
+                .into())
+            }
+        }
         SandboxBackendPreference::ProcessIsolated => Ok(SandboxBackendType::ProcessIsolated),
         SandboxBackendPreference::Auto => {
+            #[cfg(target_os = "macos")]
+            {
+                if crate::sandbox::seatbelt::is_seatbelt_available() {
+                    return Ok(SandboxBackendType::Seatbelt);
+                }
+            }
+            #[cfg(target_os = "windows")]
+            {
+                if crate::sandbox::windows_sandbox::is_windows_job_sandbox_available() {
+                    return Ok(SandboxBackendType::WindowsJobObject);
+                }
+            }
             if is_bwrap_available() {
                 Ok(SandboxBackendType::Bubblewrap)
             } else {
@@ -198,6 +264,12 @@ pub async fn run_sandboxed(
                 true,
             )
             .await
+        }
+        SandboxBackendType::Seatbelt => {
+            run_seatbelt(workspace_root, &effective_workspace, command_str, policy).await
+        }
+        SandboxBackendType::WindowsJobObject => {
+            run_windows_job_sandbox(&effective_workspace, command_str, policy).await
         }
         SandboxBackendType::ProcessIsolated => {
             run_landlock_or_isolated(
@@ -372,7 +444,84 @@ async fn run_bwrap(
     execute_std_command_with_limits(bwrap_cmd, policy).await
 }
 
-/// Executes command using Landlock (Linux) or sanitized process isolation (cross-platform).
+/// Executes command inside a macOS Seatbelt (`sandbox-exec` SBPL) profile with sanitized environment.
+async fn run_seatbelt(
+    _host_workspace: &Path,
+    effective_workspace: &Path,
+    command_str: &str,
+    policy: &SandboxPolicy,
+) -> Result<RawCommandOutput> {
+    let spec = crate::sandbox::seatbelt::SeatbeltProfileSpec::for_workspace(
+        effective_workspace,
+        policy.allow_network,
+        policy.read_only_workspace,
+    );
+    let mut std_cmd =
+        crate::sandbox::seatbelt::build_seatbelt_command("/bin/sh", command_str, &spec);
+    apply_sanitized_sandbox_env(&mut std_cmd, effective_workspace, policy, "seatbelt");
+    execute_std_command_with_limits(std_cmd, policy).await
+}
+
+/// Executes command inside a Windows Job Object kernel container with sanitized environment.
+async fn run_windows_job_sandbox(
+    effective_workspace: &Path,
+    command_str: &str,
+    policy: &SandboxPolicy,
+) -> Result<RawCommandOutput> {
+    #[cfg(windows)]
+    let mut std_cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").arg(command_str);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut std_cmd = {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(command_str);
+        c
+    };
+    apply_sanitized_sandbox_env(
+        &mut std_cmd,
+        effective_workspace,
+        policy,
+        "windows-job-object",
+    );
+    execute_std_command_with_limits(std_cmd, policy).await
+}
+
+fn apply_sanitized_sandbox_env(
+    std_cmd: &mut std::process::Command,
+    effective_workspace: &Path,
+    policy: &SandboxPolicy,
+    backend_label: &str,
+) {
+    std_cmd.env_clear();
+    std_cmd.current_dir(effective_workspace);
+
+    for &var_name in WHITELIST_ENV_VARS {
+        if let Ok(val) = std::env::var(var_name) {
+            std_cmd.env(var_name, val);
+        }
+    }
+    for (key, val) in std::env::vars() {
+        let key_upper = key.to_uppercase();
+        let is_sensitive = SECRET_PATTERNS.iter().any(|&pat| key_upper.contains(pat));
+        let has_blocked_prefix = BLOCKED_PREFIXES
+            .iter()
+            .any(|&pfx| key_upper.starts_with(pfx));
+        if !is_sensitive && !has_blocked_prefix && !WHITELIST_ENV_VARS.contains(&key.as_str()) {
+            std_cmd.env(key, val);
+        }
+    }
+    for (k, v) in &policy.extra_env {
+        std_cmd.env(k, v);
+    }
+    std_cmd.env("MINICODE_WORKSPACE", effective_workspace);
+    std_cmd.env("MINICODE_SANDBOX", "1");
+    std_cmd.env("MINICODE_SANDBOX_BACKEND", backend_label);
+}
+
+/// Executes command using Landlock + seccomp (Linux) or sanitized process isolation (cross-platform).
 async fn run_landlock_or_isolated(
     _host_workspace: &Path,
     effective_workspace: &Path,
@@ -380,41 +529,24 @@ async fn run_landlock_or_isolated(
     policy: &SandboxPolicy,
     _use_landlock: bool,
 ) -> Result<RawCommandOutput> {
-    let mut std_cmd = std::process::Command::new("sh");
-    std_cmd.env_clear();
-    std_cmd.current_dir(effective_workspace);
-
-    // Whitelisted variables
-    for &var_name in WHITELIST_ENV_VARS {
-        if let Ok(val) = std::env::var(var_name) {
-            std_cmd.env(var_name, val);
-        }
-    }
-
-    // Filter host environment against secret patterns
-    for (key, val) in std::env::vars() {
-        let key_upper = key.to_uppercase();
-        let is_sensitive = SECRET_PATTERNS.iter().any(|&pat| key_upper.contains(pat));
-        let has_blocked_prefix = BLOCKED_PREFIXES
-            .iter()
-            .any(|&pfx| key_upper.starts_with(pfx));
-
-        if !is_sensitive && !has_blocked_prefix && !WHITELIST_ENV_VARS.contains(&key.as_str()) {
-            std_cmd.env(key, val);
-        }
-    }
-
-    // Injected custom variables
-    for (k, v) in &policy.extra_env {
-        std_cmd.env(k, v);
-    }
-
-    std_cmd.env("MINICODE_WORKSPACE", effective_workspace);
-    std_cmd.env("MINICODE_SANDBOX", "1");
-    std_cmd.env(
-        "MINICODE_SANDBOX_BACKEND",
+    #[cfg(windows)]
+    let mut std_cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").arg(command_str);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut std_cmd = {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(command_str);
+        c
+    };
+    apply_sanitized_sandbox_env(
+        &mut std_cmd,
+        effective_workspace,
+        policy,
         if _use_landlock {
-            "landlock"
+            "landlock+seccomp"
         } else {
             "process-isolated"
         },
@@ -433,8 +565,6 @@ async fn run_landlock_or_isolated(
         }
     }
 
-    std_cmd.arg("-c").arg(command_str);
-
     #[cfg(target_os = "linux")]
     if _use_landlock {
         let ws = effective_workspace.to_path_buf();
@@ -449,7 +579,13 @@ async fn run_landlock_or_isolated(
                             std::io::ErrorKind::PermissionDenied,
                             format!("Landlock sandbox enforcement failed: {}", e),
                         )
-                    })
+                    })?;
+                crate::sandbox::linux_isolation::apply_linux_seccomp_filter().map_err(|e| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("Linux seccomp-BPF enforcement failed: {}", e),
+                    )
+                })
             });
         }
     }
@@ -503,6 +639,27 @@ async fn execute_std_command_with_limits(
     let mut child = tokio_cmd
         .spawn()
         .map_err(|e| ToolError::CommandExec(format!("Process spawn error: {}", e)))?;
+
+    // On Windows, attach the child immediately to a kernel Job Object (`KILL_ON_JOB_CLOSE`,
+    // active process ceiling, optional memory limit, UI restrictions) held for the process lifetime.
+    #[cfg(target_os = "windows")]
+    let _win_job_guard = {
+        let spec = crate::sandbox::windows_sandbox::WindowsSandboxSpec::from_memory_limit(
+            policy.max_memory_mb,
+        );
+        match crate::sandbox::windows_sandbox::WindowsJobObjectGuard::create(&spec) {
+            Ok(guard) => {
+                if let Some(raw_h) = child.raw_handle() {
+                    let _ = guard.assign_process_handle(raw_h);
+                }
+                Some(guard)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "Windows Job Object creation failed; continuing");
+                None
+            }
+        }
+    };
 
     let child_pid = child.id().unwrap_or(0);
     if child_pid > 0 {
@@ -798,5 +955,29 @@ mod tests {
         assert!(!is_likely_network_or_server_command(
             "grep -rn 'reserve' src/"
         ));
+    }
+
+    #[test]
+    fn test_cross_platform_backend_resolution_and_display() {
+        let auto_backend = resolve_backend(SandboxBackendPreference::Auto).expect("resolve Auto");
+        #[cfg(target_os = "macos")]
+        assert_eq!(auto_backend, SandboxBackendType::Seatbelt);
+        #[cfg(target_os = "windows")]
+        assert_eq!(auto_backend, SandboxBackendType::WindowsJobObject);
+        #[cfg(target_os = "linux")]
+        assert!(matches!(
+            auto_backend,
+            SandboxBackendType::Bubblewrap
+                | SandboxBackendType::Landlock
+                | SandboxBackendType::ProcessIsolated
+        ));
+
+        assert!(SandboxBackendType::Seatbelt
+            .to_string()
+            .contains("seatbelt"));
+        assert!(SandboxBackendType::Landlock.to_string().contains("seccomp"));
+        assert!(SandboxBackendType::WindowsJobObject
+            .to_string()
+            .contains("windows-job-object"));
     }
 }

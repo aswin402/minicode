@@ -1983,26 +1983,78 @@ pub async fn exec_cmd_full(
     }
 
     let timeout = resolve_smart_exec_timeout(command_str, timeout_secs);
+    let sandbox_cfg = crate::config::Config::load_for_workspace(workspace_root).sandbox;
 
     let shell_bin = crate::sandbox::env::resolve_preferred_shell();
-    let mut std_cmd = build_sanitized_command(shell_bin, workspace_root);
-    std_cmd.arg("-c").arg(command_str);
-
-    #[cfg(target_os = "linux")]
-    {
-        let ws = workspace_root.to_path_buf();
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            std_cmd.pre_exec(move || {
-                apply_landlock_sandbox(&ws, true).map_err(|e| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!("Landlock sandbox failed: {}", e),
-                    )
-                })
-            });
+    #[cfg(target_os = "macos")]
+    let std_cmd = if sandbox_cfg.enabled && crate::sandbox::seatbelt::is_seatbelt_available() {
+        let net_policy = match sandbox_cfg.network_policy.as_str() {
+            "deny" => crate::sandbox::seatbelt::SeatbeltNetworkPolicy::Deny,
+            "localhost" => crate::sandbox::seatbelt::SeatbeltNetworkPolicy::AllowLocalhost,
+            _ => crate::sandbox::seatbelt::SeatbeltNetworkPolicy::AllowAll,
+        };
+        let mut spec = crate::sandbox::seatbelt::SeatbeltProfileSpec::for_workspace(
+            workspace_root,
+            true,
+            false,
+        );
+        spec.network_policy = net_policy;
+        spec.deny_sensitive_home_dirs = sandbox_cfg.deny_sensitive_home_dirs;
+        let profile = crate::sandbox::seatbelt::generate_sbpl_profile(&spec);
+        let seatbelt_bin = if Path::new("/usr/bin/sandbox-exec").is_file() {
+            "/usr/bin/sandbox-exec"
+        } else {
+            "sandbox-exec"
+        };
+        let mut cmd = build_sanitized_command(seatbelt_bin, workspace_root);
+        cmd.arg("-p")
+            .arg(profile)
+            .arg(shell_bin)
+            .arg("-c")
+            .arg(command_str);
+        cmd
+    } else {
+        let mut cmd = build_sanitized_command(shell_bin, workspace_root);
+        cmd.arg("-c").arg(command_str);
+        cmd
+    };
+    #[cfg(not(target_os = "macos"))]
+    let std_cmd = {
+        let mut cmd = build_sanitized_command(shell_bin, workspace_root);
+        #[cfg(windows)]
+        cmd.arg("/C").arg(command_str);
+        #[cfg(not(windows))]
+        cmd.arg("-c").arg(command_str);
+        #[cfg(target_os = "linux")]
+        if sandbox_cfg.enabled {
+            let ws = workspace_root.to_path_buf();
+            let allow_net = sandbox_cfg.network_policy != "deny";
+            let enable_seccomp = sandbox_cfg.seccomp;
+            unsafe {
+                use std::os::unix::process::CommandExt;
+                cmd.pre_exec(move || {
+                    apply_landlock_sandbox(&ws, allow_net).map_err(|e| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!("Landlock sandbox failed: {}", e),
+                        )
+                    })?;
+                    if enable_seccomp {
+                        crate::sandbox::linux_isolation::apply_linux_seccomp_filter().map_err(
+                            |e| {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::PermissionDenied,
+                                    format!("Seccomp-BPF filter failed: {}", e),
+                                )
+                            },
+                        )?;
+                    }
+                    Ok(())
+                });
+            }
         }
-    }
+        cmd
+    };
 
     let mut tokio_cmd = tokio::process::Command::from(std_cmd);
     tokio_cmd.kill_on_drop(true);
@@ -2018,6 +2070,21 @@ pub async fn exec_cmd_full(
     let mut child = tokio_cmd
         .spawn()
         .map_err(|e| ToolError::CommandExec(format!("Process spawn error: {}", e)))?;
+
+    #[cfg(target_os = "windows")]
+    let _win_job_guard = if sandbox_cfg.enabled {
+        let spec = crate::sandbox::windows_sandbox::WindowsSandboxSpec::default();
+        crate::sandbox::windows_sandbox::WindowsJobObjectGuard::create(&spec)
+            .ok()
+            .map(|guard| {
+                if let Some(raw_h) = child.raw_handle() {
+                    let _ = guard.assign_process_handle(raw_h);
+                }
+                guard
+            })
+    } else {
+        None
+    };
 
     let child_pid = child.id().unwrap_or(0);
     if child_pid > 0 {
@@ -2579,6 +2646,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_exec_cmd_honors_explicit_timeout_secs_without_2500ms_clamp() {
+        let _global_lock = crate::dev::registry::global_dev_registry_test_lock()
+            .lock()
+            .await;
         let temp = tempfile::tempdir().expect("tempdir");
         // Command sleeps 3s (> old 2.5s clamp) with explicit timeout_secs = Some(8) and wait_ms_before_async = None;
         // must execute synchronously to completion without backgrounding into minitask!

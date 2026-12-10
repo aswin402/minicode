@@ -30,6 +30,7 @@ pub mod stuck_detector;
 pub mod subagent;
 pub mod swarm;
 pub mod types;
+pub mod user_hooks;
 pub mod verification_barrier;
 
 #[allow(unused_imports)]
@@ -47,8 +48,9 @@ pub use r#loop::AgentLoop;
 #[allow(unused_imports)]
 pub use replay::{
     CapsuleEvalResult, EvalAssertion, EvalCapsule, EvalJournalEntry, EvalRegression,
-    EvalSuiteReport, RecordedToolCall, ReplayHarness, ReplayReport, SessionTape, TapeTurn,
-    TrialOutcome, WorkspaceEvalSummary,
+    EvalSuiteReport, RecordedToolCall, ReplayHarness, ReplayReport, SessionTape,
+    SurfaceProfileMetrics, TapeTurn, ToolSurfaceAblationReport, ToolSurfaceProfile, TrialOutcome,
+    WorkspaceEvalSummary,
 };
 #[allow(unused_imports)]
 pub use reproducer_guard::{ReproducerGuard, ReproducerPhase, ReproducerRecord, ReproducerReport};

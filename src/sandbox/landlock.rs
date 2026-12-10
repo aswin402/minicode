@@ -134,9 +134,20 @@ pub fn apply_landlock_sandbox_with_opts(
         }
     }
 
-    // Allow read/write access to /tmp, shared memory/terminals, and standard device streams
+    // Allow read/write access to /tmp (except when `read_only` and `workspace_root` resides
+    // under `/tmp`, because Landlock rules are union-additive and RW on `/tmp` would override
+    // RO confinement on `/tmp/<workspace>`), shared memory/terminals, and standard device streams.
+    let ws_inside_tmp = workspace_root.starts_with("/tmp")
+        || std::fs::canonicalize(workspace_root)
+            .map(|c| c.starts_with("/tmp"))
+            .unwrap_or(false);
+    let tmp_access = if read_only && ws_inside_tmp {
+        ro_access
+    } else {
+        rw_access
+    };
+    ruleset_created = add_path_rule(ruleset_created, Path::new("/tmp"), tmp_access, "tmp")?;
     for rw_path_str in &[
-        "/tmp",
         "/dev/shm",
         "/dev/pts",
         "/dev/null",

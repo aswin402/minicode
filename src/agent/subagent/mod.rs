@@ -47,12 +47,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock as StdRwLock};
 use tokio::sync::mpsc;
 
-type LiveEventSender = Option<mpsc::UnboundedSender<crate::agent::types::AgentEvent>>;
+type LiveEventSenderEntry = (
+    PathBuf,
+    mpsc::UnboundedSender<crate::agent::types::AgentEvent>,
+);
 
 static GLOBAL_POOL: OnceLock<SubagentPool> = OnceLock::new();
 static GLOBAL_SCRATCHPAD: OnceLock<SharedScratchpad> = OnceLock::new();
 static GLOBAL_MESSAGE_BUS: OnceLock<WorkerMessageBus> = OnceLock::new();
-static LIVE_EVENT_SENDER: OnceLock<StdRwLock<LiveEventSender>> = OnceLock::new();
+static LIVE_EVENT_SENDERS: OnceLock<StdRwLock<Vec<LiveEventSenderEntry>>> = OnceLock::new();
 static LIVE_ORCHESTRATOR_MODEL: OnceLock<StdRwLock<Option<(String, String)>>> = OnceLock::new();
 
 tokio::task_local! {
@@ -90,34 +93,62 @@ pub fn sync_live_orchestrator_runtime(
         }
     }
     if let Some(sender) = event_sender {
-        let lock = LIVE_EVENT_SENDER.get_or_init(|| StdRwLock::new(None));
+        let lock = LIVE_EVENT_SENDERS.get_or_init(|| StdRwLock::new(Vec::new()));
         if let Ok(mut guard) = lock.write() {
-            *guard = Some(sender);
+            guard.retain(|(ws, s)| ws != workspace_root && !s.is_closed());
+            guard.push((workspace_root.to_path_buf(), sender));
         }
     }
     let pool = get_global_subagent_pool(workspace_root);
     pool.set_provider(provider);
 }
 
-/// Returns a clone of the live Orchestrator `AgentEvent` sender if active.
+/// Returns a clone of the most recently registered open Orchestrator `AgentEvent` sender if active.
 pub fn clone_live_event_sender() -> Option<mpsc::UnboundedSender<crate::agent::types::AgentEvent>> {
-    let lock = LIVE_EVENT_SENDER.get()?;
-    lock.read().ok().and_then(|g| g.clone())
+    let lock = LIVE_EVENT_SENDERS.get()?;
+    lock.read().ok().and_then(|g| {
+        g.iter()
+            .rev()
+            .find(|(_, s)| !s.is_closed())
+            .map(|(_, s)| s.clone())
+    })
 }
 
-/// Clears the live Orchestrator `AgentEvent` sender when a turn ends so headless event consumers exit cleanly.
+/// Clears all live Orchestrator `AgentEvent` senders (used on process exit).
 pub fn clear_live_event_sender() {
-    if let Some(lock) = LIVE_EVENT_SENDER.get() {
+    if let Some(lock) = LIVE_EVENT_SENDERS.get() {
         if let Ok(mut guard) = lock.write() {
-            *guard = None;
+            guard.clear();
         }
     }
 }
 
-/// Emits a structured `AgentEvent` (such as `SubagentProgress` or `SubagentCompleted`) to the active host channel.
+/// Clears ONLY the live Orchestrator `AgentEvent` sender belonging to `workspace_root` when a turn
+/// ends so parallel workspaces never wipe each other's active telemetry channels.
+pub fn clear_live_event_sender_for_workspace(workspace_root: &Path) {
+    if let Some(lock) = LIVE_EVENT_SENDERS.get() {
+        if let Ok(mut guard) = lock.write() {
+            guard.retain(|(ws, s)| ws != workspace_root && !s.is_closed());
+        }
+    }
+}
+
+/// Emits a structured `AgentEvent` (such as `SubagentProgress` or `SubagentCompleted`) to all active host channels.
 pub fn emit_subagent_event(event: crate::agent::types::AgentEvent) {
-    if let Some(sender) = clone_live_event_sender() {
-        let _ = sender.send(event);
+    if let Some(lock) = LIVE_EVENT_SENDERS.get() {
+        let senders: Vec<mpsc::UnboundedSender<crate::agent::types::AgentEvent>> = lock
+            .read()
+            .ok()
+            .map(|g| {
+                g.iter()
+                    .filter(|(_, s)| !s.is_closed())
+                    .map(|(_, s)| s.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for sender in senders {
+            let _ = sender.send(event.clone());
+        }
     }
 }
 

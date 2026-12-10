@@ -2494,11 +2494,11 @@ always_apply: false
     },
 ];
 
-static PARSED_BUILTIN_SKILLS_CACHE: std::sync::OnceLock<Vec<VaultSkill>> =
+static RAW_BUILTIN_SKILL_FACETS_CACHE: std::sync::OnceLock<Vec<VaultSkill>> =
     std::sync::OnceLock::new();
 
-fn cached_builtin_skills() -> &'static [VaultSkill] {
-    PARSED_BUILTIN_SKILLS_CACHE.get_or_init(|| {
+fn cached_raw_builtin_skill_facets() -> &'static [VaultSkill] {
+    RAW_BUILTIN_SKILL_FACETS_CACHE.get_or_init(|| {
         BUILTIN_SKILLS
             .iter()
             .chain(
@@ -2523,21 +2523,79 @@ fn cached_builtin_skills() -> &'static [VaultSkill] {
     })
 }
 
-/// Returns all built-in skills (core catalog + modular native packs) as parsed `VaultSkill` items.
-/// Parsed once and cached in memory via `OnceLock` so repeated lookups never re-parse 100+ skills.
+/// Returns atomic pre-consolidation built-in skill facets for fine-grained tool-category intent
+/// projection in `IntentClassifier` (preventing cross-category `allowed_tools` dilution while the
+/// agent-facing catalog stays strictly consolidated to ~72 canonical 8-domain skills).
+pub(crate) fn get_builtin_skill_facets_for_intent_index() -> Vec<VaultSkill> {
+    cached_raw_builtin_skill_facets().to_vec()
+}
+
+static CONSOLIDATED_BUILTIN_CATALOG: std::sync::OnceLock<
+    crate::vault::builtin_packs::consolidation::ConsolidatedBuiltinCatalog,
+> = std::sync::OnceLock::new();
+
+fn cached_builtin_catalog(
+) -> &'static crate::vault::builtin_packs::consolidation::ConsolidatedBuiltinCatalog {
+    CONSOLIDATED_BUILTIN_CATALOG.get_or_init(|| {
+        crate::vault::builtin_packs::consolidation::consolidate_builtin_skills(
+            cached_raw_builtin_skill_facets().to_vec(),
+        )
+    })
+}
+
+fn cached_builtin_skills() -> &'static [VaultSkill] {
+    &cached_builtin_catalog().skills
+}
+
+/// Returns all canonical built-in skills across the 8 engineering domains (consolidated once
+/// via `OnceLock` with algorithmic section deduplication and legacy alias preservation).
 pub fn get_all_builtin_skills() -> Vec<VaultSkill> {
     cached_builtin_skills().to_vec()
 }
 
-/// Finds a built-in skill by name or trigger/alias without cloning the full catalog.
-pub fn find_builtin_skill(name: &str) -> Option<VaultSkill> {
-    let clean = name.trim().to_lowercase();
-    let all = cached_builtin_skills();
-    // 1. Exact name match
-    if let Some(s) = all.iter().find(|s| s.name.eq_ignore_ascii_case(&clean)) {
-        return Some(s.clone());
+/// Returns consolidation telemetry comparing raw source skill definitions vs canonical catalog.
+#[must_use]
+pub fn get_builtin_consolidation_stats(
+) -> crate::vault::builtin_packs::consolidation::BuiltinConsolidationStats {
+    let cat = cached_builtin_catalog();
+    crate::vault::builtin_packs::consolidation::BuiltinConsolidationStats {
+        raw_skill_count: cat.raw_skill_count,
+        canonical_skill_count: cat.skills.len(),
+        alias_count: cat.alias_to_canonical.len(),
+        duplicate_sections_merged: cat.duplicate_sections_merged,
     }
-    // 2. Trigger or prefix alias match (e.g. "tailwind" -> "tailwind-v4", "next" -> "nextjs", "rust" -> "rust-tokio")
+}
+
+/// Returns the canonical section heading pinned to an absorbed legacy skill alias (e.g.
+/// `"gsap-scrolltrigger"` -> its merged `## ... [gsap-scrolltrigger]` section inside `gsap`).
+#[must_use]
+pub fn find_builtin_skill_section(alias_or_name: &str) -> Option<String> {
+    let clean = alias_or_name.trim().to_ascii_lowercase();
+    cached_builtin_catalog()
+        .alias_to_section
+        .get(&clean)
+        .cloned()
+}
+
+/// Finds a built-in skill by canonical name, absorbed alias, or trigger/prefix, along with any
+/// pinned section heading when resolved via an absorbed alias.
+#[must_use]
+pub fn find_builtin_skill_with_section(name: &str) -> Option<(VaultSkill, Option<String>)> {
+    let clean = name.trim().to_lowercase();
+    let cat = cached_builtin_catalog();
+    let all = &cat.skills;
+    // 1. Exact canonical name match
+    if let Some(s) = all.iter().find(|s| s.name.eq_ignore_ascii_case(&clean)) {
+        return Some((s.clone(), None));
+    }
+    // 2. Exact absorbed alias match (e.g. "gsap-scrolltrigger" -> "gsap", "anti-slop" -> "ui-audit-and-anti-slop")
+    if let Some(canon_name) = cat.alias_to_canonical.get(&clean) {
+        if let Some(s) = all.iter().find(|s| s.name.eq_ignore_ascii_case(canon_name)) {
+            let section_hint = cat.alias_to_section.get(&clean).cloned();
+            return Some((s.clone(), section_hint));
+        }
+    }
+    // 3. Trigger or prefix alias match (e.g. "tailwind" -> "tailwind-v4", "next" -> "nextjs", "rust" -> "rust-engineering")
     if let Some(s) = all.iter().find(|s| {
         s.frontmatter
             .triggers
@@ -2545,9 +2603,25 @@ pub fn find_builtin_skill(name: &str) -> Option<VaultSkill> {
             .any(|t| t.eq_ignore_ascii_case(&clean))
             || s.name.starts_with(&format!("{}-", clean))
     }) {
-        return Some(s.clone());
+        return Some((s.clone(), None));
     }
     None
+}
+
+/// Finds a built-in skill by canonical name, absorbed alias, or trigger/prefix.
+pub fn find_builtin_skill(name: &str) -> Option<VaultSkill> {
+    find_builtin_skill_with_section(name).map(|(skill, _)| skill)
+}
+
+/// Resolves any built-in skill name or absorbed alias to its canonical skill slug.
+#[must_use]
+pub fn canonical_skill_name(name: &str) -> String {
+    let clean = name.trim().to_ascii_lowercase();
+    cached_builtin_catalog()
+        .alias_to_canonical
+        .get(&clean)
+        .cloned()
+        .unwrap_or(clean)
 }
 
 /// Definition of a built-in curated skill bundle.
@@ -3785,14 +3859,13 @@ mod tests {
             .with_custom_global_vault(gsap_ws.path().join("global"));
         let synced = gsap_store.sync_project_active_skills::<&str>(&[]);
         assert!(synced.contains(&"gsap".to_string()));
-        assert!(synced.contains(&"gsap-react".to_string()));
         assert!(synced.contains(&"react".to_string()));
         assert!(synced.contains(&"karpathy-guidelines".to_string()));
         assert!(!synced.contains(&"kubernetes".to_string()));
         assert!(!synced.contains(&"django".to_string()));
         assert!(!synced.contains(&"cpp".to_string()));
 
-        // Plain React project WITHOUT gsap must NOT auto-activate gsap or gsap-react
+        // Plain React project WITHOUT gsap must NOT auto-activate gsap
         let plain_ws = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             plain_ws.path().join("package.json"),
@@ -3803,7 +3876,6 @@ mod tests {
             .with_custom_global_vault(plain_ws.path().join("global"));
         let plain_synced = plain_store.sync_project_active_skills::<&str>(&[]);
         assert!(!plain_synced.contains(&"gsap".to_string()));
-        assert!(!plain_synced.contains(&"gsap-react".to_string()));
 
         // 5. Verify fresh workspace folds disjoint Reference skills instead of bloating static prompt
         let empty_ws = tempfile::tempdir().expect("tempdir");
@@ -3815,15 +3887,15 @@ mod tests {
         assert!(!fresh_ctx.contains("`php-laravel`"));
         assert!(!fresh_ctx.contains("`gsap-utils`"));
 
-        // 6. Verify BM25F auto-activates specialized skills on demand without any /commands
+        // 6. Verify BM25F auto-activates canonical consolidated skills on demand without any /commands
         let scroll_active = gsap_store.resolve_turn_active_skills::<&str>(
             "Fix our ScrollTrigger pinned section scrub vs toggleActions conflict",
             None,
             &[],
         );
         assert!(
-            scroll_active.iter().any(|s| s == "gsap-scrolltrigger"),
-            "Expected gsap-scrolltrigger auto-activation, got: {:?}",
+            scroll_active.iter().any(|s| s == "gsap"),
+            "Expected canonical `gsap` (gsap-scrolltrigger alias) auto-activation, got: {:?}",
             scroll_active
         );
 
@@ -3833,8 +3905,8 @@ mod tests {
             &[],
         );
         assert!(
-            fool_active.iter().any(|s| s == "the-fool"),
-            "Expected the-fool auto-activation, got: {:?}",
+            fool_active.iter().any(|s| s == "mini-review"),
+            "Expected canonical `mini-review` (the-fool alias) auto-activation, got: {:?}",
             fool_active
         );
 
@@ -3844,8 +3916,8 @@ mod tests {
             &[],
         );
         assert!(
-            changelog_active.iter().any(|s| s == "changelog-generator"),
-            "Expected changelog-generator auto-activation, got: {:?}",
+            changelog_active.iter().any(|s| s == "technical-writing"),
+            "Expected canonical `technical-writing` (changelog-generator alias) auto-activation, got: {:?}",
             changelog_active
         );
 
@@ -3855,8 +3927,8 @@ mod tests {
             &[],
         );
         assert!(
-            trace_active.iter().any(|s| s == "root-cause-tracing"),
-            "Expected root-cause-tracing auto-activation, got: {:?}",
+            trace_active.iter().any(|s| s == "systematic-debugging"),
+            "Expected canonical `systematic-debugging` (root-cause-tracing alias) auto-activation, got: {:?}",
             trace_active
         );
     }
@@ -3981,11 +4053,13 @@ mod tests {
             ),
         ] {
             let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            let canon = canonical_skill_name(expected_skill);
             assert!(
-                active.iter().any(|s| s == expected_skill),
-                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                active.iter().any(|s| s == &canon),
+                "Prompt {:?} should auto-activate '{}' (canonical '{}'), got: {:?}",
                 prompt,
                 expected_skill,
+                canon,
                 active
             );
         }
@@ -4094,11 +4168,13 @@ mod tests {
             ),
         ] {
             let active = store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            let canon = canonical_skill_name(expected_skill);
             assert!(
-                active.iter().any(|s| s == expected_skill),
-                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                active.iter().any(|s| s == &canon),
+                "Prompt {:?} should auto-activate '{}' (canonical '{}'), got: {:?}",
                 prompt,
                 expected_skill,
+                canon,
                 active
             );
         }
@@ -4162,10 +4238,21 @@ mod tests {
         let ws_store = crate::vault::store::VaultStore::new(motion_ws.path())
             .with_custom_global_vault(motion_ws.path().join("global"));
         let synced = ws_store.sync_project_active_skills(&["architecture.drawio"]);
-        assert!(synced.contains(&"motion".to_string()));
-        assert!(synced.contains(&"remotion".to_string()));
-        assert!(synced.contains(&"lottie-motion-design".to_string()));
-        assert!(synced.contains(&"drawio-diagram".to_string()));
+        assert!(
+            synced.contains(&"web-motion-and-3d".to_string()),
+            "Expected canonical `web-motion-and-3d` (motion + lottie), got: {:?}",
+            synced
+        );
+        assert!(
+            synced.contains(&"remotion".to_string()),
+            "Expected canonical `remotion`, got: {:?}",
+            synced
+        );
+        assert!(
+            synced.contains(&"diagrams-and-visual-docs".to_string()),
+            "Expected canonical `diagrams-and-visual-docs` (drawio-diagram), got: {:?}",
+            synced
+        );
 
         // Verify zero bloat on an unrelated fresh workspace
         let empty_ws = tempfile::tempdir().expect("tempdir");
@@ -4173,12 +4260,10 @@ mod tests {
             .with_custom_global_vault(empty_ws.path().join("global"));
         let empty_synced = empty_store.sync_project_active_skills::<&str>(&[]);
         for skill in [
-            "motion",
+            "web-motion-and-3d",
             "remotion",
-            "lottie-motion-design",
-            "diagram-design",
-            "drawio-diagram",
-            "kubai-icons",
+            "diagrams-and-visual-docs",
+            "data-visualization-and-icons",
         ] {
             assert!(!empty_synced.contains(&skill.to_string()));
         }
@@ -4215,11 +4300,13 @@ mod tests {
             ),
         ] {
             let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            let canon = canonical_skill_name(expected_skill);
             assert!(
-                active.iter().any(|s| s == expected_skill),
-                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                active.iter().any(|s| s == &canon),
+                "Prompt {:?} should auto-activate '{}' (canonical '{}'), got: {:?}",
                 prompt,
                 expected_skill,
+                canon,
                 active
             );
         }
@@ -4290,11 +4377,13 @@ mod tests {
             ),
         ] {
             let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            let canon = canonical_skill_name(expected_skill);
             assert!(
-                active.iter().any(|s| s == expected_skill),
-                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                active.iter().any(|s| s == &canon),
+                "Prompt {:?} should auto-activate '{}' (canonical '{}'), got: {:?}",
                 prompt,
                 expected_skill,
+                canon,
                 active
             );
         }
@@ -4363,8 +4452,16 @@ mod tests {
             .with_custom_global_vault(ws.path().join("global"));
         let synced = store.sync_project_active_skills(&["config/routes.rb"]);
         assert!(synced.contains(&"flask".to_string()));
-        assert!(synced.contains(&"spark-engineer".to_string()));
-        assert!(synced.contains(&"d3-visualization".to_string()));
+        assert!(
+            synced.contains(&"data-ml".to_string()),
+            "Expected canonical `data-ml` (spark-engineer alias), got: {:?}",
+            synced
+        );
+        assert!(
+            synced.contains(&"data-visualization-and-icons".to_string()),
+            "Expected canonical `data-visualization-and-icons` (d3-visualization alias), got: {:?}",
+            synced
+        );
         assert!(synced.contains(&"rails".to_string()));
 
         let empty_ws = tempfile::tempdir().expect("tempdir");
@@ -4442,11 +4539,13 @@ mod tests {
             ),
         ] {
             let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            let canon = canonical_skill_name(expected);
             assert!(
-                active.iter().any(|s| s == expected),
-                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                active.iter().any(|s| s == &canon),
+                "Prompt {:?} should auto-activate '{}' (canonical '{}'), got: {:?}",
                 prompt,
                 expected,
+                canon,
                 active
             );
         }
@@ -4553,11 +4652,13 @@ mod tests {
             ),
         ] {
             let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            let canon = canonical_skill_name(expected_skill);
             assert!(
-                active.iter().any(|s| s == expected_skill),
-                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                active.iter().any(|s| s == &canon),
+                "Prompt {:?} should auto-activate '{}' (canonical '{}'), got: {:?}",
                 prompt,
                 expected_skill,
+                canon,
                 active
             );
             let tools = empty_store.collect_active_skill_allowed_tools(
@@ -4643,8 +4744,8 @@ mod tests {
             .with_custom_global_vault(rust_ws.path().join("global"));
         let rust_synced = rust_store.sync_project_active_skills(&["Cargo.toml", "src/lib.rs"]);
         assert!(
-            rust_synced.contains(&"rust-best-practices".to_string()),
-            "Rust workspace should auto-sync `rust-best-practices`, got: {:?}",
+            rust_synced.contains(&"rust-engineering".to_string()),
+            "Rust workspace should auto-sync canonical `rust-engineering` (`rust-best-practices` alias), got: {:?}",
             rust_synced
         );
         assert!(!rust_synced.contains(&"hallmark".to_string()));
@@ -4759,11 +4860,13 @@ mod tests {
             ),
         ] {
             let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            let canon = canonical_skill_name(expected);
             assert!(
-                active.iter().any(|s| s == expected),
-                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                active.iter().any(|s| s == &canon),
+                "Prompt {:?} should auto-activate '{}' (canonical '{}'), got: {:?}",
                 prompt,
                 expected,
+                canon,
                 active
             );
         }
@@ -4809,10 +4912,18 @@ mod tests {
                 crate::tools::minikit::builtin_skills::find_builtin_skill(name).is_some(),
                 "Missing skill in MiniKit: {name}"
             );
+            let brief = crate::vault::compiler::SkillCompiler::compile_brief(
+                std::path::Path::new("."),
+                std::slice::from_ref(&s),
+                name,
+                crate::constants::VAULT_MAX_INLINE_SKILL_CHARS,
+                6,
+                None,
+            );
             assert!(
-                s.instructions.len() <= crate::constants::VAULT_MAX_INLINE_SKILL_CHARS,
-                "Skill '{name}' exceeds VAULT_MAX_INLINE_SKILL_CHARS ({} > {})",
-                s.instructions.len(),
+                brief.total_chars <= crate::constants::VAULT_MAX_INLINE_SKILL_CHARS,
+                "Compiled section brief for '{name}' exceeds VAULT_MAX_INLINE_SKILL_CHARS ({} > {})",
+                brief.total_chars,
                 crate::constants::VAULT_MAX_INLINE_SKILL_CHARS
             );
             let report = crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(&s, None);
@@ -4867,25 +4978,26 @@ mod tests {
             ),
         ] {
             let active = empty_store.resolve_turn_active_skills::<&str>(prompt, None, &[]);
+            let canon = canonical_skill_name(expected);
             assert!(
-                active.iter().any(|s| s == expected),
-                "Prompt {:?} should auto-activate '{}', got: {:?}",
+                active.iter().any(|s| s == &canon),
+                "Prompt {:?} should auto-activate '{}' (canonical '{}'), got: {:?}",
                 prompt,
                 expected,
+                canon,
                 active
             );
         }
 
         // 4. Negative routing hygiene: a normal landing-page prompt must NOT falsely trigger
-        //    unrelated specialist skills like `cli-anything`, `rea-games`, `safe-anything`, or `shrink-anything`.
+        //    unrelated specialist canonical hubs (`evidence-and-performance`, `security-audit`, `safe-refactoring`).
         let normal_prompt = "Build a clean React landing page for our analytics dashboard with hero and pricing table";
         let normal_active =
             empty_store.resolve_turn_active_skills::<&str>(normal_prompt, None, &[]);
         for should_not_trigger in [
-            "cli-anything",
-            "rea-games",
-            "safe-anything",
-            "shrink-anything",
+            "evidence-and-performance",
+            "security-audit",
+            "safe-refactoring",
         ] {
             assert!(
                 !normal_active.iter().any(|s| s == should_not_trigger),
@@ -4893,5 +5005,179 @@ mod tests {
                 normal_active
             );
         }
+    }
+
+    #[test]
+    fn test_canonical_8_domain_consolidation_zero_leaks_and_section_pinning() {
+        let stats = get_builtin_consolidation_stats();
+        assert!(
+            stats.raw_skill_count >= 200,
+            "Expected >=200 raw source skills, got {}",
+            stats.raw_skill_count
+        );
+        assert!(
+            stats.canonical_skill_count <= 75,
+            "Expected canonical catalog consolidated to <=75 skills, got {}",
+            stats.canonical_skill_count
+        );
+        assert!(
+            stats.alias_count >= 150,
+            "Expected >=150 absorbed legacy aliases preserved, got {}",
+            stats.alias_count
+        );
+        assert!(
+            stats.duplicate_sections_merged > 0,
+            "Expected algorithmic TF-IDF + Dice deduplication to merge overlapping sections"
+        );
+
+        let all = get_all_builtin_skills();
+        assert_eq!(all.len(), stats.canonical_skill_count);
+
+        // 1. ZERO unmapped `"general"` leaks — every canonical skill maps to one of the 8 domains
+        //    and passes SkillSpector `Safe`.
+        let mut domain_counts: std::collections::BTreeMap<&'static str, usize> =
+            std::collections::BTreeMap::new();
+        for skill in &all {
+            let domain = skill.domain_family();
+            assert!(
+                crate::vault::compiler::CANONICAL_DOMAINS.contains(&domain),
+                "Skill '{}' (category '{}') leaked outside the 8 canonical domains: '{}'",
+                skill.name,
+                skill.category(),
+                domain
+            );
+            assert!(
+                crate::vault::compiler::domain_to_minipub_role(domain).is_some(),
+                "Canonical domain '{}' must map to a MiniPub specialist role",
+                domain
+            );
+            *domain_counts.entry(domain).or_insert(0) += 1;
+
+            let report =
+                crate::vault::skillspector::SkillSpectorEngine::scan_vault_skill(skill, None);
+            assert_eq!(
+                report.recommendation,
+                crate::vault::skillspector::InstallRecommendation::Safe,
+                "Consolidated canonical skill '{}' failed SkillSpector gate: {:?}",
+                skill.name,
+                report.findings
+            );
+        }
+        for &d in &crate::vault::compiler::CANONICAL_DOMAINS {
+            assert!(
+                domain_counts.get(d).copied().unwrap_or(0) > 0,
+                "Canonical domain '{}' should have at least 1 skill",
+                d
+            );
+        }
+
+        // 2. Absorbed legacy aliases resolve transparently to canonical skills + pinned sections
+        for (alias, expected_canon) in [
+            ("gsap-scrolltrigger", "gsap"),
+            ("impeccable-audit", "ui-audit-and-anti-slop"),
+            ("anti-slop", "ui-audit-and-anti-slop"),
+            ("better-accessibility", "better-interface"),
+            ("caveman-review", "caveman"),
+            ("ponytail-audit", "safe-refactoring"),
+            ("rust-best-practices", "rust-engineering"),
+            ("writing-plans", "planning-and-specs"),
+            ("root-cause-tracing", "systematic-debugging"),
+            ("awesome-readme", "technical-writing"),
+            ("docx", "office-documents"),
+        ] {
+            let (skill, section_hint) = find_builtin_skill_with_section(alias)
+                .unwrap_or_else(|| panic!("Legacy alias '{alias}' must resolve"));
+            assert_eq!(skill.name, expected_canon);
+            assert!(
+                section_hint.is_some(),
+                "Absorbed alias '{alias}' should expose a pinned section heading inside '{expected_canon}'"
+            );
+        }
+
+        // 3. Section-level compilation stays strictly bounded (<=4,500 chars) even for multi-section hubs
+        let ws = tempfile::tempdir().expect("tempdir");
+        let ui_skill = find_builtin_skill("better-interface").expect("better-interface");
+        let brief = crate::vault::compiler::SkillCompiler::compile_brief(
+            ws.path(),
+            &[ui_skill],
+            "Audit WCAG 2.2 keyboard roving tabindex focus-visible contrast and 320px reflow",
+            crate::constants::VAULT_MAX_INLINE_SKILL_CHARS,
+            4,
+            None,
+        );
+        assert!(!brief.is_empty());
+        assert!(brief.total_chars <= crate::constants::VAULT_MAX_INLINE_SKILL_CHARS);
+        assert!(
+            brief.selected_sections.iter().any(|s| s
+                .heading
+                .to_ascii_lowercase()
+                .contains("accessibility")
+                || s.body.to_ascii_lowercase().contains("wcag")),
+            "Expected accessibility section selected, got headings: {:?}",
+            brief
+                .selected_sections
+                .iter()
+                .map(|s| &s.heading)
+                .collect::<Vec<_>>()
+        );
+
+        // 4. Multi-domain Shannon entropy gate:
+        //    - Cross-cutting `workflow` skills (`caveman`, `karpathy-guidelines`) do NOT cause false fan-out
+        //    - Distinct execution domains (`frontend` + `mobile` + `motion-creative`, or `frontend` + `backend` + `security`) DO
+        let fe = find_builtin_skill("frontend-design").expect("frontend-design");
+        let caveman = find_builtin_skill("caveman").expect("caveman");
+        assert_eq!(caveman.domain_family(), "workflow");
+        let single_with_workflow =
+            crate::vault::compiler::SkillCompiler::compute_domain_spread(&[fe.clone(), caveman]);
+        assert!(
+            !single_with_workflow.recommends_specialist_team,
+            "Workflow meta-skills must not trigger false multi-domain fan-out"
+        );
+
+        let mobile = find_builtin_skill("flutter").expect("flutter");
+        let motion = find_builtin_skill("remotion").expect("remotion");
+        assert_eq!(mobile.domain_family(), "mobile");
+        assert_eq!(motion.domain_family(), "motion-creative");
+        let creative_spread = crate::vault::compiler::SkillCompiler::compute_domain_spread(&[
+            fe.clone(),
+            mobile,
+            motion,
+        ]);
+        assert!(creative_spread.recommends_specialist_team);
+
+        let be = find_builtin_skill("rust-engineering").expect("rust-engineering");
+        let sec = find_builtin_skill("security-audit").expect("security-audit");
+        let spread = crate::vault::compiler::SkillCompiler::compute_domain_spread(&[fe, be, sec]);
+        assert!(spread.recommends_specialist_team);
+        assert!(spread.recommended_roles.contains(&"frontend".to_string()));
+        assert!(spread.recommended_roles.contains(&"backend".to_string()));
+        assert!(spread.recommended_roles.contains(&"security".to_string()));
+
+        // 5. Section-scoped `allowed_tools`: querying `fast-anything` inside `evidence-and-performance`
+        //    promotes `power_perf` without flooding unrelated sibling-section tools.
+        let store = crate::vault::store::VaultStore::new(ws.path())
+            .with_custom_global_vault(ws.path().join("global"));
+        let fast_tools = store.collect_active_skill_allowed_tools::<&str>(
+            Some("Run fast-anything power_perf hotspot scan and interleaved benchmark speedup"),
+            None,
+            &[],
+        );
+        assert!(
+            fast_tools.iter().any(|t| t == "power_perf"),
+            "Expected section-scoped `power_perf` promotion, got: {:?}",
+            fast_tools
+        );
+        let ev_skill =
+            find_builtin_skill("evidence-and-performance").expect("evidence-and-performance");
+        assert!(
+            !ev_skill.frontmatter.section_allowed_tools.is_empty(),
+            "Merged canonical hub must record per-section allowed_tools"
+        );
+        assert!(
+            fast_tools.len() <= ev_skill.frontmatter.allowed_tools.len(),
+            "Section-scoped tool promotion should never exceed parent union ({} > {})",
+            fast_tools.len(),
+            ev_skill.frontmatter.allowed_tools.len()
+        );
     }
 }

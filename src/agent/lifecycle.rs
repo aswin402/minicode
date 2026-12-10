@@ -118,6 +118,19 @@ impl LifecycleBus {
         bus
     }
 
+    /// Creates the production lifecycle bus extended with declarative `[[hooks]]` from `config.toml`.
+    #[must_use]
+    pub fn with_defaults_and_user_hooks(
+        user_hooks: Vec<crate::agent::user_hooks::UserHookConfig>,
+    ) -> Self {
+        let mut bus = Self::with_defaults();
+        let bridge = crate::agent::user_hooks::UserLifecycleHookBridge::new(user_hooks);
+        if !bridge.is_empty() {
+            bus.register(Arc::new(bridge));
+        }
+        bus
+    }
+
     pub fn register(&mut self, hook: Arc<dyn AgentLifecycleHook>) {
         self.hooks.push(hook);
     }

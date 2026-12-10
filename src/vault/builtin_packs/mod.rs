@@ -5,6 +5,7 @@
 
 pub mod anything_suite;
 pub mod composio;
+pub mod consolidation;
 pub mod core_superpowers;
 pub mod diagrams_icons;
 pub mod effective_html;

@@ -51,6 +51,43 @@ impl MiniDevRegistry {
     }
 
     /// Returns the number of currently running non-daemon background OS tasks (builds, tests, compiles, scripts, timers).
+    pub(super) fn task_belongs_to_workspace(handle_dir: &Path, workspace_root: &Path) -> bool {
+        if handle_dir == workspace_root || handle_dir.starts_with(workspace_root) {
+            return true;
+        }
+        if let (Ok(ch), Ok(cw)) = (
+            std::fs::canonicalize(handle_dir),
+            std::fs::canonicalize(workspace_root),
+        ) {
+            return ch == cw || ch.starts_with(&cw);
+        }
+        false
+    }
+
+    /// Counts active non-daemon background tasks scoped strictly to `workspace_root`
+    /// (preventing cross-workspace background jobs from stalling unrelated turns).
+    pub async fn active_non_daemon_task_count_for_workspace(&self, workspace_root: &Path) -> usize {
+        let lock = self.processes.read().await;
+        let mut count = 0usize;
+        for handle in lock.values() {
+            if handle.is_daemon
+                || matches!(
+                    handle.process_type,
+                    DevProcessType::Worker | DevProcessType::Swarm | DevProcessType::Cron
+                )
+            {
+                continue;
+            }
+            if !Self::task_belongs_to_workspace(&handle.working_dir, workspace_root) {
+                continue;
+            }
+            if handle.status.read().await.is_alive() {
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub async fn active_non_daemon_task_count(&self) -> usize {
         let lock = self.processes.read().await;
         let mut count = 0usize;
@@ -331,6 +368,9 @@ impl MiniDevRegistry {
                     DevProcessType::Worker | DevProcessType::Swarm | DevProcessType::Cron
                 )
             {
+                continue;
+            }
+            if !Self::task_belongs_to_workspace(&handle.working_dir, workspace_root) {
                 continue;
             }
             let status = handle.status.read().await.clone();
