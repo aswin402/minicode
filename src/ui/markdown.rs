@@ -147,8 +147,47 @@ impl MarkdownRenderer {
                         lines.push(footer);
                     }
                 } else {
-                    in_code_block = true;
                     let lang = line.trim_start().strip_prefix("```").unwrap_or("").trim();
+                    if crate::ui::diagrams::is_visual_fence_lang(lang) {
+                        let mut j = i + 1;
+                        let mut found_close = false;
+                        while j < raw_lines.len() {
+                            if raw_lines[j].trim_start().starts_with("```") {
+                                found_close = true;
+                                break;
+                            }
+                            j += 1;
+                        }
+                        let body_slice = &raw_lines[i + 1..j];
+                        let body_src = body_slice.join("\n");
+                        if found_close {
+                            if let Some(visual_lines) = crate::ui::diagrams::render_visual_block(
+                                lang, &body_src, theme, max_width, style,
+                            ) {
+                                lines.extend(visual_lines);
+                                i = j + 1;
+                                continue;
+                            }
+                        } else {
+                            // Mid-stream unclosed diagram fence: show live visual preview if already
+                            // parseable, otherwise render a sleek flicker-free streaming badge.
+                            if let Some(visual_lines) = crate::ui::diagrams::render_visual_block(
+                                lang, &body_src, theme, max_width, style,
+                            ) {
+                                lines.extend(visual_lines);
+                            } else {
+                                lines.push(crate::ui::diagrams::render_streaming_placeholder(
+                                    lang,
+                                    body_slice.len(),
+                                    theme,
+                                    style,
+                                ));
+                            }
+                            i = raw_lines.len();
+                            continue;
+                        }
+                    }
+                    in_code_block = true;
                     lines.push(Self::render_code_fence_open(lang, style, max_width, theme));
                 }
                 i += 1;

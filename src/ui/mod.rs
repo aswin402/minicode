@@ -3,6 +3,7 @@ pub mod approval;
 pub mod brand;
 pub mod clipboard;
 pub mod configure;
+pub mod diagrams;
 pub mod diff_viewer;
 pub mod icons;
 pub mod input;

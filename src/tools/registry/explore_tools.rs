@@ -94,8 +94,8 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     },
                     "direction": {
                         "type": "string",
-                        "enum": ["downstream", "upstream", "both", "box"],
-                        "description": "Direction/view mode: 'downstream' (what this calls, default), 'upstream' (who calls this), 'both' (callers + callees), or 'box' (architectural summary card)"
+                        "enum": ["downstream", "upstream", "both", "box", "mermaid"],
+                        "description": "Direction/view mode: 'downstream' (what this calls, default), 'upstream' (who calls this), 'both' (callers + callees), 'box' (architectural summary card), or 'mermaid' (TUI-rendered Mermaid call-graph flowchart)"
                     }
                 },
                 "required": ["entrypoint"]

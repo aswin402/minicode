@@ -11,6 +11,7 @@ pub enum VisualizeMode {
     Upstream,
     Downstream,
     Both,
+    Mermaid,
 }
 
 impl VisualizeMode {
@@ -20,6 +21,7 @@ impl VisualizeMode {
             "box" | "card" | "summary" => Self::Box,
             "upstream" | "callers" | "in" => Self::Upstream,
             "downstream" | "callees" | "out" => Self::Downstream,
+            "mermaid" | "diagram" | "flow" => Self::Mermaid,
             _ => Self::Both,
         }
     }
@@ -36,6 +38,9 @@ impl GraphVisualizer {
         mode: VisualizeMode,
         max_depth: usize,
     ) -> Result<String> {
+        if mode == VisualizeMode::Mermaid {
+            return Self::render_mermaid(workspace_root, graph, target_query, max_depth);
+        }
         let petgraph_ref = graph.graph();
 
         // 1. Locate target node
@@ -183,6 +188,108 @@ impl GraphVisualizer {
             }
         }
 
+        out.push_str("```\n");
+        Ok(out)
+    }
+
+    /// Emits a bounded, TUI-renderable fenced ```` ```mermaid ```` flowchart tracing upstream
+    /// callers and downstream callees around `target_query` (capped to keep terminal diagrams crisp).
+    pub fn render_mermaid(
+        workspace_root: &Path,
+        graph: &CodeGraph,
+        target_query: &str,
+        max_depth: usize,
+    ) -> Result<String> {
+        const MAX_NODES: usize = 24;
+        let petgraph_ref = graph.graph();
+        let target_idx = Self::resolve_node(graph, target_query, workspace_root)?;
+
+        let mut node_ids: std::collections::HashMap<NodeIndex, String> =
+            std::collections::HashMap::new();
+        let mut node_decls: Vec<String> = Vec::new();
+        let mut edges: Vec<(String, String)> = Vec::new();
+        let mut seen_edges: HashSet<(NodeIndex, NodeIndex)> = HashSet::new();
+
+        let register = |idx: NodeIndex,
+                        is_target: bool,
+                        node_ids: &mut std::collections::HashMap<NodeIndex, String>,
+                        node_decls: &mut Vec<String>|
+         -> Option<String> {
+            if let Some(existing) = node_ids.get(&idx) {
+                return Some(existing.clone());
+            }
+            if node_ids.len() >= MAX_NODES {
+                return None;
+            }
+            let w = petgraph_ref.node_weight(idx)?;
+            let nid = format!("n{}", node_ids.len());
+            let clean_lbl = w.name.replace('"', "'");
+            let decl = if is_target {
+                format!("    {nid}([\"{clean_lbl}\"])")
+            } else {
+                match w.kind {
+                    SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Trait => {
+                        format!("    {nid}[[\"{clean_lbl}\"]]")
+                    }
+                    _ => format!("    {nid}[\"{clean_lbl}\"]"),
+                }
+            };
+            node_ids.insert(idx, nid.clone());
+            node_decls.push(decl);
+            Some(nid)
+        };
+
+        let _ = register(target_idx, true, &mut node_ids, &mut node_decls);
+
+        for dir in [petgraph::Direction::Incoming, petgraph::Direction::Outgoing] {
+            let mut queue = std::collections::VecDeque::new();
+            let mut visited = HashSet::new();
+            queue.push_back((target_idx, 0usize));
+            visited.insert(target_idx);
+
+            while let Some((curr, depth)) = queue.pop_front() {
+                if depth >= max_depth {
+                    continue;
+                }
+                for nb in petgraph_ref.neighbors_directed(curr, dir) {
+                    let is_sym = petgraph_ref
+                        .node_weight(nb)
+                        .is_some_and(|w| w.kind != SymbolKind::File);
+                    if !is_sym {
+                        continue;
+                    }
+                    let (src, dst) = match dir {
+                        petgraph::Direction::Incoming => (nb, curr),
+                        petgraph::Direction::Outgoing => (curr, nb),
+                    };
+                    let Some(src_id) =
+                        register(src, src == target_idx, &mut node_ids, &mut node_decls)
+                    else {
+                        continue;
+                    };
+                    let Some(dst_id) =
+                        register(dst, dst == target_idx, &mut node_ids, &mut node_decls)
+                    else {
+                        continue;
+                    };
+                    if seen_edges.insert((src, dst)) {
+                        edges.push((src_id, dst_id));
+                    }
+                    if visited.insert(nb) {
+                        queue.push_back((nb, depth + 1));
+                    }
+                }
+            }
+        }
+
+        let mut out = String::from("```mermaid\nflowchart TD\n");
+        for decl in node_decls {
+            out.push_str(&decl);
+            out.push('\n');
+        }
+        for (u, v) in edges {
+            out.push_str(&format!("    {u} --> {v}\n"));
+        }
         out.push_str("```\n");
         Ok(out)
     }
