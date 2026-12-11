@@ -2421,7 +2421,7 @@ always_apply: true
 
 # Karpathy Core Engineering Superpower (`multica-ai/andrej-karpathy-skills`)
 
-Enforced natively by `minicode`'s Karpathy Discipline Auditor inside `power_review` (`src/agent/minipower/karpathy.rs`): checks surgical file scope (`modified \ planned`), comment/whitespace-only churn, single-file monolith growth, brittle `else if` / ad-hoc regex density, and fresh passing tests.
+Enforced natively by `minicode`'s Karpathy Discipline Auditor inside `power_review` (`src/agent/minipower/karpathy/`): checks surgical file scope (`modified \ planned`), comment/whitespace-only churn, Tree-sitter AST + `CodeGraph` structural monoliths, connected conditional chains, executable regex AST nodes, and fresh passing tests.
 
 Four non-negotiable rules: (1) **Think Before Coding** — research workspace/CodeGraph and external docs online first, and surface ambiguities via `ask_user` instead of guessing; (2) **Simplicity First** — use sound algorithms, data structures, and clean modular folder architecture with zero hardcoding or speculative bloat; (3) **Surgical Changes** — touch only lines strictly required, zero drive-by refactors; (4) **Goal-Driven Execution** — define falsifiable checks first and loop until green.
 
