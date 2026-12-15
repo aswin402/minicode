@@ -1,3 +1,4 @@
+pub mod assurance;
 pub mod boulder;
 pub mod caveman;
 pub mod circuit_breaker;

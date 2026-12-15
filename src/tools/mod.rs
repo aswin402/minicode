@@ -13,6 +13,7 @@ pub mod meta;
 pub mod middleware;
 pub mod minikit;
 pub mod param;
+pub mod recency_research;
 pub mod registry;
 pub mod repair;
 pub mod rtk_filter;

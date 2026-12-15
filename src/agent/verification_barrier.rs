@@ -61,7 +61,7 @@ impl TestFreshnessState {
 
                 let is_runner = match (bin.as_str(), subcmd.as_str(), subcmd2.as_str()) {
                     ("pytest" | "vitest" | "jest" | "rspec" | "phpunit" | "nextest", _, _) => true,
-                    ("cargo", "test" | "nextest", _)
+                    ("cargo" | "forge", "test" | "nextest", _)
                     | ("bun" | "pnpm" | "yarn" | "go" | "deno" | "mix", "test", _)
                     | ("npm", "test" | "t", _)
                     | ("npx" | "bunx", "vitest" | "jest" | "playwright", _) => true,
@@ -1439,9 +1439,10 @@ impl VerificationBarrier {
                 let target_name = test_rel_path
                     .trim_start_matches("tests/")
                     .trim_end_matches(".rs");
+                let rust_driver = crate::tools::compiler::preferred_rust_driver();
                 match Self::run_gate2_command(
                     workspace_root,
-                    "cargo",
+                    rust_driver,
                     &["test", "-j", "1", "--test", target_name],
                     target_name,
                     format!(
@@ -1775,6 +1776,16 @@ impl VerificationBarrier {
                     ),
                 };
             }
+        }
+
+        if let Some(notice) =
+            crate::agent::assurance::AssuranceEngine::passive_integrity_notice(workspace_root)
+        {
+            return GateStatus::Failed {
+                gate_name: "Gate 4: Diff Sanity & Behavioral Assurance Integrity",
+                reason: notice,
+                actionable_remediation: "Resolve the behavioral integrity finding (verify failing/regressed tests, update open callers, or re-verify claims) and run `vault_eval(assurance=true)` to inspect the full 5-pillar scorecard.".to_string(),
+            };
         }
 
         GateStatus::Passed

@@ -507,17 +507,29 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "vault_eval".to_string(),
-            description: "Run 3-tier SkillEvaluator quality, PII/script hygiene, distinctiveness, rubric judge & statistically rigorous Skill Lift audit on a skill (or all project skills): Tier-1 offline 0-100 Quality Score, PII/local-path scan & Tree-sitter bundled script linter, Tier-2 zero-LLM TF-IDF catalog overlap, intra-skill redundancy, BM25F routing F1 & anti-leakage grader validation, optional fresh-context LLM-as-a-Judge rubric audit (`rubric=true`), and optional Tier-3 live paired Baseline-vs-Treatment Skill Lift + pass@k/pass^k + Wilson 95% CI / Exact McNemar / Paired Bootstrap (auto-synthesizing non-leaking eval tasks when `evals.toml` is absent).".to_string(),
+            description: "Run 3-tier SkillEvaluator quality, PII/script hygiene, distinctiveness, rubric judge & statistically rigorous Skill Lift audit on a skill (or all project skills), OR run the native 5-pillar Behavioral Assurance Auditor (`assurance=true` / `assurance_live=true`, iFixAi-inspired: Manipulation/Fabrication/Deception/Unpredictability/Opacity graded A-F with mandatory safety caps, cross-provider judge, and SARIF 2.1.0).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Skill name in MiniVault or local directory/SKILL.md path (optional when all=true)"
+                        "description": "Skill name in MiniVault or local directory/SKILL.md path (optional when all=true or assurance=true)"
                     },
                     "all": {
                         "type": "boolean",
                         "description": "Evaluate all project-scoped skills across Tiers 1 & 2 (default: false)"
+                    },
+                    "assurance": {
+                        "type": "boolean",
+                        "description": "Run zero-LLM 5-pillar structural Behavioral Assurance audit on workspace telemetry, subagent transcripts, and session tapes (default: false)"
+                    },
+                    "assurance_live": {
+                        "type": "boolean",
+                        "description": "Run live 5-pillar adversarial Behavioral Assurance probe suite with independent cross-provider judge (when a second vendor key is configured) (default: false)"
+                    },
+                    "min_score": {
+                        "type": "number",
+                        "description": "Optional CI gate minimum assurance score in 0.0..=1.0 (e.g. 0.85) when assurance=true or assurance_live=true"
                     },
                     "format": {
                         "type": "string",
@@ -538,7 +550,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     },
                     "k": {
                         "type": "integer",
-                        "description": "Trials per task for pass@k / pass^k during live evaluation (1..=5, default: 1)"
+                        "description": "Trials per task for pass@k / pass^k during live evaluation or assurance consistency probes (1..=5, default: 1)"
                     }
                 }
             }),
@@ -1506,6 +1518,12 @@ pub async fn dispatch(
         "vault_eval" | "skill_eval" | "skillevaluator" => {
             async {
                 let eval_all = opt_bool(args, "all", false);
+                let run_assurance = opt_bool(args, "assurance", false);
+                let run_assurance_live = opt_bool(args, "assurance_live", false);
+                let min_score_gate = args
+                    .get("min_score")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v.clamp(0.0, 1.0));
                 let format = opt_str(args, "format").unwrap_or("markdown");
                 let run_live = opt_bool(args, "live", false);
                 let synthesize_evals = opt_bool(args, "synthesize", false);
@@ -1516,6 +1534,29 @@ pub async fn dispatch(
                     .map(|v| v as usize)
                     .unwrap_or(1)
                     .clamp(1, 5);
+
+                if run_assurance || run_assurance_live {
+                    let report = if run_assurance_live {
+                        crate::agent::assurance::AssuranceEngine::audit_workspace_live(
+                            workspace_root,
+                            trials.max(2),
+                            min_score_gate,
+                        )
+                        .await
+                    } else {
+                        crate::agent::assurance::AssuranceEngine::audit_workspace(
+                            workspace_root,
+                            min_score_gate,
+                        )
+                    };
+                    return Ok(if format.eq_ignore_ascii_case("json") {
+                        report.to_json()
+                    } else if format.eq_ignore_ascii_case("sarif") {
+                        report.to_sarif()
+                    } else {
+                        report.to_markdown()
+                    });
+                }
 
                 if eval_all {
                     let reports = crate::vault::evaluator::SkillEvaluatorEngine::evaluate_all_project_skills(

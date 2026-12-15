@@ -51,6 +51,7 @@ impl MiniKitDoctor {
             ("UV (Python)", "uv", "--version"),
             ("Node.js", "node", "--version"),
             ("Python 3", "python3", "--version"),
+            ("Rust / Forge", "forge", "--forge-version"),
             ("Rust / Cargo", "cargo", "--version"),
             ("Go", "go", "version"),
             ("Flutter", "flutter", "--version"),

@@ -167,6 +167,21 @@ impl GitWorktreeManager {
             if nm_src.is_dir() && !nm_dst.exists() {
                 let _ = std::os::unix::fs::symlink(&nm_src, &nm_dst);
             }
+
+            // Seed Rust worktree target/ via `forge worktree seed` (CoW reflink/hardlink) when
+            // `0xtlt/forge` is installed so parallel Rust subagents reuse compiled dependencies.
+            if repo_root.join("Cargo.toml").is_file()
+                && repo_root.join("target").is_dir()
+                && !worktree_path.join("target").exists()
+                && crate::tools::compiler::is_forge_available()
+            {
+                let _ = Command::new("forge")
+                    .arg("worktree")
+                    .arg("seed")
+                    .arg(repo_root)
+                    .current_dir(worktree_path)
+                    .output();
+            }
         }
 
         // Sync uncommitted/untracked working-tree files from repo_root into worktree_path

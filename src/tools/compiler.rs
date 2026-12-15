@@ -50,6 +50,31 @@ const COMPILER_CHECK_RULES: &[CompilerCheckRule] = &[
     },
 ];
 
+/// Single source of truth for selecting the Rust build/check/test driver (`forge` when
+/// installed on PATH for zero-LLVM speed + shared build store, transparently falling back to
+/// `cargo` when absent or when `MINICODE_USE_CARGO=1` is set).
+#[must_use]
+pub fn preferred_rust_driver() -> &'static str {
+    if std::env::var("MINICODE_USE_CARGO")
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+        .unwrap_or(false)
+    {
+        return "cargo";
+    }
+    if is_forge_available() {
+        "forge"
+    } else {
+        "cargo"
+    }
+}
+
+/// Returns `true` when `0xtlt/forge` is available on PATH (cached per process).
+#[must_use]
+pub fn is_forge_available() -> bool {
+    static HAS_FORGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS_FORGE.get_or_init(|| which::which("forge").is_ok())
+}
+
 impl ScopedCompiler {
     /// Returns the `(compiler_family, max_batch_checks)` metadata for a modified file path
     /// directly from `COMPILER_CHECK_RULES`, avoiding hardcoded extension branching in callers.
@@ -117,9 +142,10 @@ impl ScopedCompiler {
         out
     }
 
-    /// Runs a scoped `cargo check -j 1 --message-format=short` inside the Rust project.
+    /// Runs a scoped `forge check` / `cargo check -j 1 --message-format=short` inside the Rust project.
     pub fn check_rust(workspace_root: &Path, relative_path: &str) -> Option<String> {
-        let mut cmd = Command::new("cargo");
+        let driver = preferred_rust_driver();
+        let mut cmd = Command::new(driver);
         cmd.args(["check", "-j", "1", "--message-format=short"]);
         cmd.current_dir(workspace_root);
 
@@ -135,9 +161,9 @@ impl ScopedCompiler {
                 .lines()
                 .any(|l| l.contains("error[") || l.contains("error:"));
             if !has_errors {
-                return Some(
-                    "[Compiler Status]: ✓ cargo check passed cleanly (0 errors).".to_string(),
-                );
+                return Some(format!(
+                    "[Compiler Status]: ✓ {driver} check passed cleanly (0 errors)."
+                ));
             }
         }
 
@@ -176,7 +202,7 @@ impl ScopedCompiler {
             return None;
         }
 
-        let mut diag = String::from("[Compiler Feedback]:\n⚠️ cargo check reported errors:\n");
+        let mut diag = format!("[Compiler Feedback]:\n⚠️ {driver} check reported errors:\n");
         for (idx, err) in error_lines
             .iter()
             .take(MAX_COMPILER_DIAGNOSTICS)

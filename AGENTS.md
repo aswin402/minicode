@@ -5,17 +5,18 @@
 ## Project Summary
 - **Name:** `minicode`
 - **Runtime:** Rust 2021 Edition (Tokio Multi-threaded Async Runtime)
-- **Package Manager:** `cargo`
+- **Package Manager / Driver:** `forge` ([0xtlt/forge](https://github.com/0xtlt/forge)) when installed, falling back transparently to `cargo`
 - **Primary Domain:** Fast, Minimalist TUI + CLI AI Coding Agent
 
 ## Essential Commands
-- **Check Compilation (Safe Priority):** `nice -n 19 cargo check -j 1`
-- **Run Development:** `cargo run`
-- **Run Tests (Safe Priority):** `nice -n 19 cargo test -j 1`
-- **Build Release Binary:** `nice -n 19 cargo build --release -j 1`
-- **Local Install & Update:** `bash localupdate.sh` (or `bash localupdate.sh --clean` to purge build cache and save disk)
-- **Lint:** `cargo clippy -j 1 -- -D warnings`
-- **Format:** `cargo fmt --check` (auto-fix: `cargo fmt`)
+*(Prefer `forge` whenever installed on PATH for zero-LLVM codegen + shared `~/.forge/store`; substitute `cargo` on machines without `forge`.)*
+- **Check Compilation (Safe Priority):** `nice -n 19 forge check -j 1` (fallback: `nice -n 19 cargo check -j 1`)
+- **Run Development:** `forge run`
+- **Run Tests (Safe Priority):** `nice -n 19 forge test -j 1` (or `forge test --fast` for parallel process-per-test runs)
+- **Build Release Binary:** `nice -n 19 forge build --release -j 1`
+- **Local Install & Update:** `bash localupdate.sh` (auto-uses `forge` when installed; pass `--cargo` to force plain `cargo`, or `--clean` to purge build cache)
+- **Lint:** `forge clippy -j 1 -- -D warnings`
+- **Format:** `forge fmt --check` (auto-fix: `forge fmt`)
 
 ## Architecture & Code Conventions
 1. **Entrypoint:** `src/main.rs` dispatches between Interactive Ratatui TUI mode and Headless Machine-Readable NDJSON streaming mode (`--json-stream`).

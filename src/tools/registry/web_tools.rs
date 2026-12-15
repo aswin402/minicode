@@ -96,17 +96,34 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "search_web".to_string(),
-            description: "Search the web for up-to-date documentation, API references, library examples, and programming solutions using search engine queries.".to_string(),
+            description: "Search the web for documentation, APIs, and solutions (`mode='web'`, default), or run a parallel recency-weighted multi-source community & developer signal briefing (`mode='recent'`, last30days-style) across Hacker News, Reddit, GitHub, arXiv, Polymarket, and Web with Entity Grounding, log-scaled engagement normalization, half-life recency decay, and cross-source convergence.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "The search keywords or query string"
+                        "description": "The search keywords or topic string"
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["web", "recent"],
+                        "description": "Search mode: 'web' (default standard web search) or 'recent' (parallel last-N-days community & developer signal briefing across HN, Reddit, GitHub, arXiv, Polymarket, and Web)."
+                    },
+                    "days": {
+                        "type": "integer",
+                        "description": "Sliding recency window in days when mode='recent' (1..=90, default: 30)."
+                    },
+                    "sources": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["hn", "reddit", "github", "arxiv", "polymarket", "web"]
+                        },
+                        "description": "Optional subset of sources to query when mode='recent' (default: all 6)."
                     },
                     "max_results": {
                         "type": "integer",
-                        "description": "Maximum number of search results to return (default: 5)"
+                        "description": "Maximum number of results to return (default: 5 for 'web', 10 for 'recent')"
                     }
                 },
                 "required": ["query"]
@@ -1042,8 +1059,38 @@ async fn dispatch_known(
         }
         "search_web" => {
             let query = require_str(args, "query", "search_web")?;
-            let max_results = opt_usize(args, "max_results", 5);
-            crate::tools::web_search::WebSearchService::search(query, max_results).await?
+            let mode = opt_str(args, "mode").unwrap_or("web");
+            if mode.eq_ignore_ascii_case("recent")
+                || mode.eq_ignore_ascii_case("last30days")
+                || mode.eq_ignore_ascii_case("community")
+            {
+                let days = opt_usize(args, "days", 30).clamp(1, 90) as u32;
+                let max_results = opt_usize(args, "max_results", 10);
+                let sources = args
+                    .get("sources")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str())
+                            .filter_map(
+                                crate::tools::recency_research::ResearchSourceKind::from_slug,
+                            )
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let opts = crate::tools::recency_research::RecencyOptions {
+                    window_days: days,
+                    max_results,
+                    sources,
+                };
+                crate::tools::recency_research::RecencyResearchEngine::research_markdown(
+                    query, opts,
+                )
+                .await?
+            } else {
+                let max_results = opt_usize(args, "max_results", 5);
+                crate::tools::web_search::WebSearchService::search(query, max_results).await?
+            }
         }
         "browser_navigate" => {
             let url = require_str(args, "url", "browser_navigate")?;

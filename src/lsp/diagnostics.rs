@@ -132,10 +132,11 @@ impl FastCompilerChecker {
             .ok()
     }
 
-    /// Runs `cargo check --message-format=json` and parses structured compiler diagnostics.
+    /// Runs `forge check` / `cargo check --message-format=json` and parses structured compiler diagnostics.
     async fn check_rust(workspace_root: &Path, report: &mut DiagnosticReport) -> Result<()> {
+        let driver = crate::tools::compiler::preferred_rust_driver();
         let Some(output) = Self::run_diagnostic_cmd(
-            std::ffi::OsStr::new("cargo"),
+            std::ffi::OsStr::new(driver),
             &["check", "--message-format=json", "-j", "1"],
             workspace_root,
         )

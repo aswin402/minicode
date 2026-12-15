@@ -209,7 +209,7 @@ pub fn detect_strategy(command: &str) -> CompactStrategy {
     }
 
     match parts[0] {
-        "cargo" => {
+        "cargo" | "forge" => {
             for &arg in &parts[1..] {
                 if arg.starts_with('-') || arg.starts_with('+') {
                     continue;

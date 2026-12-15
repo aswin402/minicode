@@ -96,6 +96,8 @@ impl OutputFilter for CargoTestFilter {
     ) -> Option<String> {
         let matched = primary_lower.contains("cargo test")
             || primary_lower.contains("cargo nextest")
+            || primary_lower.contains("forge test")
+            || primary_lower.contains("forge nextest")
             || (clean.contains("running ") && clean.contains("test result:"));
         matched.then(|| RtkFilter::filter_cargo_test(clean, exit_code))
     }

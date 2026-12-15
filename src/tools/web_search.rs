@@ -67,6 +67,46 @@ fn ddg_selectors() -> Result<&'static DdgSelectors> {
 pub struct WebSearchService;
 
 impl WebSearchService {
+    /// Executes a web search query and returns structured `SearchResult` items across
+    /// the configured provider chain (Tavily -> Brave -> DuckDuckGo fallback).
+    pub async fn search_structured(query: &str, max_results: usize) -> Result<Vec<SearchResult>> {
+        let query_trimmed = query.trim();
+        if query_trimmed.is_empty() {
+            return Err(ToolError::InvalidArguments {
+                name: "search_web".to_string(),
+                reason: "Query string cannot be empty".to_string(),
+            }
+            .into());
+        }
+
+        if let Ok(tavily_key) = std::env::var("TAVILY_API_KEY") {
+            let tavily_key = tavily_key.trim();
+            if !tavily_key.is_empty() {
+                if let Ok(results) =
+                    Self::search_tavily(query_trimmed, tavily_key, max_results).await
+                {
+                    if !results.is_empty() {
+                        return Ok(results);
+                    }
+                }
+            }
+        }
+
+        if let Ok(brave_key) = std::env::var("BRAVE_API_KEY") {
+            let brave_key = brave_key.trim();
+            if !brave_key.is_empty() {
+                if let Ok(results) = Self::search_brave(query_trimmed, brave_key, max_results).await
+                {
+                    if !results.is_empty() {
+                        return Ok(results);
+                    }
+                }
+            }
+        }
+
+        Self::search_duckduckgo(query_trimmed, max_results).await
+    }
+
     /// Executes a web search query with caching and multi-provider fallback.
     pub async fn search(query: &str, max_results: usize) -> Result<String> {
         let query_trimmed = query.trim();
@@ -90,38 +130,8 @@ impl WebSearchService {
             }
         }
 
-        // 2. Check for Tavily / Brave API keys in environment
-        if let Ok(tavily_key) = std::env::var("TAVILY_API_KEY") {
-            let tavily_key = tavily_key.trim();
-            if !tavily_key.is_empty() {
-                if let Ok(results) =
-                    Self::search_tavily(query_trimmed, tavily_key, max_results).await
-                {
-                    if !results.is_empty() {
-                        let formatted = Self::format_results(&results, query_trimmed);
-                        Self::store_in_cache(cache_key, &formatted);
-                        return Ok(formatted);
-                    }
-                }
-            }
-        }
-
-        if let Ok(brave_key) = std::env::var("BRAVE_API_KEY") {
-            let brave_key = brave_key.trim();
-            if !brave_key.is_empty() {
-                if let Ok(results) = Self::search_brave(query_trimmed, brave_key, max_results).await
-                {
-                    if !results.is_empty() {
-                        let formatted = Self::format_results(&results, query_trimmed);
-                        Self::store_in_cache(cache_key, &formatted);
-                        return Ok(formatted);
-                    }
-                }
-            }
-        }
-
-        // 3. Fallback: DuckDuckGo HTML Search (Zero-API-key)
-        let results = Self::search_duckduckgo(query_trimmed, max_results).await?;
+        // 2. Run structured multi-provider search (Tavily -> Brave -> DuckDuckGo)
+        let results = Self::search_structured(query_trimmed, max_results).await?;
         let formatted = Self::format_results(&results, query_trimmed);
         if !results.is_empty() {
             Self::store_in_cache(cache_key, &formatted);

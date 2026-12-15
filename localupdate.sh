@@ -229,8 +229,9 @@ sample_tree_rss_kb() {
 run_cargo_pretty_build() {
     local jobs="$1"
     local profile="$2"
+    local driver="${RUST_DRIVER:-cargo}"
     local project_name="minicode"
-    local cmd_label="cargo build --profile ${profile} -j ${jobs}"
+    local cmd_label="${driver} build --profile ${profile} -j ${jobs}"
     local is_tty=false
     # Disable cursor-up ANSI animation when invoked inside AI agent PTY harnesses
     # (e.g. Antigravity run_command sets TERM=dumb and ANTIGRAVITY_AGENT=1) so we don't flood
@@ -430,10 +431,11 @@ run_cargo_pretty_build() {
     # MALLOC_ARENA_MAX=2 prevents glibc from creating 16*8=128 fragmented arenas across 16 cores.
     (
         export CARGO_BUILD_JOBS="${jobs}"
+        export FORGE_JOBS="${jobs}"
         export CARGO_INCREMENTAL=0
         export RAYON_NUM_THREADS=1
         export MALLOC_ARENA_MAX=2
-        "${wrap_cmd[@]}" cargo build --profile "${profile}" --workspace --bins -j "${jobs}" -v --color never
+        "${wrap_cmd[@]}" "${driver}" build --profile "${profile}" --workspace --bins -j "${jobs}" -v --color never
     ) >"$fifo_file" 2>&1 &
     local cargo_pid=$!
     exec 3<>"$fifo_file"
@@ -647,6 +649,7 @@ CLEAN_MODE="debug" # default: auto-purge target/debug to keep release cache fast
 BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
 BUILD_PROFILE="release-local" # default: low-RAM release profile (opt-level="s", lto=false, cgu=64)
 NO_MEM_LIMIT=false
+USE_CARGO=false
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -664,6 +667,10 @@ while [ $# -gt 0 ]; do
             ;;
         --no-mem-limit)
             NO_MEM_LIMIT=true
+            shift
+            ;;
+        --cargo)
+            USE_CARGO=true
             shift
             ;;
         -j|--jobs)
@@ -685,7 +692,8 @@ while [ $# -gt 0 ]; do
             echo "  --no-clean      Keep all build caches intact (skip automatic target/debug cleanup)"
             echo "  --full-lto      Use full ThinLTO release profile (high RAM: 6-10 GiB; default uses low-RAM release-local)"
             echo "  --no-mem-limit  Disable systemd-run cgroup RAM/CPU ceiling guard"
-            echo "  -j, --jobs N    Number of parallel cargo build jobs (default: 1, run via nice -n 19 to prevent laptop lag)"
+            echo "  --cargo         Force plain cargo instead of auto-detected forge (0xtlt/forge)"
+            echo "  -j, --jobs N    Number of parallel build jobs (default: 1, run via nice -n 19 to prevent laptop lag)"
             echo "  -h, --help      Display this help message"
             exit 0
             ;;
@@ -696,6 +704,14 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+# Auto-select `forge` (0xtlt/forge) when installed for zero-LLVM speed + shared build store,
+# falling back transparently to `cargo` when absent or when `--cargo` is passed.
+if [ "$USE_CARGO" != true ] && command -v forge >/dev/null 2>&1; then
+    RUST_DRIVER="forge"
+else
+    RUST_DRIVER="cargo"
+fi
 
 # 1. Safety Backup of Existing Configuration
 mkdir -p "$BACKUP_DIR"
@@ -765,7 +781,7 @@ echo -e "    ${MUTED}stack db      ${RESET} ${GREEN}${STACK_DB_COUNT} templates 
 
 # 5. Storage Optimization & Cache Cleanup
 if [ "$CLEAN_MODE" = "all" ]; then
-    cargo clean 2>/dev/null || rm -rf "$SCRIPT_DIR/target"
+    "${RUST_DRIVER}" clean 2>/dev/null || rm -rf "$SCRIPT_DIR/target"
     echo -e "    ${MUTED}target cache  ${RESET} ${GREEN}0 B (100% reclaimed via --clean)${RESET}"
 elif [ "$CLEAN_MODE" = "debug" ]; then
     if [ -d "$SCRIPT_DIR/target/debug" ]; then
