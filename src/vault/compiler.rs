@@ -175,6 +175,25 @@ pub fn load_last_compiled_sections(workspace_root: &Path) -> Vec<String> {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
+/// Appends newly compiled mid-turn section keys (e.g. post-scaffold or post-plan) into
+/// `last_compiled_sections.json` without clobbering Turn-1 compiled section attribution.
+pub fn append_last_compiled_sections(workspace_root: &Path, extra_keys: &[String]) {
+    if extra_keys.is_empty() {
+        return;
+    }
+    let mut existing = load_last_compiled_sections(workspace_root);
+    let mut changed = false;
+    for key in extra_keys {
+        if !key.trim().is_empty() && !existing.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+            existing.push(key.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        save_last_compiled_sections(workspace_root, &existing);
+    }
+}
+
 /// One atomic `## Section` extracted from a `SKILL.md` document.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CompiledSection {

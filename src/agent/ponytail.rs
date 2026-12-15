@@ -161,6 +161,7 @@ pub fn build_ponytail_system_block(enabled: bool, level_str: &str) -> String {
     6. **One-Liner**: Write one clear readable line when it solves the root cause.\n\
     7. **Minimum Working Code + `shortcut:` Ledger**: Write the smallest complete diff; annotate deliberate scaling ceilings with `// shortcut: <ceiling>, <when to upgrade>`.\n\
   - **Never Cut Safety**: Keep trust-boundary validation, data-loss error handling, security, accessibility, and caller completeness (`open_callers == 0`).\n\
+  - **Never Cut Visual Craft or Requested Motion**: Ponytail eliminates speculative backend abstractions, dead code, and incidental boilerplate — it NEVER forbids distinctive typography, curated UI primitives, or intentional frontend motion libraries (`motion`, `gsap`, `react-vite-gsap`, `@fontsource/*`) when building a user-facing web/product interface (`MOTION_INTENSITY >= 5`).\n\
   - **Honesty Footer**: End non-trivial coding turns with 1 line noting any shortcut ceiling taken or `Not checked:` path.\n\
 </ponytail_mode>\n",
         level.as_str(),
@@ -181,7 +182,7 @@ pub fn build_ponytail_recency_block(enabled: bool, level_str: &str) -> String {
             "Reuse existing `<reusable_symbol_map>` symbols first; note any simpler alternative in 1 line."
         }
         PonytailLevel::Full => {
-            "Climb 7-Rung YAGNI Ladder (`Delete/Config -> Reuse symbol -> Stdlib -> Native -> Installed dep -> 1-liner -> Minimal diff + shortcut:`), keep `open_callers == 0`."
+            "Climb 7-Rung YAGNI Ladder (`Delete/Config -> Reuse symbol -> Stdlib -> Native -> Installed dep -> 1-liner -> Minimal diff + shortcut:`), keep `open_callers == 0` (never strip requested UI visual craft or intentional motion libraries)."
         }
         PonytailLevel::Ultra => {
             "YAGNI extremist: prefer deleting/reusing over new code; push back on unrequested abstractions; keep diff minimal and `open_callers == 0`."
@@ -344,5 +345,21 @@ mod tests {
         write_flag_safe(&flag, PonytailLevel::Off).unwrap();
         assert_eq!(read_flag_safe(&flag), Some(PonytailLevel::Off));
         assert_eq!(resolve_ponytail_level(tmp.path()), PonytailLevel::Off);
+    }
+
+    #[test]
+    fn test_minitest11_ponytail_preserves_ui_visual_craft_and_motion_libraries() {
+        let sys_block = build_ponytail_system_block(true, "full");
+        assert!(
+            sys_block.contains("Never Cut Visual Craft or Requested Motion"),
+            "Ponytail system block must carve out intentional UI motion/craft libraries:\n{sys_block}"
+        );
+        assert!(sys_block.contains("react-vite-gsap"));
+
+        let recency_block = build_ponytail_recency_block(true, "full");
+        assert!(
+            recency_block.contains("never strip requested UI visual craft"),
+            "Ponytail recency block must remind model not to strip visual craft:\n{recency_block}"
+        );
     }
 }

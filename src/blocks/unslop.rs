@@ -379,6 +379,20 @@ impl UnslopDimension {
     ];
 
     #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::DeadControls => "dead-controls",
+            Self::MissingStates => "missing-states",
+            Self::PlaceholderCopy => "placeholder-copy",
+            Self::AiVisualCliches => "ai-visual-cliches",
+            Self::AccessibilityGaps => "accessibility-gaps",
+            Self::HardcodedStyleSprawl => "hardcoded-style-sprawl",
+            Self::ViewportAndSafeArea => "viewport-safe-area",
+            Self::SwallowedErrors => "swallowed-errors",
+        }
+    }
+
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::DeadControls => "Dead Controls & Stub Handlers",
@@ -413,6 +427,19 @@ pub struct UnslopReport {
     pub findings: Vec<UnslopFinding>,
 }
 
+impl UnslopReport {
+    #[must_use]
+    pub const fn verdict_label(&self) -> &'static str {
+        if self.score_out_of_24 >= 20 {
+            "CRAFTED"
+        } else if self.score_out_of_24 >= 14 {
+            "NEEDS_POLISH"
+        } else {
+            "SLOP_DETECTED"
+        }
+    }
+}
+
 fn classify_stack(rel_lower: &str, ext: &str, content: &str) -> Option<UnslopStack> {
     if rel_lower.ends_with(".blade.php") {
         return Some(UnslopStack::Web);
@@ -433,7 +460,7 @@ fn classify_stack(rel_lower: &str, ext: &str, content: &str) -> Option<UnslopSta
 /// Loads intentional design-decision exemptions from `.unslop-anything/chart.md` if present.
 /// Any cue or token mentioned in `chart.md` (in backticks or bullet lines) is exempted so
 /// project-approved aesthetic choices are not re-flagged as AI slop.
-fn load_unslop_chart_exemptions(workspace_root: &Path) -> Vec<String> {
+pub(crate) fn load_unslop_chart_exemptions(workspace_root: &Path) -> Vec<String> {
     let chart_path = workspace_root.join(".unslop-anything/chart.md");
     let Ok(raw) = fs::read_to_string(chart_path) else {
         return Vec::new();
@@ -805,13 +832,7 @@ pub fn format_unslop_report(report: &UnslopReport) -> String {
     } else {
         stack_labels.join(", ")
     };
-    let verdict = if report.score_out_of_24 >= 20 {
-        "CRAFTED"
-    } else if report.score_out_of_24 >= 14 {
-        "NEEDS_POLISH"
-    } else {
-        "SLOP_DETECTED"
-    };
+    let verdict = report.verdict_label();
     let mut out = format!(
         "### 🧹 Unslop Multi-Stack UI/UX Doctor (`erkamyaman/unslop-anything`): **{verdict}** ({}/24)\n\
          - **Stacks:** {} | **UI Files Scanned:** {} | **Findings:** {}\n\n\

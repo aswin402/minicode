@@ -129,6 +129,25 @@ impl AgentLoop {
                 };
                 if !stack_skills.is_empty() {
                     let vstore = crate::vault::store::VaultStore::new(&self.workspace_root);
+                    let unseen_stack_skills: Vec<String> = stack_skills
+                        .iter()
+                        .filter(|s| {
+                            let clean = crate::vault::models::sanitize_skill_name(s);
+                            !clean.is_empty()
+                                && !self.session_active_skills.contains(&clean)
+                                && !self
+                                    .baseline_static_skills
+                                    .as_ref()
+                                    .is_some_and(|b| b.contains(&clean))
+                        })
+                        .cloned()
+                        .collect();
+                    if let Some((brief_block, _)) =
+                        vstore.format_post_scaffold_skill_brief(&unseen_stack_skills, user_prompt)
+                    {
+                        tool_result.output.push_str("\n\n");
+                        tool_result.output.push_str(&brief_block);
+                    }
                     for s in &stack_skills {
                         let clean = crate::vault::models::sanitize_skill_name(s);
                         if !clean.is_empty() {
@@ -982,7 +1001,7 @@ impl AgentLoop {
                 );
                 if !auto_cats.is_empty() {
                     tool_result.output.push_str(&format!(
-                        "\n[Tool Registry Telemetry: Auto-activated '{}' tool categories for scaffolded UI stack (`block_*`, `minitask` & `browser_*` are ALREADY active — do NOT call `activate_tools` for them).]",
+                        "\n[Tool Registry Telemetry: Auto-activated '{}' tool categories for scaffolded UI stack (`design_system`, `design_audit`, `design_motion`, `block_palettes`, `block_search`, `minitask` & `browser_*` are ALREADY active — use `design_system`/`block_palettes`/`block_search` before writing root CSS, fan out disjoint UI sections via `fanout_subagents`, and close with unified `design_audit(action=\"gate\")`).]",
                         auto_cats.join("', '")
                     ));
                 }
@@ -1088,13 +1107,23 @@ impl AgentLoop {
         }
 
         if tool_result.success {
-            if let Some(transition_context) =
-                crate::agent::orchestrator::WorkflowRouter::enrich_post_tool_transition(
+            let seen_skills_vec: Vec<String> = self
+                .session_active_skills
+                .iter()
+                .chain(self.baseline_static_skills.iter().flatten())
+                .cloned()
+                .collect();
+            if let Some((transition_context, newly_inlined_post)) =
+                crate::agent::orchestrator::WorkflowRouter::enrich_post_tool_transition_with_seen(
                     &self.workspace_root,
                     &tool_call.name,
                     user_prompt,
+                    Some(&seen_skills_vec),
                 )
             {
+                for sk in newly_inlined_post {
+                    self.session_active_skills.insert(sk);
+                }
                 output_for_llm.push_str("\n\n");
                 output_for_llm.push_str(&transition_context);
             }

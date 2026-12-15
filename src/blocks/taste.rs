@@ -178,11 +178,11 @@ const PAGE_DIRECTIONS: &[DirectionTemplate] = &[
         id: "monumental_editorial",
         name: "Name as Monument & Editorial Split",
         surface_kind: UiSurfaceKind::Page,
-        thesis: "Contrast monumental display typography with quiet, generous negative space and one tactile interactive showcase.",
-        typography_scale: "Display H1: `clamp(3.0rem, 6.8vw, 5.8rem)`, line-height `0.96`, tracking `-0.04em`, max 2 lines. Body copy constrained to `55ch-65ch` measure at `1.05rem` (`line-height: 1.65`).",
-        surface_and_color: "Warm stone/alabaster or deep obsidian ground, zero gradient text, solid high-contrast ink, and one restrained editorial accent.",
-        layout_blueprint: "1) Minimal header -> 2) Monumental 2-line title + concise lead paragraph + primary CTA on left, live interactive artifact on right -> 3) Editorial feature rows (alternating 5/7 and 7/5 column splits, never 3 identical icon-in-circle cards) -> 4) Social proof / real case ledger -> 5) Closing CTA.",
-        live_interactive_signature: "Provide an interactive live preview switcher, interactive workflow stepper, or live filterable showcase with authentic domain content.",
+        thesis: "Contrast monumental display typography with quiet, generous negative space and one tactile interactive showcase — vary section rhythms openly across full-bleed bands, borderless editorial splits, and crisp typographic ledgers instead of boxing every section in identical cards.",
+        typography_scale: "Display H1: `clamp(3.0rem, 6.8vw, 5.8rem)`, line-height `0.96`, tracking `-0.04em`, max 2 lines. Choose a characterful display + body pairing (`Instrument Serif` / `Fraunces` / `Bricolage Grotesque` / `Syne` + `Geist` / `IBM Plex Sans` / `DM Sans`) — never default to `Space Grotesk` + `Inter`. Body copy constrained to `55ch-65ch` measure at `1.05rem` (`line-height: 1.65`).",
+        surface_and_color: "Warm stone/alabaster or deep obsidian ground with solid opaque fixed headers (`>= 95%`), zero stock dark-grid+glow overlays, zero gradient text, solid high-contrast ink, and one restrained editorial accent.",
+        layout_blueprint: "1) Minimal opaque header -> 2) Monumental 2-line title + concise lead paragraph + primary CTA on left, live interactive artifact on right -> 3) Alternating borderless 5/7 and 7/5 editorial feature bands (at most 1-2 bordered card containers across the whole page, never uniform boxed grids) -> 4) Typographic ledger / real proof band -> 5) Closing CTA.",
+        live_interactive_signature: "Provide an interactive live preview switcher, interactive workflow stepper, or live filterable showcase with authentic domain content and intentional GPU motion choreography (`design_motion` / `motion` / `gsap`).",
     },
     DirectionTemplate {
         id: "kinetic_bento_workbench",
@@ -452,12 +452,12 @@ impl ArtDirectionBrief {
              \x20 Surface & Color Proportions: {color}\n\
              \x20 Layout Blueprint: {layout}\n\
              \x20 Mandatory Live Interactive Thing: {live}\n\
-             \x20 Core UI Taste & Anti-Slop Invariants (Enforced by Linter & Browser Probe):\n\
-             \x20   1. **Page vs. App Screen**: Never put a marketing hero banner inside a worked-in App Screen; never build a Landing Page without one live interactive product fragment (`data-ui=\"true\"`).\n\
-             \x20   2. **Headline Discipline**: Hero `<h1>` MUST be <= 2 rendered lines (<= 10 words) and visible in the first viewport (`top < innerHeight`). Section `<h2>` <= 2 lines.\n\
-             \x20   3. **Frame & Section Symmetry**: Maintain equal left/right outer viewport margins. Never leave a tall section with content huddled on one side and >= 42% of the horizontal width empty (`lopsided`), and keep sibling cards in the same row at equal height (`h-full` / grid stretch).\n\
-             \x20   4. **Banned AI-Slop Tells**: Zero `bg-clip-text text-transparent` gradient headings, zero unrequested indigo/violet AI-purple (`#6366f1`/`#8b5cf6`/`bg-indigo-*`/`text-purple-*`) or cloned Claude terracotta (`#d97757`), zero decorative `01 / 02 / 03` badges or `.eyebrow` pills above every heading, zero `Lorem ipsum`/`Acme Corp`/`John Doe`, zero stock AI buzzwords (`Unleash`, `Supercharge`, `Seamlessly`, `Revolutionize`, `Game-changer`), and zero `transition-all`.\n\
-             \x20   5. **3-Viewport Visual Verification**: When verifying in browser, inspect layout geometry across desktop (`1440px`), tablet (`768px`), and mobile (`390px`) so text never touches screen edges (`>= 16px` padding).\n\
+             \x20 Core UI Taste & Anti-Slop Invariants (Enforced by Unified `design_audit(action=\"gate\")` + Unslop 24-pt Doctor + Browser Probe):\n\
+             \x20   1. **Ground Before Styling (`design_system` / `block_palettes` / `block_search`)**: Treat this brief as your starting thesis — inspect `design_system(action=\"list_presets\"|\"apply_preset\")`, `block_palettes`, `block_search`, and `design_motion` before writing root CSS or components from scratch.\n\
+             \x20   2. **Page vs. App Screen & Varied Section Rhythm**: Never put a marketing hero banner inside a worked-in App Screen; never build a Landing Page without one live interactive product fragment (`data-ui=\"true\"`). Never wrap every section in identical nested bordered cards (`uniform-card-fatigue`) — alternate open borderless bands, typographic splits, shared-hairline ledgers, and 1-2 contained showcases.\n\
+             \x20   3. **Headline Discipline & Header Integrity**: Hero `<h1>` MUST be <= 2 rendered lines (<= 10 words) and visible in the first viewport (`top < innerHeight`). Fixed/sticky headers MUST use opaque or `>= 95%` ground (`bg-ground/95`) so scrolled headlines never bleed through. Keep equal left/right outer margins and equal sibling card heights.\n\
+             \x20   4. **Banned AI-Slop Tells**: Zero commodity `Space Grotesk` + `Inter` defaults, zero dark repeating CSS grid + radial glow backdrops, zero fake 3-dot macOS window chrome, zero `bg-clip-text text-transparent` gradient headings, zero unrequested AI-purple (`#6366f1`/`#8b5cf6`) or cloned terracotta (`#d97757`), zero decorative `01/02/03` eyebrow pills, zero `Lorem ipsum`/fake stats/stock hype copy, and zero `transition-all`.\n\
+             \x20   5. **Intentional Motion & 3-Viewport Verification**: For `MOTION_INTENSITY >= 5`, use real choreographed motion (`design_motion`, `motion`, or `gsap` / `react-vite-gsap`) strictly on compositor properties (`transform`/`opacity`) with `prefers-reduced-motion`. Verify `1440px`, `768px`, and `390px` viewports and pass unified `design_audit(action=\"gate\")`.\n\
              </taste_art_direction>",
             id = self.id,
             surface = match self.surface_kind {
@@ -727,12 +727,117 @@ pub fn lint_ui_source(path: &str, content: &str) -> Vec<TasteLintFinding> {
                 fix_hint: "Animate compositor-only transforms (`x`, `y`, `scale`, `autoAlpha`) or use GSAP `Flip` plugin for layout geometry transitions.",
             });
         }
+
+        // 8. WARN (Header Bleed P1): Fixed/sticky `<header>` with low-opacity translucent bg (`<= 88%`)
+        if !seen_rules.contains("header-translucent-bleed")
+            && (lower.contains("<header") || lower.contains("<nav"))
+            && (contains_class_token(&lower, "fixed") || contains_class_token(&lower, "sticky"))
+            && has_low_opacity_bg_utility(&lower)
+        {
+            seen_rules.insert("header-translucent-bleed");
+            findings.push(TasteLintFinding {
+                rule_id: "header-translucent-bleed",
+                severity: TasteLintSeverity::Warn,
+                line: line_no,
+                message: "Fixed/sticky header uses a low-opacity translucent background (`<= 88%`), letting scrolled headlines visibly bleed behind navigation links.".to_string(),
+                fix_hint: "Raise header surface opacity to `>= /95` or solid ground (`bg-ground/95` / `bg-ground`) so scrolled text never collides with nav items.",
+            });
+        }
     }
 
-    // 8. WARN (Motion-Skills / Impeccable A11y): Stylesheets defining `@keyframes` without `prefers-reduced-motion`
+    let lower_full = content.to_ascii_lowercase();
+
+    // 9. WARN (Typography Anti-Slop P1): Overused AI-template `Space Grotesk` + `Inter` font pairing
     let is_stylesheet = matches!(ext.as_str(), "css" | "scss");
+    let is_font_host = is_stylesheet || matches!(ext.as_str(), "html" | "htm");
+    if is_font_host && !seen_rules.contains("ai-commodity-font") {
+        let has_space_grotesk =
+            lower_full.contains("space-grotesk") || lower_full.contains("space grotesk");
+        let has_inter = lower_full.contains("/inter'")
+            || lower_full.contains("/inter\"")
+            || lower_full.contains("'inter")
+            || lower_full.contains("\"inter")
+            || lower_full.contains("family=inter");
+        if has_space_grotesk && has_inter {
+            let line = lower_full
+                .find("space-grotesk")
+                .or_else(|| lower_full.find("space grotesk"))
+                .map_or(1, |pos| content[..pos].lines().count().max(1));
+            seen_rules.insert("ai-commodity-font");
+            findings.push(TasteLintFinding {
+                rule_id: "ai-commodity-font",
+                severity: TasteLintSeverity::Warn,
+                line,
+                message: "Overused AI-template font pairing (`Space Grotesk` + `Inter`) detected.".to_string(),
+                fix_hint: "Adopt a distinctive non-commodity pairing (e.g. `Instrument Serif` / `Bricolage Grotesque` / `Fraunces` / `Syne` + `Geist` / `IBM Plex Sans` / `DM Sans`) via `design_system(action=\"list_presets\")`.",
+            });
+        }
+    }
+
+    // 10. WARN (Dark-Mode Grid+Glow Anti-Slop P1): Stock dark repeating CSS grid + radial glow orb
+    if is_stylesheet && !seen_rules.contains("ai-dark-grid-glow") {
+        let is_dark_sheet = lower_full.contains("color-scheme: dark")
+            || lower_full.contains("#090a")
+            || lower_full.contains("#0a0a")
+            || lower_full.contains("#0b0c")
+            || lower_full.contains("#0505")
+            || lower_full.contains("#0708");
+        let has_repeating_css_grid = lower_full.contains("linear-gradient(")
+            && lower_full.contains("to right")
+            && lower_full.contains("to bottom")
+            && lower_full.contains("background-size:");
+        let has_radial_glow = lower_full.contains("radial-gradient(");
+        if is_dark_sheet && has_repeating_css_grid && has_radial_glow {
+            let line = lower_full
+                .find("linear-gradient(")
+                .map_or(1, |pos| content[..pos].lines().count().max(1));
+            seen_rules.insert("ai-dark-grid-glow");
+            findings.push(TasteLintFinding {
+                rule_id: "ai-dark-grid-glow",
+                severity: TasteLintSeverity::Warn,
+                line,
+                message: "Stock dark-mode AI landing template backdrop (repeating 1px CSS grid + radial glow) detected.".to_string(),
+                fix_hint: "Build visual distinction through typography scale, luminance contrast, open negative space, and real interactive product visuals rather than a generic dark grid + glow overlay.",
+            });
+        }
+    }
+
+    // 11. WARN (Fake Window Chrome P2): Decorative 3-dot macOS window dots inside mock frames
+    if is_component_module && !seen_rules.contains("fake-window-dots") {
+        let lines_vec: Vec<&str> = content.lines().collect();
+        for win_start in 0..lines_vec.len() {
+            let win_end = (win_start + 7).min(lines_vec.len());
+            let mut dot_spans = 0usize;
+            for raw in &lines_vec[win_start..win_end] {
+                let low = raw.to_ascii_lowercase();
+                let is_tiny_circle = low.contains("rounded-full")
+                    && (contains_class_token(&low, "h-2")
+                        || contains_class_token(&low, "h-2.5")
+                        || contains_class_token(&low, "h-3")
+                        || contains_class_token(&low, "size-2")
+                        || contains_class_token(&low, "size-2.5")
+                        || contains_class_token(&low, "size-3"))
+                    && (low.contains("<span") || low.contains("<div"));
+                if is_tiny_circle {
+                    dot_spans += 1;
+                }
+            }
+            if dot_spans >= 3 {
+                seen_rules.insert("fake-window-dots");
+                findings.push(TasteLintFinding {
+                    rule_id: "fake-window-dots",
+                    severity: TasteLintSeverity::Warn,
+                    line: win_start + 1,
+                    message: "Decorative 3-dot macOS window chrome (`rounded-full` dot trio) detected inside a mock frame.".to_string(),
+                    fix_hint: "Replace cliché 3-dot window chrome with authentic domain metadata (session ID, status indicator, or command bar).",
+                });
+                break;
+            }
+        }
+    }
+
+    // 12. WARN (Motion-Skills / Impeccable A11y): Stylesheets defining `@keyframes` without `prefers-reduced-motion`
     if is_stylesheet && !seen_rules.contains("missing-reduced-motion") {
-        let lower_full = content.to_ascii_lowercase();
         if let Some(kf_pos) = lower_full.find("@keyframes") {
             if !lower_full.contains("prefers-reduced-motion") {
                 let kf_line = content[..kf_pos].lines().count().max(1);
@@ -882,6 +987,26 @@ fn contains_class_token(lower_line: &str, token: &str) -> bool {
     lower_line
         .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
         .any(|t| t == token)
+}
+
+/// Detects Tailwind translucent background utilities (`bg-<token>/<nn>`) whose opacity is `<= 88%`
+/// (e.g. `bg-ground/85`, `bg-black/70`), where scrolled headings visibly bleed through fixed headers.
+fn has_low_opacity_bg_utility(lower_line: &str) -> bool {
+    for raw_tok in lower_line.split(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '{' | '}' | '(' | ')' | ',' | ';')
+    }) {
+        let tok = raw_tok.rsplit(':').next().unwrap_or(raw_tok);
+        if let Some(rest) = tok.strip_prefix("bg-") {
+            if let Some((_, alpha_str)) = rest.rsplit_once('/') {
+                if let Ok(alpha) = alpha_str.parse::<u32>() {
+                    if alpha <= 88 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

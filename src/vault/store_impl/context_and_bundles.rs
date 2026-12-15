@@ -703,22 +703,27 @@ impl VaultStore {
         let mut active_compiled_section_keys: Vec<String> = Vec::new();
         let mut used_dynamic_chars = 0usize;
 
-        // Deduplicate candidate slate via TF-IDF cosine orthogonality BEFORE compiling so we can
-        // pull complementary non-redundant sections from orthogonal candidates on multi-facet tasks.
+        // Pull up to 3 high-confidence non-fork complementary skills BEFORE whole-skill slate
+        // deduplication so `SkillCompiler::compile_brief` performs fine-grained *section-level*
+        // MMR deduplication across related specialists (e.g. `frontend-design` + `ui-audit-and-anti-slop`
+        // + `better-interface` + `web-motion-and-3d`) without discarding unique anti-slop or motion sections.
+        let complementary_non_fork: Vec<VaultSkill> = partition
+            .candidate_slate
+            .iter()
+            .filter(|c| {
+                c.confidence >= 0.48
+                    && c.skill.frontmatter.context_mode()
+                        != crate::vault::models::SkillContextMode::Fork
+            })
+            .take(3)
+            .map(|c| c.skill.clone())
+            .collect();
+
+        // Deduplicate candidate slate via TF-IDF cosine orthogonality for the compact menu below.
         let orthogonal_slate = crate::vault::compiler::SkillCompiler::deduplicate_candidate_slate(
             partition.candidate_slate,
             5,
         );
-        let complementary_non_fork: Vec<VaultSkill> = orthogonal_slate
-            .iter()
-            .filter(|c| {
-                c.confidence >= 0.55
-                    && c.skill.frontmatter.context_mode()
-                        != crate::vault::models::SkillContextMode::Fork
-            })
-            .take(2)
-            .map(|c| c.skill.clone())
-            .collect();
 
         if !partition.inline_skills.is_empty() {
             out.push_str("  BM25F High-Confidence Active Skills (section-compiled with MMR overlap suppression):\n");
@@ -768,7 +773,7 @@ impl VaultStore {
                     &compile_pool,
                     &compile_query,
                     allowed_for_this,
-                    8,
+                    10,
                     Some(&section_util),
                 );
                 if !brief.is_empty() {
@@ -880,13 +885,22 @@ impl VaultStore {
         }
 
         // Mathematical Shannon domain-spread gate: recommend domain-isolated MiniPub specialist teams
-        // ONLY when the task spans 2+ orthogonal domains (avoiding ~7x token overhead on localized tasks).
-        let matched_pool: Vec<VaultSkill> = partition
+        // when the task spans 2+ orthogonal domains OR matches >= 3 multi-facet specialist skills
+        // within a rich domain (e.g. UI design + anti-slop audit + motion + craftsmanship).
+        let mut matched_pool: Vec<VaultSkill> = partition
             .inline_skills
             .iter()
             .chain(orthogonal_slate.iter())
             .map(|c| c.skill.clone())
             .collect();
+        for extra in &complementary_non_fork {
+            if !matched_pool
+                .iter()
+                .any(|s| s.name.eq_ignore_ascii_case(&extra.name))
+            {
+                matched_pool.push(extra.clone());
+            }
+        }
         let spread = crate::vault::compiler::SkillCompiler::compute_domain_spread(&matched_pool);
         if spread.recommends_specialist_team && !spread.recommended_roles.is_empty() {
             out.push_str(&format!(
@@ -895,13 +909,43 @@ impl VaultStore {
                 spread.shannon_entropy,
                 spread.recommended_roles.join(", ")
             ));
+        } else if spread.distinct_domains.len() == 1 {
+            let dom = &spread.distinct_domains[0];
+            let dom_specialists: Vec<&str> = matched_pool
+                .iter()
+                .filter(|s| s.domain_family() == dom.as_str())
+                .map(|s| s.name.as_str())
+                .collect();
+            if dom_specialists.len() >= 3 {
+                let primary_role = match dom.as_str() {
+                    "frontend" | "mobile" => "frontend",
+                    "backend-data" => "backend",
+                    "security" => "security",
+                    _ => "coder",
+                };
+                out.push_str(&format!(
+                    "  <specialist_team_hint domain=\"{}\" facets=\"{}\">Multi-facet `{}` build detected ({}) — for multi-component plans (`>= 4` files), fan out disjoint implementation waves to `role=\"{}\"` MiniPubs via `fanout_subagents` / `execute_task_dag(from_active_plan=true)` and pair with an independent `role=\"reviewer\"` MiniPub for fresh-eyes critique.</specialist_team_hint>\n",
+                    dom,
+                    dom_specialists.len(),
+                    dom,
+                    dom_specialists.iter().take(4).copied().collect::<Vec<_>>().join(", "),
+                    primary_role
+                ));
+            }
         }
 
         if !active_compiled_section_keys.is_empty() {
-            crate::vault::compiler::save_last_compiled_sections(
-                &self.workspace_root,
-                &active_compiled_section_keys,
-            );
+            if exclude_skills.is_empty() {
+                crate::vault::compiler::save_last_compiled_sections(
+                    &self.workspace_root,
+                    &active_compiled_section_keys,
+                );
+            } else {
+                crate::vault::compiler::append_last_compiled_sections(
+                    &self.workspace_root,
+                    &active_compiled_section_keys,
+                );
+            }
         }
 
         out.push_str(
@@ -909,6 +953,56 @@ impl VaultStore {
         );
         out.push_str("</auto_activated_skills>");
         Some((out, newly_inlined_names))
+    }
+
+    /// Compiles a concise section-level MMR brief for stack skills newly activated mid-turn
+    /// (e.g. immediately after `kit_stack_add`) that were never inlined in Zone 1, so the model
+    /// receives actionable anti-slop, design, and framework invariants instead of silent telemetry.
+    #[must_use]
+    pub fn format_post_scaffold_skill_brief(
+        &self,
+        unseen_skill_names: &[String],
+        prompt: &str,
+    ) -> Option<(String, Vec<String>)> {
+        if unseen_skill_names.is_empty() {
+            return None;
+        }
+        let mut pool: Vec<VaultSkill> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for raw_name in unseen_skill_names {
+            let clean = sanitize_skill_name(raw_name);
+            if clean.is_empty() || !seen.insert(clean.clone()) {
+                continue;
+            }
+            if let Ok(skill) = self.get_skill(&clean) {
+                if skill.kind() == crate::vault::models::SkillKind::Core {
+                    continue;
+                }
+                pool.push(skill);
+            }
+        }
+        if pool.is_empty() {
+            return None;
+        }
+        let section_util = crate::vault::compiler::SectionUtilityStore::load(&self.workspace_root);
+        let brief = crate::vault::compiler::SkillCompiler::compile_brief(
+            &self.workspace_root,
+            &pool,
+            prompt,
+            2_800,
+            6,
+            Some(&section_util),
+        );
+        if brief.is_empty() {
+            return None;
+        }
+        let keys = brief.section_keys();
+        crate::vault::compiler::append_last_compiled_sections(&self.workspace_root, &keys);
+        let block = brief.format_block(
+            "scaffold_activated_skills",
+            "Newly Activated Stack Skills (Section-Compiled after `kit_stack_add` — apply these invariants directly):\n",
+        );
+        Some((block, keys))
     }
 
     /// Formats dynamic turn-level skill activations using BM25F + Candidate-Slate-First + Single-Pin partitioning.

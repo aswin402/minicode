@@ -27,8 +27,8 @@ Before generating markup or styles, understand the domain and commit to a **BOLD
 ---
 
 ## 2. Distinctive Typography (Never Commodity Defaults)
-- **Reject Generic Defaults**: Avoid defaulting to overused fonts (`Inter`, `Roboto`, `Arial`, generic `system-ui`) unless explicitly dictated by an existing design system.
-- **Characterful Pairings**: Pair an expressive display font (`Instrument Serif`, `Fraunces`, `Syne`, `Space Grotesk`, `Bricolage Grotesque`, `Newsreader`, `Plus Jakarta Sans`) with a refined readable body font (`Source Sans 3`, `IBM Plex Sans`, `DM Sans`, `Satoshi`, `Geist`) and a crisp monospace (`JetBrains Mono`, `IBM Plex Mono`, `Fira Code`) for code, IDs, and metrics.
+- **Reject Commodity AI Font Triplets**: Never default to overused AI-slop pairings (`Space Grotesk` + `Inter`, generic `Inter` + `Roboto`, `Arial`, or bare `system-ui`) unless explicitly mandated by an existing brand system.
+- **Characterful Pairings**: Pair an expressive display font (`Instrument Serif`, `Fraunces`, `Newsreader`, `Bricolage Grotesque`, `Syne`, `Outfit`, `Plus Jakarta Sans`) with a refined readable body font (`Geist`, `IBM Plex Sans`, `DM Sans`, `Source Sans 3`, `Satoshi`) and a crisp monospace (`JetBrains Mono`, `IBM Plex Mono`, `Geist Mono`, `Fira Code`) for code, IDs, and metrics.
 - **Scale, Tracking & Numerics**:
   - Hero Headline: `clamp(2.5rem, 5vw, 4.5rem)`, tight tracking (`-0.03em`), line-height `1.0–1.08`, max 2 rendered lines above the fold.
   - Body Copy: `1rem–1.125rem`, line-height `1.6–1.65`, constrained to `55ch–68ch` measure.

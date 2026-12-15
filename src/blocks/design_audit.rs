@@ -82,6 +82,10 @@ pub struct DesignFinishGateReport {
     pub p3_count: usize,
     pub active_waivers: usize,
     #[serde(default)]
+    pub unslop_score: Option<u8>,
+    #[serde(default)]
+    pub unslop_verdict: Option<String>,
+    #[serde(default)]
     pub skipped_non_ui_files: Vec<String>,
     pub findings: Vec<DesignAuditFinding>,
 }
@@ -165,10 +169,17 @@ fn is_waived(waivers: &[DesignWaiver], rule_id: &str, path: &str) -> bool {
 
 fn classify_taste_rule_priority(rule_id: &str, sev: TasteLintSeverity) -> AuditPriority {
     match (rule_id, sev) {
-        ("component-modularity", _) => AuditPriority::P2,
+        ("component-modularity" | "fake-window-dots", _) => AuditPriority::P2,
         (_, TasteLintSeverity::Banned) => AuditPriority::P0,
         (_, TasteLintSeverity::Warn) => AuditPriority::P1,
     }
+}
+
+fn is_chart_exempt(exemptions: &[String], rule_id: &str) -> bool {
+    let low = rule_id.to_ascii_lowercase();
+    exemptions
+        .iter()
+        .any(|ex| ex == &low || ex.contains(&low) || low.contains(ex.as_str()))
 }
 
 /// Executes the full native Rust Impeccable + Taste v2.1 + `DESIGN.md` + Motion Finish Gate.
@@ -178,8 +189,12 @@ pub fn run_design_finish_gate(
     target_paths: Option<&[String]>,
 ) -> DesignFinishGateReport {
     let waivers = load_design_waivers(workspace_root);
+    let chart_exemptions = crate::blocks::unslop::load_unslop_chart_exemptions(workspace_root);
     let mut findings: Vec<DesignAuditFinding> = Vec::new();
     let mut files_scanned = 0usize;
+    let mut section_files_total = 0usize;
+    let mut section_files_card_heavy = 0usize;
+    let mut first_section_path: Option<String> = None;
 
     let mut ui_files: Vec<(String, std::path::PathBuf)> = Vec::new();
     let mut skipped_non_ui_files: Vec<String> = Vec::new();
@@ -232,6 +247,9 @@ pub fn run_design_finish_gate(
         files_scanned += 1;
 
         for tf in lint_ui_source(rel, &content) {
+            if is_chart_exempt(&chart_exemptions, tf.rule_id) {
+                continue;
+            }
             let priority = classify_taste_rule_priority(tf.rule_id, tf.severity);
             let waived = is_waived(&waivers, tf.rule_id, rel);
             findings.push(DesignAuditFinding {
@@ -243,6 +261,61 @@ pub fn run_design_finish_gate(
                 fix_hint: tf.fix_hint.to_string(),
                 waived,
             });
+        }
+
+        // Track uniform card-container monotony across section modules (`*Section.*` or `/sections/*`)
+        let lower_rel = rel.to_ascii_lowercase();
+        let is_section_component = lower_rel.contains("/sections/")
+            || lower_rel.ends_with("section.tsx")
+            || lower_rel.ends_with("section.jsx")
+            || lower_rel.ends_with("section.vue")
+            || lower_rel.ends_with("section.svelte");
+        if is_section_component {
+            section_files_total += 1;
+            if first_section_path.is_none() {
+                first_section_path = Some(rel.clone());
+            }
+            let lower_body = content.to_ascii_lowercase();
+            let card_box_count = lower_body.matches("<panel").count()
+                + lower_body.matches("panel-raised").count()
+                + lower_body.matches("class=\"panel").count()
+                + lower_body.matches("classname=\"panel").count()
+                + lower_body.matches("rounded-lg border").count()
+                + lower_body.matches("rounded-xl border").count()
+                + lower_body.matches("rounded-2xl border").count();
+            if card_box_count >= 2 {
+                section_files_card_heavy += 1;
+            }
+        }
+
+        // Prose humanizer check (`blader/humanizer`) for immediate-rewrite AI staging clichés in UI copy
+        if matches!(
+            Path::new(rel)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("tsx" | "jsx" | "html" | "htm" | "vue" | "svelte" | "astro")
+        ) && !is_chart_exempt(&chart_exemptions, "ai-prose-tell")
+        {
+            let humanizer = crate::blocks::unslop::audit_prose_humanizer(&content);
+            if let Some(first_rewrite) = humanizer.findings.into_iter().find(|hf| {
+                hf.severity == crate::blocks::unslop::HumanizerSeverity::ImmediateRewrite
+            }) {
+                let waived = is_waived(&waivers, "ai-prose-tell", rel);
+                findings.push(DesignAuditFinding {
+                    priority: AuditPriority::P2,
+                    rule_id: "ai-prose-tell".to_string(),
+                    path: rel.clone(),
+                    line: first_rewrite.line,
+                    message: format!(
+                        "AI writing cliché (`{}`) detected in UI prose ({}).",
+                        first_rewrite.pattern, first_rewrite.category
+                    ),
+                    fix_hint: first_rewrite.suggestion,
+                    waived,
+                });
+            }
         }
 
         // Copy-lint check for stock AI marketing clichés (at most 1 summary finding per file)
@@ -344,6 +417,68 @@ pub fn run_design_finish_gate(
         }
     }
 
+    // 4. Unified Unslop 24-Point Doctor + Workspace Section Rhythm Check (whole-workspace gate)
+    let mut unslop_score: Option<u8> = None;
+    let mut unslop_verdict: Option<String> = None;
+    if target_paths.is_none() && files_scanned > 0 {
+        let unslop = crate::blocks::unslop::run_unslop_audit(workspace_root);
+        if unslop.files_scanned > 0 {
+            unslop_score = Some(unslop.score_out_of_24);
+            unslop_verdict = Some(unslop.verdict_label().to_string());
+            for uf in unslop.findings {
+                let rule_id = format!("unslop-{}", uf.dimension.slug());
+                if is_chart_exempt(&chart_exemptions, &rule_id) {
+                    continue;
+                }
+                let already_covered = findings
+                    .iter()
+                    .any(|f| f.path == uf.path && f.line == uf.line);
+                if already_covered {
+                    continue;
+                }
+                let priority = match uf.dimension {
+                    crate::blocks::unslop::UnslopDimension::DeadControls
+                    | crate::blocks::unslop::UnslopDimension::PlaceholderCopy => AuditPriority::P0,
+                    crate::blocks::unslop::UnslopDimension::HardcodedStyleSprawl => {
+                        AuditPriority::P2
+                    }
+                    _ => AuditPriority::P1,
+                };
+                let waived = is_waived(&waivers, &rule_id, &uf.path);
+                findings.push(DesignAuditFinding {
+                    priority,
+                    rule_id,
+                    path: uf.path,
+                    line: uf.line,
+                    message: format!("[Unslop {}] {}", uf.dimension.label(), uf.message),
+                    fix_hint: uf.fix_hint,
+                    waived,
+                });
+            }
+        }
+
+        if section_files_total >= 6
+            && section_files_card_heavy.saturating_mul(4) >= section_files_total.saturating_mul(3)
+            && !is_chart_exempt(&chart_exemptions, "uniform-card-fatigue")
+        {
+            let target_rel =
+                first_section_path.unwrap_or_else(|| "src/components/sections".to_string());
+            let waived = is_waived(&waivers, "uniform-card-fatigue", &target_rel);
+            findings.push(DesignAuditFinding {
+                priority: AuditPriority::P1,
+                rule_id: "uniform-card-fatigue".to_string(),
+                path: target_rel,
+                line: 1,
+                message: format!(
+                    "Uniform card-box monotony: {}/{} landing sections repeat nested bordered card/panel containers.",
+                    section_files_card_heavy, section_files_total
+                ),
+                fix_hint: "Break section rhythm across the page: alternate open borderless editorial bands, full-bleed typographic splits, shared-hairline data ledgers, and at most 1-2 contained interactive showcases instead of boxing every section.".to_string(),
+                waived,
+            });
+        }
+    }
+
     findings.sort_by(|a, b| {
         a.priority
             .cmp(&b.priority)
@@ -380,6 +515,8 @@ pub fn run_design_finish_gate(
         p2_count,
         p3_count,
         active_waivers: waivers.len(),
+        unslop_score,
+        unslop_verdict,
         skipped_non_ui_files,
         findings,
     }
@@ -408,9 +545,13 @@ pub fn format_finish_gate_report(report: &DesignFinishGateReport) -> String {
             sample
         )
     };
+    let unslop_note = match (report.unslop_score, report.unslop_verdict.as_deref()) {
+        (Some(us), Some(uv)) => format!(" | **Unslop Doctor:** {us}/24 ({uv})"),
+        _ => String::new(),
+    };
     let mut out = format!(
         "### {verdict} — Design Quality Score: {}/100\n\
-         - **Files Scanned:** {} | **Blocking (P0):** {} | **Major (P1):** {} | **Polish (P2):** {} | **Advisory (P3):** {} | **Waivers:** {}/{}{}\n",
+         - **Files Scanned:** {} | **Blocking (P0):** {} | **Major (P1):** {} | **Polish (P2):** {} | **Advisory (P3):** {} | **Waivers:** {}/{}{}{}\n",
         report.score,
         report.files_scanned,
         report.p0_count,
@@ -419,6 +560,7 @@ pub fn format_finish_gate_report(report: &DesignFinishGateReport) -> String {
         report.p3_count,
         report.active_waivers,
         MAX_DESIGN_WAIVERS,
+        unslop_note,
         skipped_note,
     );
 
@@ -830,6 +972,135 @@ export function Hero() {
             formatted.contains("Skipped (non-UI):"),
             "Expected skipped non-UI count in report:\n{}",
             formatted
+        );
+    }
+
+    #[test]
+    fn test_minitest11_unified_gate_catches_ai_slop_fonts_grid_glow_header_bleed_and_card_fatigue()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src/components/sections")).unwrap();
+
+        // Reproduce minitest11's exact AI-slop CSS: Space Grotesk + Inter + dark hairline grid + radial glow
+        std::fs::write(
+            root.join("src/index.css"),
+            r#"@import '@fontsource-variable/inter';
+@import '@fontsource-variable/space-grotesk';
+@import '@fontsource-variable/jetbrains-mono';
+@import 'tailwindcss';
+
+html { background-color: #090a0c; color-scheme: dark; }
+.hairline-grid {
+  background-image: linear-gradient(to right, #22262e 1px, transparent 1px),
+    linear-gradient(to bottom, #22262e 1px, transparent 1px);
+  background-size: 64px 64px;
+}
+.field-glow {
+  background-image: radial-gradient(ellipse 70% 55% at 50% 0%, #54ffc4 0%, transparent 72%);
+}
+"#,
+        )
+        .unwrap();
+
+        // Reproduce minitest11's translucent fixed header bleed (`bg-ground/85`)
+        std::fs::write(
+            root.join("src/components/SiteHeader.tsx"),
+            r#"export function SiteHeader() {
+  return <header className="fixed top-0 left-0 right-0 z-50 bg-ground/85 backdrop-blur-md">minicode</header>;
+}
+"#,
+        )
+        .unwrap();
+
+        // Reproduce fake 3-dot macOS chrome + 6 uniform bordered-card sections
+        std::fs::write(
+            root.join("src/components/sections/HeroSection.tsx"),
+            r#"export function HeroSection() {
+  return (
+    <section>
+      <div className="flex items-center gap-1.5">
+        <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
+        <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
+        <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
+      </div>
+      <Panel><div className="panel-raised">Hero</div></Panel>
+    </section>
+  );
+}
+"#,
+        )
+        .unwrap();
+
+        for name in [
+            "EvidenceSection",
+            "SwarmSection",
+            "CodeIntelSection",
+            "SecuritySection",
+            "ToolsSection",
+        ] {
+            std::fs::write(
+                root.join(format!("src/components/sections/{name}.tsx")),
+                format!(
+                    "export function {name}() {{ return <section><Panel><div className=\"panel-raised\">{name}</div></Panel></section>; }}\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let report = run_design_finish_gate(root, None);
+        let ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
+        assert!(
+            ids.contains(&"ai-commodity-font"),
+            "Expected ai-commodity-font in {:?}",
+            ids
+        );
+        assert!(
+            ids.contains(&"ai-dark-grid-glow"),
+            "Expected ai-dark-grid-glow in {:?}",
+            ids
+        );
+        assert!(
+            ids.contains(&"header-translucent-bleed"),
+            "Expected header-translucent-bleed in {:?}",
+            ids
+        );
+        assert!(
+            ids.contains(&"fake-window-dots"),
+            "Expected fake-window-dots in {:?}",
+            ids
+        );
+        assert!(
+            ids.contains(&"uniform-card-fatigue"),
+            "Expected uniform-card-fatigue in {:?}",
+            ids
+        );
+        assert!(
+            report.score < 80,
+            "AI-slop landing page must never score 100/100; got {}",
+            report.score
+        );
+        assert!(
+            report.unslop_score.is_some(),
+            "Unified finish gate must run and attach Unslop 24-pt score"
+        );
+        let md = format_finish_gate_report(&report);
+        assert!(md.contains("Unslop Doctor:"));
+
+        // Explicit `.unslop-anything/chart.md` exemption suppresses intentionally approved tokens/rules
+        std::fs::create_dir_all(root.join(".unslop-anything")).unwrap();
+        std::fs::write(
+            root.join(".unslop-anything/chart.md"),
+            "# Brand Chart\n- `ai-commodity-font`: Brand mandates Space Grotesk + Inter.\n",
+        )
+        .unwrap();
+        let exempted_report = run_design_finish_gate(root, None);
+        assert!(
+            !exempted_report
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "ai-commodity-font"),
+            "chart.md must exempt approved rules inside unified design_audit gate"
         );
     }
 }

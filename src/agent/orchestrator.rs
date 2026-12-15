@@ -737,16 +737,26 @@ impl WorkflowRouter {
                     .active_task
                     .as_deref()
                     .unwrap_or("final verification");
+                let remaining_steps = summary.total_tasks.saturating_sub(summary.completed_tasks);
                 let dag_hint = crate::context::memory::task_dag::PlanDag::load(workspace_root)
                     .and_then(|d| d.compute_execution_topology().ok())
                     .filter(|t| t.max_parallelism >= 2)
                     .map(|t| {
                         format!(
-                            " [Task-DAG max parallelism `{}` — `execute_task_dag(from_active_plan=true)` available]",
+                            " [Parallel MiniPub Waves: max_parallelism={} — prefer `execute_task_dag(from_active_plan=true)` or `fanout_subagents` over serial main-thread edits]",
                             t.max_parallelism
                         )
                     })
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| {
+                        if remaining_steps >= 4 {
+                            format!(
+                                " [{} macro steps remaining — fan out disjoint component/module batches to specialist MiniPubs via `fanout_subagents` to keep main context lean]",
+                                remaining_steps
+                            )
+                        } else {
+                            String::new()
+                        }
+                    });
                 out.push_str(&format!(
                     "  Active Plan: IN PROGRESS ({}/{} steps completed; current focus: `{}`){}. Maintain strictly one active `[>]` step, call `update_progress(step=\"active\", status=\"completed\")` immediately when each step's deliverable is ready (or `action=\"add\"|\"split\"|\"drop\"` to adapt mid-flight), and run `power_review` + `power_verify` before `archive_plan`.\n",
                     summary.completed_tasks, summary.total_tasks, active_step, dag_hint
@@ -940,6 +950,7 @@ impl WorkflowRouter {
             ));
         }
         out.push_str("     • Remote GitHub stacks: `gh:owner/repo`\n");
+        out.push_str("  Stack Selection Tip: For animated/premium landing pages or visual showcases, prefer `react-vite-gsap` (or `react-vite-full` / installing `motion` or `gsap`) over bare `react-vite` so intentional motion primitives are available from step 1.\n");
         out.push_str("  After scaffolding, add libraries with the project's package manager via `exec_cmd`; MiniKit is for templates only.\n");
         out.push_str("</minikit_scaffolding_guidance>");
         Some(out)
@@ -1174,28 +1185,19 @@ impl WorkflowRouter {
     /// Dynamically scans available built-in and MiniVault skills, matches them against the prompt,
     /// active session objective (from WorkingMemory), and workspace code files (via skill `globs`
     /// and `triggers`), and injects procedural rules and traps into context without arbitrary truncations.
+    #[cfg(test)]
     fn enrich_hermes_skills(
         workspace_root: &Path,
         store: &crate::vault::store::VaultStore,
         prompt: &str,
         code_files: &[PathBuf],
     ) -> Option<String> {
-        Self::enrich_hermes_skills_with_baseline(workspace_root, store, prompt, code_files, None)
-    }
-
-    fn enrich_hermes_skills_with_baseline(
-        workspace_root: &Path,
-        store: &crate::vault::store::VaultStore,
-        prompt: &str,
-        code_files: &[PathBuf],
-        baseline_inlined_skills: Option<&[String]>,
-    ) -> Option<String> {
         Self::enrich_hermes_skills_with_baseline_and_names(
             workspace_root,
             store,
             prompt,
             code_files,
-            baseline_inlined_skills,
+            None,
         )
         .map(|(block, _)| block)
     }
@@ -1279,11 +1281,26 @@ impl WorkflowRouter {
         workspace_root: &Path,
         prompt: &str,
     ) -> Option<String> {
+        Self::enrich_post_plan_execution_context_with_seen(workspace_root, prompt, None)
+            .map(|(block, _)| block)
+    }
+
+    pub fn enrich_post_plan_execution_context_with_seen(
+        workspace_root: &Path,
+        prompt: &str,
+        already_seen_skills: Option<&[String]>,
+    ) -> Option<(String, Vec<String>)> {
         let (_, mut workspace_files, doc_files) = Self::scan_repository_state(workspace_root);
         workspace_files.extend(doc_files);
         let store = crate::vault::store::VaultStore::new(workspace_root);
         let _ = store.sync_project_active_skills(&workspace_files);
-        Self::enrich_hermes_skills(workspace_root, &store, prompt, &workspace_files)
+        Self::enrich_hermes_skills_with_baseline_and_names(
+            workspace_root,
+            &store,
+            prompt,
+            &workspace_files,
+            already_seen_skills,
+        )
     }
 
     /// Declarative post-tool state transition router driven by `SKILL.md` `after_tools` and
@@ -1293,10 +1310,23 @@ impl WorkflowRouter {
         tool_name: &str,
         prompt: &str,
     ) -> Option<String> {
+        Self::enrich_post_tool_transition_with_seen(workspace_root, tool_name, prompt, None)
+            .map(|(block, _)| block)
+    }
+
+    /// Post-tool transition router that respects the live session's already-injected skill set
+    /// so unseen mid-turn stack skills are compiled rather than hidden behind `minikit.json`.
+    pub fn enrich_post_tool_transition_with_seen(
+        workspace_root: &Path,
+        tool_name: &str,
+        prompt: &str,
+        already_seen_skills: Option<&[String]>,
+    ) -> Option<(String, Vec<String>)> {
         let store = crate::vault::store::VaultStore::new(workspace_root);
         let (hook_block, matched_skills) = store.format_post_tool_skills(tool_name)?;
 
         let mut blocks = vec![hook_block];
+        let mut newly_inlined = Vec::new();
         let mut requested_enrichments = std::collections::BTreeSet::new();
         for skill in &matched_skills {
             for tag in &skill.frontmatter.enrichments {
@@ -1323,17 +1353,22 @@ impl WorkflowRouter {
                     }
                 }
                 "post_plan_skills" => {
-                    if let Some(post_plan_skills) =
-                        Self::enrich_post_plan_execution_context(workspace_root, prompt)
+                    if let Some((post_plan_skills, names)) =
+                        Self::enrich_post_plan_execution_context_with_seen(
+                            workspace_root,
+                            prompt,
+                            already_seen_skills,
+                        )
                     {
                         blocks.push(post_plan_skills);
+                        newly_inlined.extend(names);
                     }
                 }
                 _ => {}
             }
         }
 
-        Some(blocks.join("\n\n"))
+        Some((blocks.join("\n\n"), newly_inlined))
     }
 }
 

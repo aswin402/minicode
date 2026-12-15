@@ -1195,6 +1195,45 @@ pub async fn dispatch(
             if !topology_note.is_empty() {
                 triad_note.push_str(&topology_note);
             }
+            let total_substeps: usize = step_substeps.iter().map(Vec::len).sum();
+            let max_parallelism = plan_dag
+                .compute_execution_topology()
+                .map_or(1, |t| t.max_parallelism);
+            let is_ui_workspace =
+                crate::blocks::seed::ProjectStackInfo::detect(workspace_root)
+                    .framework
+                    .is_some()
+                    || dag_target_files.iter().any(|f| {
+                        crate::blocks::taste::is_ui_source_file(f)
+                    });
+            if max_parallelism >= 2
+                || (steps.len() >= 4 && (total_substeps >= 10 || dag_target_files.len() >= 6))
+            {
+                let (builder_role, builder_skills, reviewer_skills) = if is_ui_workspace {
+                    (
+                        "frontend",
+                        "[\"frontend-design\", \"better-interface\", \"web-motion-and-3d\"]",
+                        "[\"ui-audit-and-anti-slop\"]",
+                    )
+                } else {
+                    ("coder", "[]", "[]")
+                };
+                if max_parallelism >= 2 {
+                    triad_note.push_str(&format!(
+                        "\n• ⚡ Parallel MiniPub Waves Ready (`max_parallelism={}`): Dispatch independent waves via `execute_task_dag(from_active_plan=true)` or `fanout_subagents` (using `role=\"{}\"` with `load_skills={}` for disjoint implementation batches, and `role=\"reviewer\"` with `load_skills={}` for fresh-eyes critique) instead of writing every module serially in the main context.",
+                        max_parallelism, builder_role, builder_skills, reviewer_skills
+                    ));
+                } else {
+                    triad_note.push_str(&format!(
+                        "\n• ⚡ High Fan-Out Plan ({} macro steps, {} sub-deliverables): After foundation tokens/types are in place, avoid serializing 10+ independent files in the main context. Fan out disjoint component/module batches in parallel via `fanout_subagents` (`role=\"{}\"`, `load_skills={}`, explicit `file_boundaries`), then run an independent `role=\"reviewer\"` (`load_skills={}`) before final verification.",
+                        steps.len(),
+                        total_substeps.max(dag_target_files.len()),
+                        builder_role,
+                        builder_skills,
+                        reviewer_skills
+                    ));
+                }
+            }
             if review.as_ref().is_some_and(|r| !r.advisory.is_empty())
                 && crate::agent::decisions::read_for_prompt(workspace_root).is_some()
             {
@@ -2850,6 +2889,44 @@ mod tests {
         assert!(
             batch_out.contains("1/2 macro tasks completed"),
             "got:\n{batch_out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_minitest11_create_plan_emits_parallel_minipub_fanout_advisory() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("package.json"),
+            r#"{"name":"demo","dependencies":{"react":"^19.0.0","tailwindcss":"^4.0.0"}}"#,
+        )
+        .unwrap();
+
+        let out = dispatch(
+            "create_plan",
+            &serde_json::json!({
+                "title": "minicode landing page",
+                "steps": [
+                    {"title": "Foundation tokens and data", "substeps": ["Fonts", "CSS tokens", "Facts"]},
+                    {"title": "Hero and terminal", "substeps": ["SiteHeader", "HeroSection", "HeroTerminal"]},
+                    {"title": "Evidence and swarm", "substeps": ["EvidenceSection", "SwarmSection", "CouncilSection"]},
+                    {"title": "Security, browser, tools", "substeps": ["SecuritySection", "BrowserSection", "ToolsSection"]},
+                    {"title": "Verify and polish", "substeps": ["Build", "Browser QA", "Design audit"]}
+                ],
+                "force": true
+            }),
+            temp.path(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert!(
+            out.contains("fanout_subagents"),
+            "Large multi-section UI plan must actively advise parallel MiniPub fanout; got:\n{out}"
+        );
+        assert!(
+            out.contains("role=\"frontend\"") && out.contains("ui-audit-and-anti-slop"),
+            "UI workspace plan advisory must surface frontend builder + anti-slop reviewer roles; got:\n{out}"
         );
     }
 }

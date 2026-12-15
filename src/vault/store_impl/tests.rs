@@ -2901,3 +2901,65 @@ fn test_minitest10_long_landing_page_prompt_pins_frontend_design_promotes_vault_
         synced
     );
 }
+
+#[test]
+fn test_minitest11_cross_skill_mmr_and_post_scaffold_skill_brief_surface_unslop_and_craft_skills() {
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    let global = tempdir().unwrap();
+    let store = VaultStore::new(ws).with_custom_global_vault(global.path().to_path_buf());
+
+    // 1. Dynamic turn compilation on a rich landing-page prompt must pin `frontend-design` AND
+    //    preserve Turn-1 compiled section keys in `last_compiled_sections.json`.
+    let prompt = "Create a premium, modern landing page website with typography, anti-slop audit, micro-interactions, smooth motion choreography, and responsive UI sections.";
+    let (turn1_block, inlined) = store
+        .format_dynamic_turn_skills_with_names(Some(prompt), None, &Vec::<String>::new(), &[])
+        .expect("Expected dynamic skill block");
+    assert_eq!(inlined, vec!["frontend-design".to_string()]);
+    assert!(
+        turn1_block.contains("Compiled Task-Relevant Sections"),
+        "Expected MMR section compilation in Turn-1 block"
+    );
+    let turn1_keys = crate::vault::compiler::load_last_compiled_sections(ws);
+    assert!(
+        turn1_keys
+            .iter()
+            .any(|k| k.to_ascii_lowercase().starts_with("frontend-design#")),
+        "Expected frontend-design sections in last_compiled_sections.json; got: {:?}",
+        turn1_keys
+    );
+
+    // 2. Post-scaffold skill brief (`kit_stack_add`) must compile unseen stack skills like
+    //    `ui-audit-and-anti-slop` and `web-motion-and-3d` directly into `<scaffold_activated_skills>`
+    //    and append (not clobber!) Turn-1 keys in `last_compiled_sections.json`.
+    let unseen = vec![
+        "ui-audit-and-anti-slop".to_string(),
+        "web-motion-and-3d".to_string(),
+        "verification-before-completion".to_string(), // Core skill: excluded from duplicate inline
+    ];
+    let (scaffold_block, scaffold_keys) = store
+        .format_post_scaffold_skill_brief(&unseen, prompt)
+        .expect("Expected compiled post-scaffold skill brief");
+    assert!(scaffold_block.contains("<scaffold_activated_skills>"));
+    assert!(
+        scaffold_keys.iter().any(|k| {
+            let l = k.to_ascii_lowercase();
+            l.starts_with("ui-audit-and-anti-slop#") || l.starts_with("web-motion-and-3d#")
+        }),
+        "Post-scaffold brief must include unseen anti-slop/motion sections; got: {:?}",
+        scaffold_keys
+    );
+
+    let merged_keys = crate::vault::compiler::load_last_compiled_sections(ws);
+    assert!(
+        merged_keys
+            .iter()
+            .any(|k| k.to_ascii_lowercase().starts_with("frontend-design#")),
+        "Post-scaffold append must preserve Turn-1 frontend-design keys; got: {:?}",
+        merged_keys
+    );
+    assert!(
+        merged_keys.len() > turn1_keys.len(),
+        "Post-scaffold append must add newly compiled stack skill keys"
+    );
+}
