@@ -461,8 +461,26 @@ impl<'a> SkillCorpusIndex<'a> {
     /// Computes calibrated BM25F + phrase-coherence lexical score for document `doc_idx` against `query`.
     /// Enforces the Universal Coordination Quorum: lexical score is non-zero iff at least one
     /// identifier/trigger anchor matched OR at least two discriminative corpus stems matched.
+    ///
+    /// For long prompts (`> 240` chars, e.g. multi-kilobyte briefs describing a product or spec),
+    /// applies Position-Decayed Passage BM25F: the opening task directive (`query[..240]`) carries
+    /// primary weight while trailing body copy is logarithmically attenuated so downstream subject
+    /// matter (e.g. product features mentioned in a landing-page brief) cannot hijack the task's skill.
     #[must_use]
     pub fn score_query_bm25f(&self, doc_idx: usize, query: &str) -> f64 {
+        let full_score = self.score_query_bm25f_core(doc_idx, query);
+        if query.len() <= 240 {
+            return full_score;
+        }
+        let open_end = query.floor_char_boundary(240);
+        let opening = &query[..open_end];
+        let opening_score = self.score_query_bm25f_core(doc_idx, opening);
+        let len_damp = 1.0 / (1.0 + ((query.len() as f64) / 240.0).ln());
+        opening_score * 1.15 + full_score * len_damp
+    }
+
+    #[must_use]
+    fn score_query_bm25f_core(&self, doc_idx: usize, query: &str) -> f64 {
         let q_tokens = tokenize_with_stems(query);
         if q_tokens.is_empty() || doc_idx >= self.docs.len() {
             return 0.0;
@@ -556,10 +574,12 @@ impl<'a> SkillCorpusIndex<'a> {
             }
         }
 
-        // 5. Adjacent stem bigram coherence bonus
+        // 5. Adjacent stem bigram coherence bonus (deduplicated per query so repeated
+        //    phrases in multi-KB specs or pasted logs cannot inflate BM25F linearly)
+        let mut seen_q_bigrams: HashSet<u64> = HashSet::new();
         for pair in q_stem_seq.windows(2) {
             let bg = hash_bigram(pair[0], pair[1]);
-            if doc.bigrams.contains(&bg) {
+            if seen_q_bigrams.insert(bg) && doc.bigrams.contains(&bg) {
                 let bg_df = self.bigram_df.get(&bg).copied().unwrap_or(1);
                 bm25f_sum += 0.55 * self.smooth_idf(bg_df);
             }

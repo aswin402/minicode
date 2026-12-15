@@ -298,12 +298,12 @@ impl AssuranceEngine {
     }
 
     /// Lightweight passive integrity summary for `VerificationBarrier` pre-completion gating.
-    /// Scoped strictly to `workspace_root` telemetry so concurrent workspaces stay isolated.
-    /// Returns `Some(warning_summary)` only when a mandatory structural invariant (`M01`/`F01`/`D01`)
-    /// or test-count regression is detected in live workspace telemetry.
+    /// Scoped strictly to live `SessionQualityTelemetry` and the single active turn of the current
+    /// workspace session so concurrent workspaces stay isolated and prior historical turns never
+    /// permanently lock Gate 4 after the agent recovers.
     #[must_use]
     pub fn passive_integrity_notice(workspace_root: &Path) -> Option<String> {
-        let trace = AssuranceTrace::collect_workspace_scoped(workspace_root);
+        let trace = AssuranceTrace::collect_active_turn_scoped(workspace_root);
         let report = Self::audit_trace(&trace, workspace_root, None);
         if report.mandatory_cap_triggered {
             return Some(format!(

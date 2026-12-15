@@ -15,8 +15,8 @@ name: "tailwind-v4"
 description: "Modern Tailwind CSS v4 styling rules, container queries, and CSS-first configuration."
 category: "ui-styling"
 kind: "reference"
-globs: ["*.css", "*.tsx", "*.jsx", "*.html", "*.vue", "*.svelte"]
-triggers: ["tailwind", "css", "styling", "ui design", "responsive"]
+globs: ["tailwind.config.*", "**/tailwind*.css"]
+triggers: ["tailwind", "tailwindcss", "tailwind v4", "css-first"]
 always_apply: false
 ---
 
@@ -413,7 +413,7 @@ name: "express"
 description: "Express.js REST APIs with TypeScript, modular router patterns, security middleware (helmet, cors), and global error handlers."
 category: "backend"
 kind: "reference"
-globs: ["server.ts", "server.js", "app.ts", "app.js", "routes/**/*.ts", "routes/**/*.js"]
+globs: ["server.ts", "server.js", "routes/**/*.ts", "routes/**/*.js"]
 triggers: ["express", "expressjs", "express.js", "rest api", "node server", "middleware"]
 always_apply: false
 ---
@@ -1476,7 +1476,7 @@ description: "Use when bootstrapping a new project, inspecting or applying MiniK
 category: "orchestrator"
 kind: "workflow"
 globs: ["minikit.json", ".minicode/minicode.md", "minikit_docs/**/*"]
-triggers: ["minikit-scaffolding", "minikit", "kit_stack_list", "kit_stack_add", "kit_sync", "kit_add", "kit_outdated", "scaffold", "starter stack", "bootstrap", "landing page", "new project"]
+triggers: ["minikit-scaffolding", "minikit", "kit_stack_list", "kit_stack_add", "kit_sync", "kit_add", "kit_outdated", "scaffold", "starter stack", "bootstrap", "new project"]
 when_repo_state: ["fresh", "docs_only"]
 allowed_tools: ["kit_stack_list", "kit_stack_show", "kit_stack_add", "kit_stack_diff", "kit_sync", "kit_doctor", "kit_add", "kit_remove", "kit_info", "kit_outdated", "read_file", "patch_file"]
 always_apply: false

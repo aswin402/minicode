@@ -25,6 +25,47 @@ pub struct ReviewReport {
 pub struct GitReviewer;
 
 impl GitReviewer {
+    /// Returns true for CLI utilities, scripts, and standalone verification entrypoints where
+    /// stdout reporting (`console.log` / `println!`) is expected user-facing output rather than
+    /// leftover library debug logging.
+    fn is_cli_or_verification_script(rel_path: &str) -> bool {
+        let norm = rel_path
+            .trim()
+            .trim_start_matches("./")
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if norm.starts_with("scripts/")
+            || norm.starts_with("bin/")
+            || norm.starts_with("tools/")
+            || norm.contains("/scripts/")
+            || norm.contains("/bin/")
+        {
+            return true;
+        }
+        let path = Path::new(&norm);
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return false;
+        };
+        if !matches!(
+            ext,
+            "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "py" | "sh" | "bash"
+        ) {
+            return false;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        matches!(
+            stem,
+            "verify" | "check" | "smoke" | "cli" | "bench" | "seed" | "migrate"
+        ) || stem.starts_with("verify_")
+            || stem.starts_with("verify-")
+            || stem.starts_with("check_")
+            || stem.starts_with("check-")
+            || stem.ends_with("_verify")
+            || stem.ends_with("-verify")
+    }
+
     /// Discovers workspace source files for verification and review when `.git` is absent
     /// or has no uncommitted diff (unioning active transaction paths with walked source/test files
     /// so files merged via Git worktrees or `exec_cmd` are never hidden behind a 1-file transaction).
@@ -440,8 +481,9 @@ impl GitReviewer {
                 if is_test {
                     has_inline_test_additions = true;
                 }
-                let is_cli_entrypoint =
-                    current_file == "src/main.rs" || current_file.ends_with("/main.rs");
+                let is_cli_entrypoint = current_file == "src/main.rs"
+                    || current_file.ends_with("/main.rs")
+                    || Self::is_cli_or_verification_script(&current_file);
 
                 if !uncommented.contains("env::")
                     && !uncommented.contains("process.env")
@@ -1530,5 +1572,62 @@ diff --git a/src/target.rs b/src/target.rs
             "expected plan scope drift finding, got: {:?}",
             findings
         );
+    }
+
+    #[tokio::test]
+    async fn test_minitest10_reviewer_exempts_verify_script_stdout_logging() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "test@minicode.dev"],
+            vec!["config", "user.name", "MiniCode Test"],
+        ] {
+            tokio::process::Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .output()
+                .await
+                .expect("git init");
+        }
+        std::fs::create_dir_all(root.join("src")).expect("mkdir src");
+        std::fs::write(root.join("verify.mjs"), "// initial\n").expect("init verify.mjs");
+        std::fs::write(root.join("src/app.js"), "// initial\n").expect("init app.js");
+        for args in [vec!["add", "."], vec!["commit", "-m", "initial"]] {
+            tokio::process::Command::new("git")
+                .args(&args)
+                .current_dir(root)
+                .output()
+                .await
+                .expect("git commit");
+        }
+
+        std::fs::write(
+            root.join("verify.mjs"),
+            "console.log('PASS: all 12 landing page checks succeeded');\n",
+        )
+        .expect("update verify.mjs");
+        std::fs::write(
+            root.join("src/app.js"),
+            "export function boot() { console.log('leftover debug'); }\n",
+        )
+        .expect("update app.js");
+
+        let report = GitReviewer::review_workspace(root, false)
+            .await
+            .expect("review_workspace");
+
+        let stdout_findings: Vec<&ReviewFinding> = report
+            .findings
+            .iter()
+            .filter(|f| f.title == "Stdout Debug Statement")
+            .collect();
+        assert_eq!(
+            stdout_findings.len(),
+            1,
+            "Only `src/app.js` (not `verify.mjs`) should trigger Stdout Debug Statement; got: {:?}",
+            stdout_findings
+        );
+        assert!(stdout_findings[0].details.contains("leftover debug"));
     }
 }

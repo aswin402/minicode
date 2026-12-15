@@ -1288,6 +1288,37 @@ impl VerificationBarrier {
         if modified_files.iter().any(|f| Self::is_js_ts_test_file(f)) {
             return true;
         }
+        // Zero-dependency standalone JS test scripts (e.g. `"test": "node verify.mjs"` or
+        // `"test": "node --test"`) at workspace root or custom paths are runnable directly in Gate 2.
+        if let Ok(raw) = std::fs::read_to_string(workspace_root.join("package.json")) {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(test_script) = parsed
+                    .get("scripts")
+                    .and_then(|s| s.get("test"))
+                    .and_then(|t| t.as_str())
+                    .map(str::trim)
+                    .filter(|s| {
+                        !s.is_empty() && !s.to_ascii_lowercase().contains("no test specified")
+                    })
+                {
+                    if Self::is_zero_dep_builtin_js_test_script(&parsed, test_script) {
+                        let has_builtin_test_flag = test_script
+                            .split_whitespace()
+                            .any(|tok| tok == "--test" || tok == "test");
+                        let references_existing_script =
+                            test_script.split_whitespace().any(|tok| {
+                                let clean = tok.trim_matches(|c| c == '"' || c == '\'');
+                                !clean.is_empty()
+                                    && !clean.starts_with('-')
+                                    && workspace_root.join(clean).is_file()
+                            });
+                        if has_builtin_test_flag || references_existing_script {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
         for root_dir in ["src", "tests", "__tests__"] {
             let dir = workspace_root.join(root_dir);
             if !dir.is_dir() {
@@ -2840,5 +2871,47 @@ mod tests {
         let snap4 = SessionQualityTelemetry::get_snapshot(temp.path()).unwrap();
         assert!(!snap4.test_count_regressed);
         assert_eq!(snap4.consecutive_stalled_edits, 0);
+    }
+
+    #[test]
+    fn test_minitest10_gate2_detects_root_zero_dep_verify_script() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = temp.path();
+        std::fs::write(
+            ws.join("package.json"),
+            r#"{"name":"minitest10","scripts":{"test":"node verify.mjs"}}"#,
+        )
+        .unwrap();
+        std::fs::write(ws.join("verify.mjs"), "console.log('12/12 passed');\n").unwrap();
+        std::fs::write(ws.join("index.html"), "<!doctype html>\n").unwrap();
+        std::fs::write(ws.join("app.js"), "console.log('ready');\n").unwrap();
+
+        assert!(
+            VerificationBarrier::workspace_has_js_tests(
+                ws,
+                &["index.html".to_string(), "app.js".to_string()]
+            ),
+            "Root zero-dep `package.json` with `node verify.mjs` must be detected by Gate 2"
+        );
+        assert_eq!(
+            VerificationBarrier::detect_js_test_command(ws).map(|(p, _, l)| (p, l)),
+            Some(("npm", "npm test"))
+        );
+
+        // Fresh Vite/Vitest scaffold with `node_modules` and zero test files must NOT falsely trigger Gate 2.
+        let empty_vitest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(empty_vitest.path().join("node_modules")).unwrap();
+        std::fs::write(
+            empty_vitest.path().join("package.json"),
+            r#"{"name":"fresh","devDependencies":{"vitest":"^3.0.0"},"scripts":{"test":"vitest run"}}"#,
+        )
+        .unwrap();
+        assert!(
+            !VerificationBarrier::workspace_has_js_tests(
+                empty_vitest.path(),
+                &["src/App.tsx".to_string()]
+            ),
+            "Vitest project with zero test files must not falsely fail Gate 2"
+        );
     }
 }

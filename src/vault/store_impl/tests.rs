@@ -2822,3 +2822,82 @@ fn test_bayesian_instinct_repo_isolation_promotion_and_contradiction_demotion() 
         "Repeatedly contradicted instinct must self-demote out of prompt retrieval"
     );
 }
+
+#[test]
+fn test_minitest10_long_landing_page_prompt_pins_frontend_design_promotes_vault_show_and_avoids_false_stack_pins(
+) {
+    let dir = tempdir().unwrap();
+    let ws = dir.path();
+    let global = tempdir().unwrap();
+    let store = VaultStore::new(ws).with_custom_global_vault(global.path().to_path_buf());
+
+    // Simulate a long product-marketing prompt (>2 KB) that opens with a landing-page design task
+    // and then describes minicode's internal Rust/minikit/sandbox/CLI features at length.
+    let mut long_prompt = String::from(
+        "Create a premium, modern, responsive landing page website for minicode with bold typography, tactile micro-interactions, dark aesthetic, and interactive terminal showcase.\n\n",
+    );
+    for _ in 0..18 {
+        long_prompt.push_str(
+            "Product copy: minicode ships with minikit scaffolding, Rust tokio runtime, tree-sitter AST code graph, landlock sandbox, forge build driver, skill vault telemetry, and CLI headless JSON streaming.\n",
+        );
+    }
+
+    // 1. Opening task directive must win Single-Pin (`frontend-design`), not `minicode-platform`.
+    let (dyn_block, inlined_names) = store
+        .format_dynamic_turn_skills_with_names(Some(&long_prompt), None, &Vec::<String>::new(), &[])
+        .expect("Expected dynamic skill block on Turn 1 fresh workspace");
+    assert_eq!(
+        inlined_names,
+        vec!["frontend-design".to_string()],
+        "Long landing-page prompt must pin `frontend-design` #1, not minicode-platform; got: {:?}",
+        inlined_names
+    );
+    assert!(dyn_block.contains("vault_show"));
+    assert!(
+        !crate::vault::compiler::load_last_compiled_sections(ws).is_empty(),
+        "Compiled section keys must be persisted via last_compiled_sections helper"
+    );
+
+    // 2. When dynamic skills/candidate slate match, `vault_show` must be auto-promoted into active tools.
+    let promoted_tools =
+        store.collect_active_skill_allowed_tools(Some(&long_prompt), None, &Vec::<String>::new());
+    assert!(
+        promoted_tools.iter().any(|t| t == "vault_show"),
+        "Expected `vault_show` to be auto-promoted when dynamic skills match; got: {:?}",
+        promoted_tools
+    );
+
+    // 3. Vanilla static HTML/CSS/JS site (zero deps, `app.js`, `styles.css`, `index.html`, `verify.mjs`)
+    //    must NOT falsely auto-pin `express` or `tailwind-v4`.
+    fs::write(
+        ws.join("package.json"),
+        r#"{"name":"minitest10","scripts":{"test":"node verify.mjs"}}"#,
+    )
+    .unwrap();
+    fs::write(ws.join("index.html"), "<!doctype html><html></html>\n").unwrap();
+    fs::write(ws.join("styles.css"), ":root { --bg: #0b0d10; }\n").unwrap();
+    fs::write(
+        ws.join("app.js"),
+        "document.addEventListener('DOMContentLoaded', () => {});\n",
+    )
+    .unwrap();
+    fs::write(ws.join("verify.mjs"), "console.log('ok');\n").unwrap();
+
+    let synced = store.sync_project_active_skills(&[
+        "package.json",
+        "index.html",
+        "styles.css",
+        "app.js",
+        "verify.mjs",
+    ]);
+    assert!(
+        !synced.contains(&"express".to_string()),
+        "Frontend `app.js` must not falsely auto-pin `express`; got: {:?}",
+        synced
+    );
+    assert!(
+        !synced.contains(&"tailwind-v4".to_string()),
+        "Vanilla `styles.css`/`index.html` without Tailwind dependency must not falsely auto-pin `tailwind-v4`; got: {:?}",
+        synced
+    );
+}

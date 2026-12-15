@@ -141,6 +141,40 @@ impl SectionUtilityStore {
     }
 }
 
+/// Returns the workspace-scoped path storing section keys compiled into the latest turn prompt.
+#[must_use]
+pub fn last_compiled_sections_path(workspace_root: &Path) -> PathBuf {
+    workspace_root
+        .join(".minicode")
+        .join("vault")
+        .join("last_compiled_sections.json")
+}
+
+/// Persists the section keys compiled into the current turn's prompt atomically.
+pub fn save_last_compiled_sections(workspace_root: &Path, section_keys: &[String]) {
+    let path = last_compiled_sections_path(workspace_root);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(encoded) = serde_json::to_string(section_keys) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, &encoded).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        } else {
+            let _ = fs::write(&path, encoded);
+        }
+    }
+}
+
+/// Loads the section keys compiled into the most recent turn prompt, if present.
+#[must_use]
+pub fn load_last_compiled_sections(workspace_root: &Path) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(last_compiled_sections_path(workspace_root)) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
 /// One atomic `## Section` extracted from a `SKILL.md` document.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CompiledSection {

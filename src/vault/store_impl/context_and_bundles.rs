@@ -898,17 +898,10 @@ impl VaultStore {
         }
 
         if !active_compiled_section_keys.is_empty() {
-            let trace_path = self
-                .workspace_root
-                .join(".minicode")
-                .join("vault")
-                .join("last_compiled_sections.json");
-            if let Some(parent) = trace_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(encoded) = serde_json::to_string(&active_compiled_section_keys) {
-                let _ = std::fs::write(&trace_path, encoded);
-            }
+            crate::vault::compiler::save_last_compiled_sections(
+                &self.workspace_root,
+                &active_compiled_section_keys,
+            );
         }
 
         out.push_str(
@@ -1000,6 +993,7 @@ impl VaultStore {
             .trim()
             .to_string();
         let mut allowed = Vec::new();
+        let mut matched_any = false;
         for cand in ranked
             .into_iter()
             .filter(|c| {
@@ -1009,6 +1003,7 @@ impl VaultStore {
             })
             .take(2)
         {
+            matched_any = true;
             // Section-scoped tool promotion for consolidated multi-section skills: when a skill
             // records per-section `allowed_tools` and a task query is present, promote ONLY the
             // tools belonging to the exact compiled sections so dormant sibling sections never
@@ -1058,6 +1053,12 @@ impl VaultStore {
                     allowed.push(trimmed);
                 }
             }
+        }
+        // Whenever dynamic skill sections or candidate slates are surfaced on this turn, ensure
+        // `vault_show` is active so the orchestrator can drill down into any candidate skill or
+        // omitted section without hitting a hidden/deferred tool barrier.
+        if matched_any && !allowed.iter().any(|t| t == "vault_show") {
+            allowed.push("vault_show".to_string());
         }
         allowed
     }
