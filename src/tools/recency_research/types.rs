@@ -3,13 +3,16 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Supported community, developer, academic, market, and web signal sources.
+/// Supported community, developer, academic, market, and web signal sources (9 zero-config sources).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResearchSourceKind {
     HackerNews,
     Reddit,
     GitHub,
+    Bluesky,
+    Lobsters,
+    DevTo,
     Arxiv,
     Polymarket,
     Web,
@@ -27,7 +30,7 @@ pub struct SourceDescriptor {
     pub window_multiplier: f64,
 }
 
-/// Single source of truth for all supported sources and their relative signal priors.
+/// Single source of truth for all 9 supported sources and their relative signal priors.
 pub const SOURCE_DESCRIPTORS: &[SourceDescriptor] = &[
     SourceDescriptor {
         kind: ResearchSourceKind::HackerNews,
@@ -48,6 +51,27 @@ pub const SOURCE_DESCRIPTORS: &[SourceDescriptor] = &[
         slug: "github",
         label: "GitHub",
         signal_prior: 1.02,
+        window_multiplier: 1.0,
+    },
+    SourceDescriptor {
+        kind: ResearchSourceKind::Bluesky,
+        slug: "bluesky",
+        label: "Bluesky",
+        signal_prior: 0.96,
+        window_multiplier: 1.0,
+    },
+    SourceDescriptor {
+        kind: ResearchSourceKind::Lobsters,
+        slug: "lobsters",
+        label: "Lobste.rs",
+        signal_prior: 1.01,
+        window_multiplier: 1.0,
+    },
+    SourceDescriptor {
+        kind: ResearchSourceKind::DevTo,
+        slug: "devto",
+        label: "Dev.to",
+        signal_prior: 0.90,
         window_multiplier: 1.0,
     },
     SourceDescriptor {
@@ -83,7 +107,7 @@ impl ResearchSourceKind {
             .unwrap_or(&SOURCE_DESCRIPTORS[0])
     }
 
-    /// Parses a source selector slug (`"hn"`, `"hackernews"`, `"reddit"`, `"github"`, etc.).
+    /// Parses a source selector slug (`"hn"`, `"reddit"`, `"github"`, `"bluesky"`, `"lobsters"`, etc.).
     #[must_use]
     pub fn from_slug(raw: &str) -> Option<Self> {
         let lower = raw.trim().to_ascii_lowercase();
@@ -91,6 +115,9 @@ impl ResearchSourceKind {
             "hn" | "hackernews" | "hacker_news" | "hacker-news" => Some(Self::HackerNews),
             "reddit" | "rd" => Some(Self::Reddit),
             "github" | "gh" => Some(Self::GitHub),
+            "bluesky" | "bsky" => Some(Self::Bluesky),
+            "lobsters" | "lobste.rs" => Some(Self::Lobsters),
+            "devto" | "dev.to" | "dev" => Some(Self::DevTo),
             "arxiv" | "papers" => Some(Self::Arxiv),
             "polymarket" | "markets" => Some(Self::Polymarket),
             "web" | "search" => Some(Self::Web),
@@ -149,12 +176,18 @@ pub struct RawSignalItem {
     pub community: Option<String>,
     /// Unix timestamp in seconds when published or last materially updated.
     pub published_epoch: Option<i64>,
-    /// Primary engagement metric (e.g. upvotes, HN points, GitHub stars, Polymarket volume).
+    /// Primary engagement metric (e.g. upvotes, HN points, GitHub stars, Bluesky likes).
     pub engagement_primary: f64,
-    /// Secondary discussion/density metric (e.g. comment count, reactions, liquidity).
+    /// Secondary discussion/density metric (e.g. comment count, reposts, reactions, liquidity).
     pub engagement_secondary: f64,
     /// Human-readable metric tag (e.g. `"412 pts · 189 comments"`).
     pub metric_label: String,
+    /// Optional Hacker News Algolia `objectID` for Phase-2 top-comment enrichment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hn_object_id: Option<String>,
+    /// Optional Reddit thread permalink (`/r/.../comments/...`) for Phase-2 top-comment enrichment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reddit_permalink: Option<String>,
 }
 
 impl RawSignalItem {
@@ -178,6 +211,18 @@ impl RawSignalItem {
     }
 }
 
+/// Cross-run sighting delta classification persisted in `.minicode/research/sightings.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SignalDelta {
+    /// First time this URL/signal appeared for this topic query.
+    New,
+    /// Previously seen signal whose raw engagement grew materially since the last check.
+    Rising { delta_engagement: f64 },
+    /// Previously seen signal with stable engagement.
+    Seen,
+}
+
 /// Deduplicated cluster of one or more corroborating items across platforms.
 #[derive(Debug, Clone)]
 pub struct MergedSignalCluster {
@@ -188,11 +233,14 @@ pub struct MergedSignalCluster {
     pub metric_labels: Vec<String>,
     /// Peak within-source engagement retained per source for fair normalization.
     pub per_source_engagement: Vec<(ResearchSourceKind, f64)>,
+    pub hn_object_id: Option<String>,
+    pub reddit_permalink: Option<String>,
 }
 
 /// Final ranked, entity-grounded, recency-decayed, cross-source converged signal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConvergedSignal {
+    pub canonical_url: String,
     pub title: String,
     pub url: String,
     pub alternate_urls: Vec<String>,
@@ -206,9 +254,20 @@ pub struct ConvergedSignal {
     pub grounding_score: f64,
     pub lexical_score: f64,
     pub engagement_norm: f64,
+    pub raw_engagement_peak: f64,
     pub recency_score: f64,
     pub convergence_boost: f64,
     pub final_score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hn_object_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reddit_permalink: Option<String>,
+    /// Phase-2 enriched top community comments from HN / Reddit threads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub community_highlights: Vec<String>,
+    /// Cross-run sighting delta status when persistent topic history is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_status: Option<SignalDelta>,
 }
 
 /// Complete output of a recency-weighted multi-source research pass.
@@ -221,6 +280,8 @@ pub struct RecencyBriefing {
     pub dropped_stale: usize,
     pub merged_duplicates: usize,
     pub demoted_ungrounded: usize,
+    pub new_since_last_check: usize,
+    pub had_prior_history: bool,
     pub source_counts: Vec<(ResearchSourceKind, usize)>,
     pub source_errors: Vec<(ResearchSourceKind, String)>,
     pub signals: Vec<ConvergedSignal>,

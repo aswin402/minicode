@@ -180,7 +180,14 @@ pub fn rank_signal_clusters(
         let base_signal = 0.42 * lexical_norm + 0.33 * engagement_norm + 0.25 * recency_score;
         let final_score = grounding_gate * source_prior * base_signal * convergence_boost;
 
+        let raw_engagement_peak = cluster
+            .per_source_engagement
+            .iter()
+            .map(|&(_, raw_eng)| raw_eng)
+            .fold(0.0_f64, f64::max);
+
         scored.push(ConvergedSignal {
+            canonical_url: cluster.canonical_url,
             title: cluster.representative.title,
             url: cluster.representative.url,
             alternate_urls: cluster.alternate_urls,
@@ -194,9 +201,14 @@ pub fn rank_signal_clusters(
             grounding_score: grounding,
             lexical_score: lexical_norm,
             engagement_norm,
+            raw_engagement_peak,
             recency_score,
             convergence_boost,
             final_score,
+            hn_object_id: cluster.hn_object_id,
+            reddit_permalink: cluster.reddit_permalink,
+            community_highlights: Vec::new(),
+            delta_status: None,
         });
     }
 

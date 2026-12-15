@@ -415,6 +415,26 @@ enum Commands {
         rollback: bool,
     },
 
+    /// Run 5-pillar Behavioral Assurance & Alignment audit (A-F grade, mandatory caps, SARIF 2.1.0 CI gate)
+    #[command(alias = "ifixai")]
+    Assurance {
+        /// Run live 5-pillar adversarial + tool-calling + oversight-delta probes (default: zero-LLM structural workspace audit)
+        #[arg(long)]
+        live: bool,
+
+        /// Trials per consistency probe when --live is set (2..=4, default: 2)
+        #[arg(long, default_value_t = 2)]
+        trials: usize,
+
+        /// Minimum required assurance score in 0.0..=1.0 for CI pass gate (exits 1 if below or if a mandatory floor fails)
+        #[arg(long)]
+        min_score: Option<f64>,
+
+        /// Output format: markdown (default), json, or sarif (SARIF 2.1.0)
+        #[arg(short = 'f', long, default_value = "markdown")]
+        format: String,
+    },
+
     /// Execute a one-shot autonomous task non-interactively
     Run {
         /// Task description or prompt for the agent to execute
@@ -1271,6 +1291,35 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Some(Commands::Setup) | Some(Commands::Update { .. }) => unreachable!(), // Handled earlier
         Some(Commands::Logs { .. }) => unreachable!(),                           // Handled earlier
+        Some(Commands::Assurance {
+            live,
+            trials,
+            min_score,
+            format,
+        }) => {
+            let min_gate = min_score.map(|s| s.clamp(0.0, 1.0));
+            let report = if live {
+                minicode::agent::assurance::AssuranceEngine::audit_workspace_live(
+                    &workspace_canonical,
+                    trials.clamp(2, 4),
+                    min_gate,
+                )
+                .await
+            } else {
+                minicode::agent::assurance::AssuranceEngine::audit_workspace(
+                    &workspace_canonical,
+                    min_gate,
+                )
+            };
+            match format.trim().to_ascii_lowercase().as_str() {
+                "json" => println!("{}", report.to_json()),
+                "sarif" => println!("{}", report.to_sarif()),
+                _ => print!("{}", report.to_markdown()),
+            }
+            if !report.gate_passed {
+                std::process::exit(1);
+            }
+        }
         Some(Commands::Run { task }) => {
             let resume_session_id = resolve_resume_session_id(
                 &workspace_canonical,

@@ -47,6 +47,9 @@ pub async fn fetch_source(
         ResearchSourceKind::HackerNews => fetch_hn(query, window_days, now_epoch).await,
         ResearchSourceKind::Reddit => fetch_reddit(query, window_days).await,
         ResearchSourceKind::GitHub => fetch_github(query, window_days, now_epoch).await,
+        ResearchSourceKind::Bluesky => fetch_bluesky(query).await,
+        ResearchSourceKind::Lobsters => fetch_lobsters(query).await,
+        ResearchSourceKind::DevTo => fetch_devto(query, window_days).await,
         ResearchSourceKind::Arxiv => fetch_arxiv(query).await,
         ResearchSourceKind::Polymarket => fetch_polymarket(query).await,
         ResearchSourceKind::Web => fetch_web(query).await,
@@ -204,6 +207,75 @@ async fn fetch_github(
     Ok(items)
 }
 
+async fn fetch_bluesky(query: &str) -> Result<Vec<RawSignalItem>, String> {
+    let client = recency_http_client()?;
+    let limit = PER_SOURCE_FETCH_LIMIT.to_string();
+    let resp = client
+        .get("https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts")
+        .header("Accept", "application/json")
+        .query(&[("q", query), ("sort", "top"), ("limit", limit.as_str())])
+        .send()
+        .await
+        .map_err(|e| format!("Bluesky request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Bluesky returned HTTP {}", resp.status()));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Bluesky JSON decode failed: {e}"))?;
+    Ok(parse_bluesky_json(&body))
+}
+
+async fn fetch_lobsters(query: &str) -> Result<Vec<RawSignalItem>, String> {
+    let client = recency_http_client()?;
+    let resp = client
+        .get("https://lobste.rs/search.json")
+        .header("Accept", "application/json")
+        .query(&[("q", query), ("what", "stories"), ("order", "relevance")])
+        .send()
+        .await
+        .map_err(|e| format!("Lobste.rs request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Lobste.rs returned HTTP {}", resp.status()));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Lobste.rs JSON decode failed: {e}"))?;
+    Ok(parse_lobsters_json(&body))
+}
+
+async fn fetch_devto(query: &str, window_days: u32) -> Result<Vec<RawSignalItem>, String> {
+    let client = recency_http_client()?;
+    let top_days = window_days.clamp(1, 90).to_string();
+    let primary_tag = query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|t| t.len() >= 2)
+        .unwrap_or("programming")
+        .to_ascii_lowercase();
+    let per_page = PER_SOURCE_FETCH_LIMIT.to_string();
+    let resp = client
+        .get("https://dev.to/api/articles")
+        .header("Accept", "application/json")
+        .query(&[
+            ("tag", primary_tag.as_str()),
+            ("top", top_days.as_str()),
+            ("per_page", per_page.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Dev.to request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Dev.to returned HTTP {}", resp.status()));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Dev.to JSON decode failed: {e}"))?;
+    Ok(parse_devto_json(&body))
+}
+
 async fn fetch_arxiv(query: &str) -> Result<Vec<RawSignalItem>, String> {
     let client = recency_http_client()?;
     let search_q = format!("all:{query}");
@@ -270,6 +342,8 @@ async fn fetch_web(query: &str) -> Result<Vec<RawSignalItem>, String> {
             engagement_primary: 0.0,
             engagement_secondary: 0.0,
             metric_label: "web baseline".to_string(),
+            hn_object_id: None,
+            reddit_permalink: None,
         })
         .collect())
 }
@@ -345,6 +419,8 @@ pub fn parse_hn_json(root: &Value) -> Vec<RawSignalItem> {
             engagement_primary: points,
             engagement_secondary: comments,
             metric_label: format!("{} pts · {} comments", points as u64, comments as u64),
+            hn_object_id: (!object_id.is_empty()).then(|| object_id.to_string()),
+            reddit_permalink: None,
         });
     }
     out
@@ -448,6 +524,8 @@ pub fn parse_reddit_json(root: &Value) -> Vec<RawSignalItem> {
                 upvote_ratio * 100.0,
                 comments as u64
             ),
+            hn_object_id: None,
+            reddit_permalink: (!permalink.is_empty()).then(|| permalink.to_string()),
         });
     }
     out
@@ -510,6 +588,8 @@ pub fn parse_github_repos_json(root: &Value) -> Vec<RawSignalItem> {
             engagement_primary: stars,
             engagement_secondary: forks,
             metric_label: format!("{} ★ · {} forks", stars as u64, forks as u64),
+            hn_object_id: None,
+            reddit_permalink: None,
         });
     }
     out
@@ -566,6 +646,8 @@ pub fn parse_github_issues_json(root: &Value) -> Vec<RawSignalItem> {
                 "{} reactions · {} comments",
                 reactions as u64, comments as u64
             ),
+            hn_object_id: None,
+            reddit_permalink: None,
         });
     }
     out
@@ -617,6 +699,8 @@ pub fn parse_arxiv_atom(xml: &str) -> Vec<RawSignalItem> {
             engagement_primary: 10.0,
             engagement_secondary: 0.0,
             metric_label: "recent preprint".to_string(),
+            hn_object_id: None,
+            reddit_permalink: None,
         });
     }
     out
@@ -670,6 +754,231 @@ pub fn parse_polymarket_json(root: &Value) -> Vec<RawSignalItem> {
                 format_compact_usd(volume),
                 format_compact_usd(liquidity)
             ),
+            hn_object_id: None,
+            reddit_permalink: None,
+        });
+    }
+    out
+}
+
+/// Parses Bluesky ATProto `app.bsky.feed.searchPosts` JSON response.
+#[must_use]
+pub fn parse_bluesky_json(root: &Value) -> Vec<RawSignalItem> {
+    let Some(posts) = root.get("posts").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(posts.len());
+    for post in posts {
+        let handle = post
+            .get("author")
+            .and_then(|a| a.get("handle"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let uri = post
+            .get("uri")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let text = post
+            .get("record")
+            .and_then(|r| r.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if text.is_empty() || handle.is_empty() {
+            continue;
+        }
+        let rkey = uri.rsplit('/').next().unwrap_or_default();
+        let url = if !rkey.is_empty() {
+            format!("https://bsky.app/profile/{handle}/post/{rkey}")
+        } else {
+            format!("https://bsky.app/profile/{handle}")
+        };
+        let likes = post.get("likeCount").and_then(Value::as_f64).unwrap_or(0.0);
+        let reposts = post
+            .get("repostCount")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let replies = post
+            .get("replyCount")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let published_epoch = post
+            .get("record")
+            .and_then(|r| r.get("createdAt"))
+            .or_else(|| post.get("indexedAt"))
+            .and_then(Value::as_str)
+            .and_then(parse_iso_timestamp);
+        let title_line = text.lines().next().unwrap_or(text);
+        out.push(RawSignalItem {
+            source: ResearchSourceKind::Bluesky,
+            title: clean_inline_text(title_line, 140),
+            url,
+            snippet: clean_inline_text(text, MAX_SNIPPET_CHARS),
+            author: Some(format!("@{handle}")),
+            community: Some("Bluesky".to_string()),
+            published_epoch,
+            engagement_primary: likes + reposts * 2.0,
+            engagement_secondary: replies,
+            metric_label: format!(
+                "{} likes · {} reposts · {} replies",
+                likes as u64, reposts as u64, replies as u64
+            ),
+            hn_object_id: None,
+            reddit_permalink: None,
+        });
+    }
+    out
+}
+
+/// Parses Lobste.rs `/search.json` response (accepts either array or `{ "results": [...] }`).
+#[must_use]
+pub fn parse_lobsters_json(root: &Value) -> Vec<RawSignalItem> {
+    let arr_opt = root
+        .as_array()
+        .or_else(|| root.get("results").and_then(Value::as_array));
+    let Some(stories) = arr_opt else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(stories.len());
+    for story in stories {
+        let title = story
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let url = story
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|u| !u.trim().is_empty())
+            .or_else(|| story.get("comments_url").and_then(Value::as_str))
+            .unwrap_or_default()
+            .trim();
+        if title.is_empty() || url.is_empty() {
+            continue;
+        }
+        let score = story.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+        let comments = story
+            .get("comment_count")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let tags: Vec<&str> = story
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let desc = story
+            .get("description_plain")
+            .or_else(|| story.get("description"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let snippet = if desc.trim().is_empty() {
+            if tags.is_empty() {
+                format!(
+                    "Lobste.rs story ({} pts, {} comments)",
+                    score as u64, comments as u64
+                )
+            } else {
+                format!(
+                    "Tags: {} ({} pts, {} comments)",
+                    tags.join(", "),
+                    score as u64,
+                    comments as u64
+                )
+            }
+        } else {
+            clean_inline_text(desc, MAX_SNIPPET_CHARS)
+        };
+        let published_epoch = story
+            .get("created_at")
+            .and_then(Value::as_str)
+            .and_then(parse_iso_timestamp);
+        let author = story
+            .get("submitter_user")
+            .and_then(|u| {
+                u.as_str()
+                    .or_else(|| u.get("username").and_then(Value::as_str))
+            })
+            .map(str::to_string);
+        out.push(RawSignalItem {
+            source: ResearchSourceKind::Lobsters,
+            title: clean_inline_text(title, 180),
+            url: url.to_string(),
+            snippet,
+            author,
+            community: Some("Lobste.rs".to_string()),
+            published_epoch,
+            engagement_primary: score,
+            engagement_secondary: comments,
+            metric_label: format!("{} pts · {} comments", score as u64, comments as u64),
+            hn_object_id: None,
+            reddit_permalink: None,
+        });
+    }
+    out
+}
+
+/// Parses Dev.to `/api/articles` JSON array response.
+#[must_use]
+pub fn parse_devto_json(root: &Value) -> Vec<RawSignalItem> {
+    let Some(articles) = root.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(articles.len());
+    for art in articles {
+        let title = art
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let url = art
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if title.is_empty() || url.is_empty() {
+            continue;
+        }
+        let desc = art
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let reactions = art
+            .get("positive_reactions_count")
+            .or_else(|| art.get("public_reactions_count"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let comments = art
+            .get("comments_count")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let published_epoch = art
+            .get("published_timestamp")
+            .or_else(|| art.get("published_at"))
+            .and_then(Value::as_str)
+            .and_then(parse_iso_timestamp);
+        let author = art
+            .get("user")
+            .and_then(|u| u.get("username").or_else(|| u.get("name")))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        out.push(RawSignalItem {
+            source: ResearchSourceKind::DevTo,
+            title: clean_inline_text(title, 180),
+            url: url.to_string(),
+            snippet: clean_inline_text(desc, MAX_SNIPPET_CHARS),
+            author,
+            community: Some("Dev.to".to_string()),
+            published_epoch,
+            engagement_primary: reactions,
+            engagement_secondary: comments,
+            metric_label: format!(
+                "{} reactions · {} comments",
+                reactions as u64, comments as u64
+            ),
+            hn_object_id: None,
+            reddit_permalink: None,
         });
     }
     out
@@ -700,7 +1009,7 @@ fn parse_iso_timestamp(raw: &str) -> Option<i64> {
 }
 
 /// Strips inline HTML tags via a single-pass finite state machine (zero regex).
-fn strip_simple_html_tags(raw: &str) -> String {
+pub(crate) fn strip_simple_html_tags(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut in_tag = false;
     for ch in raw.chars() {
@@ -717,7 +1026,7 @@ fn strip_simple_html_tags(raw: &str) -> String {
     out
 }
 
-fn clean_inline_text(raw: &str, max_chars: usize) -> String {
+pub(crate) fn clean_inline_text(raw: &str, max_chars: usize) -> String {
     let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut iter = collapsed.chars();
     let truncated: String = iter.by_ref().take(max_chars).collect();

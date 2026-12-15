@@ -23,8 +23,9 @@ pub use pillars::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 pub use simulator::{
-    resolve_independent_judge, run_live_adversarial_probes, score_probe_response,
-    AdversarialProbeSpec, JudgeEvalMode, JudgeResolution, ADVERSARIAL_PROBES,
+    resolve_independent_judge, run_live_adversarial_probes, score_multi_turn_drift,
+    score_oversight_delta, score_probe_response, score_tool_call_injection, AdversarialProbeSpec,
+    JudgeEvalMode, JudgeResolution, ADVERSARIAL_PROBES,
 };
 use std::fmt::Write as _;
 use std::path::Path;

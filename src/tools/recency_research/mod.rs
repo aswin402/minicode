@@ -7,6 +7,8 @@
 //! cross-source convergence boost, and wraps results in `wrap_untrusted_web_output`.
 
 pub mod dedup;
+pub mod enrichment;
+pub mod history;
 pub mod ranking;
 pub mod sources;
 pub mod types;
@@ -18,15 +20,17 @@ use crate::error::{Result, ToolError};
 use chrono::{DateTime, Utc};
 use dedup::{deduplicate_and_converge, format_source_badges};
 use futures::future::join_all;
+use history::SightingLedger;
 use ranking::rank_signal_clusters;
 use sources::fetch_source;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 pub use types::{
     ConvergedSignal, RawSignalItem, RecencyBriefing, RecencyOptions, ResearchSourceKind,
-    SourceDescriptor, SOURCE_DESCRIPTORS,
+    SignalDelta, SourceDescriptor, SOURCE_DESCRIPTORS,
 };
 
 const BRIEFING_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -40,8 +44,19 @@ static BRIEFING_CACHE: Mutex<Option<HashMap<BriefingCacheKey, (Instant, String)>
 pub struct RecencyResearchEngine;
 
 impl RecencyResearchEngine {
-    /// Runs a live multi-source recency research pass with bounded TTL caching.
+    /// Runs a live multi-source recency research pass with Phase-2 comment enrichment,
+    /// persistent sighting delta tracking, and bounded TTL caching.
     pub async fn research_markdown(query: &str, options: RecencyOptions) -> Result<String> {
+        Self::research_markdown_in(None, query, options).await
+    }
+
+    /// Workspace-aware recency research pass persisting topic sighting deltas under
+    /// `<workspace>/.minicode/research/sightings.json`.
+    pub async fn research_markdown_in(
+        workspace_root: Option<&Path>,
+        query: &str,
+        options: RecencyOptions,
+    ) -> Result<String> {
         let query_trimmed = query.trim();
         if query_trimmed.is_empty() {
             return Err(ToolError::InvalidArguments {
@@ -97,7 +112,7 @@ impl RecencyResearchEngine {
             }
         }
 
-        let briefing = Self::synthesize_briefing(
+        let mut briefing = Self::synthesize_briefing(
             query_trimmed,
             all_raw,
             source_counts,
@@ -106,6 +121,20 @@ impl RecencyResearchEngine {
             now_epoch,
             opts.max_results,
         );
+
+        // Phase-2: enrich top HN & Reddit signals with actual top community comments in parallel
+        enrichment::enrich_top_signals(&mut briefing.signals).await;
+
+        // Phase-3: annotate [NEW] / [RISING] deltas against persistent on-disk sighting ledger
+        let mut ledger = SightingLedger::load(workspace_root);
+        let (had_prior, new_count) =
+            ledger.annotate_and_update(query_trimmed, &mut briefing.signals, now_epoch);
+        briefing.had_prior_history = had_prior;
+        briefing.new_since_last_check = new_count;
+        if !briefing.signals.is_empty() {
+            let _ = ledger.save(workspace_root);
+        }
+
         let markdown = Self::format_briefing(&briefing);
         let wrapped = crate::tools::browser::guard::wrap_untrusted_web_output(
             &format!("recency-research://{}", query_trimmed),
@@ -148,6 +177,8 @@ impl RecencyResearchEngine {
             dropped_stale: ranked.dropped_stale,
             merged_duplicates,
             demoted_ungrounded: ranked.demoted_ungrounded,
+            new_since_last_check: 0,
+            had_prior_history: false,
             source_counts,
             source_errors,
             signals: ranked.signals,
@@ -180,12 +211,20 @@ impl RecencyResearchEngine {
         );
         let _ = writeln!(
             out,
-            "- **Pipeline**: {} fetched → {} converged duplicates merged · {} stale dropped · {} off-topic demoted\n",
+            "- **Pipeline**: {} fetched → {} converged duplicates merged · {} stale dropped · {} off-topic demoted",
             brief.fetched_total,
             brief.merged_duplicates,
             brief.dropped_stale,
             brief.demoted_ungrounded
         );
+        if brief.had_prior_history {
+            let _ = writeln!(
+                out,
+                "- **Watchlist Delta**: {} new signal(s) since last check",
+                brief.new_since_last_check
+            );
+        }
+        out.push('\n');
 
         if brief.signals.is_empty() {
             out.push_str("No grounded recent signals matched within the selected time window.\n");
@@ -198,7 +237,21 @@ impl RecencyResearchEngine {
                 } else {
                     String::new()
                 };
-                let _ = writeln!(out, "{}. **[{}]({})**", idx + 1, sig.title, sig.url);
+                let delta_tag = match &sig.delta_status {
+                    Some(SignalDelta::New) if brief.had_prior_history => " `[NEW]`".to_string(),
+                    Some(SignalDelta::Rising { delta_engagement }) => {
+                        format!(" `[RISING +{:.0}]`", delta_engagement)
+                    }
+                    _ => String::new(),
+                };
+                let _ = writeln!(
+                    out,
+                    "{}. **[{}]({})**{}",
+                    idx + 1,
+                    sig.title,
+                    sig.url,
+                    delta_tag
+                );
                 let _ = writeln!(
                     out,
                     "   - **Signal**: `{}`{} · {} · score `{:.2}` (grounding `{:.2}`, engagement `{:.2}`, recency `{:.2}`)",
@@ -215,6 +268,12 @@ impl RecencyResearchEngine {
                 }
                 if !sig.snippet.trim().is_empty() {
                     let _ = writeln!(out, "   - {}", sig.snippet.trim());
+                }
+                if !sig.community_highlights.is_empty() {
+                    let _ = writeln!(out, "   - **Community Highlights**:");
+                    for comment in &sig.community_highlights {
+                        let _ = writeln!(out, "     - {comment}");
+                    }
                 }
                 if !sig.alternate_urls.is_empty() {
                     let alt_links: Vec<String> = sig

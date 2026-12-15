@@ -109,6 +109,8 @@ pub fn deduplicate_and_converge(items: Vec<RawSignalItem>) -> (Vec<MergedSignalC
             let idx = clusters.len();
             let raw_eng = item.raw_engagement();
             let src = item.source;
+            let hn_object_id = item.hn_object_id.clone();
+            let reddit_permalink = item.reddit_permalink.clone();
             let metric_labels = if item.metric_label.trim().is_empty() {
                 Vec::new()
             } else {
@@ -125,6 +127,8 @@ pub fn deduplicate_and_converge(items: Vec<RawSignalItem>) -> (Vec<MergedSignalC
                 alternate_urls: Vec::new(),
                 metric_labels,
                 per_source_engagement: vec![(src, raw_eng)],
+                hn_object_id,
+                reddit_permalink,
             });
             url_to_cluster.insert(canon, idx);
         }
@@ -180,6 +184,13 @@ fn merge_into_cluster(cluster: &mut MergedSignalCluster, incoming: RawSignalItem
         if !cluster.metric_labels.contains(&labeled) {
             cluster.metric_labels.push(labeled);
         }
+    }
+
+    if cluster.hn_object_id.is_none() {
+        cluster.hn_object_id = incoming.hn_object_id.clone();
+    }
+    if cluster.reddit_permalink.is_none() {
+        cluster.reddit_permalink = incoming.reddit_permalink.clone();
     }
 
     // Preserve secondary URL if distinct from representative

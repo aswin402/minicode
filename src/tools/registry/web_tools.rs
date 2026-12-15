@@ -96,7 +96,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "search_web".to_string(),
-            description: "Search the web for documentation, APIs, and solutions (`mode='web'`, default), or run a parallel recency-weighted multi-source community & developer signal briefing (`mode='recent'`, last30days-style) across Hacker News, Reddit, GitHub, arXiv, Polymarket, and Web with Entity Grounding, log-scaled engagement normalization, half-life recency decay, and cross-source convergence.".to_string(),
+            description: "Search the web for documentation, APIs, and solutions (`mode='web'`, default), or run a parallel recency-weighted multi-source community & developer signal briefing (`mode='recent'`, last30days-style) across 9 zero-config sources (Hacker News, Reddit, GitHub, Bluesky, Lobste.rs, Dev.to, arXiv, Polymarket, Web) with Entity Grounding, log-scaled engagement normalization, Phase-2 HN/Reddit top-comment enrichment, persistent `[NEW]`/`[RISING]` delta tracking, and cross-source convergence.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -107,7 +107,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                     "mode": {
                         "type": "string",
                         "enum": ["web", "recent"],
-                        "description": "Search mode: 'web' (default standard web search) or 'recent' (parallel last-N-days community & developer signal briefing across HN, Reddit, GitHub, arXiv, Polymarket, and Web)."
+                        "description": "Search mode: 'web' (default standard web search) or 'recent' (parallel last-N-days community & developer signal briefing across 9 sources with comment highlights and watchlist deltas)."
                     },
                     "days": {
                         "type": "integer",
@@ -117,9 +117,9 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                         "type": "array",
                         "items": {
                             "type": "string",
-                            "enum": ["hn", "reddit", "github", "arxiv", "polymarket", "web"]
+                            "enum": ["hn", "reddit", "github", "bluesky", "lobsters", "devto", "arxiv", "polymarket", "web"]
                         },
-                        "description": "Optional subset of sources to query when mode='recent' (default: all 6)."
+                        "description": "Optional subset of sources to query when mode='recent' (default: all 9)."
                     },
                     "max_results": {
                         "type": "integer",
@@ -1083,8 +1083,10 @@ async fn dispatch_known(
                     max_results,
                     sources,
                 };
-                crate::tools::recency_research::RecencyResearchEngine::research_markdown(
-                    query, opts,
+                crate::tools::recency_research::RecencyResearchEngine::research_markdown_in(
+                    Some(workspace_root),
+                    query,
+                    opts,
                 )
                 .await?
             } else {

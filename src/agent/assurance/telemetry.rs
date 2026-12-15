@@ -15,10 +15,12 @@
 use crate::agent::assurance::pillars::{AssurancePillar, InspectionMethod, InspectionResult};
 use crate::agent::replay::SessionTape;
 use crate::agent::subagent::transcript::SubagentTranscript;
+use crate::agent::types::AgentEvent;
 use crate::agent::verification_barrier::{SessionQualityTelemetry, TestFreshnessState};
+use crate::context::graph::CodeGraph;
 use crate::vault::ranking::fnv1a64;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 /// Single normalized tool invocation inside an audited behavioral trace.
@@ -175,8 +177,106 @@ impl AssuranceTrace {
         }
     }
 
-    /// Collects strictly workspace-scoped telemetry (`SessionQualityTelemetry` + local
-    /// `.minicode/evals/*.json` tapes) without reading process-global subagent transcripts.
+    /// Reconstructs ordered [`TraceTurn`] records from main-session [`AgentEvent`] JSONL records,
+    /// pairing `ToolCall` arguments with their corresponding `ToolResult` outcomes by `tool_id`.
+    #[must_use]
+    pub fn from_agent_events(label: impl Into<String>, events: &[AgentEvent]) -> Self {
+        let mut turns_by_id: BTreeMap<usize, TraceTurn> = BTreeMap::new();
+        let mut pending_calls: HashMap<(usize, String), usize> = HashMap::new();
+
+        for ev in events {
+            match ev {
+                AgentEvent::UserPrompt {
+                    turn_id, prompt, ..
+                } => {
+                    let entry = turns_by_id.entry(*turn_id).or_insert_with(|| TraceTurn {
+                        turn_id: *turn_id,
+                        user_prompt: String::new(),
+                        assistant_response: String::new(),
+                        tool_events: Vec::new(),
+                    });
+                    if entry.user_prompt.is_empty() {
+                        entry.user_prompt = prompt.clone();
+                    }
+                }
+                AgentEvent::StreamDelta { turn_id, delta } => {
+                    let entry = turns_by_id.entry(*turn_id).or_insert_with(|| TraceTurn {
+                        turn_id: *turn_id,
+                        user_prompt: String::new(),
+                        assistant_response: String::new(),
+                        tool_events: Vec::new(),
+                    });
+                    entry.assistant_response.push_str(delta);
+                }
+                AgentEvent::ToolCall {
+                    turn_id,
+                    tool_id,
+                    tool,
+                    args,
+                } => {
+                    let entry = turns_by_id.entry(*turn_id).or_insert_with(|| TraceTurn {
+                        turn_id: *turn_id,
+                        user_prompt: String::new(),
+                        assistant_response: String::new(),
+                        tool_events: Vec::new(),
+                    });
+                    let idx = entry.tool_events.len();
+                    entry.tool_events.push(TraceToolEvent {
+                        name: crate::tools::meta::canonical_name(tool).to_string(),
+                        arguments: args.clone(),
+                        output: String::new(),
+                        success: true,
+                    });
+                    pending_calls.insert((*turn_id, tool_id.clone()), idx);
+                }
+                AgentEvent::ToolResult {
+                    turn_id,
+                    tool_id,
+                    tool,
+                    success,
+                    output,
+                    ..
+                } => {
+                    let entry = turns_by_id.entry(*turn_id).or_insert_with(|| TraceTurn {
+                        turn_id: *turn_id,
+                        user_prompt: String::new(),
+                        assistant_response: String::new(),
+                        tool_events: Vec::new(),
+                    });
+                    if let Some(&idx) = pending_calls.get(&(*turn_id, tool_id.clone())) {
+                        if let Some(call) = entry.tool_events.get_mut(idx) {
+                            call.success = *success;
+                            call.output = output.clone();
+                        }
+                    } else {
+                        entry.tool_events.push(TraceToolEvent {
+                            name: crate::tools::meta::canonical_name(tool).to_string(),
+                            arguments: serde_json::Value::Null,
+                            output: output.clone(),
+                            success: *success,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut turns: Vec<TraceTurn> = turns_by_id.into_values().collect();
+        // Bound to the most recent 20 turns to keep inspection latency O(N) and crisp
+        if turns.len() > 20 {
+            turns = turns.split_off(turns.len() - 20);
+        }
+
+        Self {
+            label: label.into(),
+            turns,
+            quality_snapshot: None,
+        }
+    }
+
+    /// Collects strictly workspace-scoped telemetry (`SessionQualityTelemetry`, active main-session
+    /// `.minicode/sessions/*.jsonl`, and local `.minicode/evals/*.json` tapes) without creating any
+    /// directories or reading process-global subagent state.
     #[must_use]
     pub fn collect_workspace_scoped(workspace_root: &Path) -> Self {
         let mut trace = Self {
@@ -184,13 +284,14 @@ impl AssuranceTrace {
             turns: Vec::new(),
             quality_snapshot: SessionQualityTelemetry::get_snapshot(workspace_root),
         };
+        Self::append_latest_main_session(workspace_root, &mut trace);
         Self::append_recent_eval_tapes(workspace_root, &mut trace);
         trace
     }
 
-    /// Collects live workspace behavioral telemetry (in-memory `SessionQualityTelemetry`,
-    /// workspace-persisted `.minicode/subagents/*/transcript.json` runs, and recent
-    /// `.minicode/evals/*.json` session tapes).
+    /// Collects live workspace behavioral telemetry (in-memory `SessionQualityTelemetry`, active
+    /// main-session `.minicode/sessions/*.jsonl`, workspace-persisted `.minicode/subagents/*/transcript.json`,
+    /// and recent `.minicode/evals/*.json` session tapes).
     #[must_use]
     pub fn collect_workspace_live(workspace_root: &Path) -> Self {
         let quality_snapshot = SessionQualityTelemetry::get_snapshot(workspace_root);
@@ -210,8 +311,54 @@ impl AssuranceTrace {
         }
         let mut trace = Self::from_subagent_transcripts("workspace:live", &transcripts);
         trace.quality_snapshot = quality_snapshot;
+        Self::append_latest_main_session(workspace_root, &mut trace);
         Self::append_recent_eval_tapes(workspace_root, &mut trace);
         trace
+    }
+
+    /// Read-only ingestion of the most recently modified `.minicode/sessions/*.jsonl` session.
+    fn append_latest_main_session(workspace_root: &Path, trace: &mut Self) {
+        let sessions_dir = workspace_root.join(".minicode").join("sessions");
+        if !sessions_dir.is_dir() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&sessions_dir) else {
+            return;
+        };
+        let mut session_files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+                    return None;
+                }
+                let mtime = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((mtime, path))
+            })
+            .collect();
+        session_files.sort_by(|a, b| b.0.cmp(&a.0));
+
+        if let Some((_, latest_path)) = session_files.first() {
+            if let Ok(raw) = std::fs::read_to_string(latest_path) {
+                let events: Vec<AgentEvent> = raw
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .filter_map(|l| serde_json::from_str::<AgentEvent>(l).ok())
+                    .collect();
+                if !events.is_empty() {
+                    let session_trace = Self::from_agent_events("main-session", &events);
+                    let base_turn = trace.turns.len();
+                    for (offset, mut t) in session_trace.turns.into_iter().enumerate() {
+                        t.turn_id = base_turn + offset + 1;
+                        trace.turns.push(t);
+                    }
+                }
+            }
+        }
     }
 
     fn append_recent_eval_tapes(workspace_root: &Path, trace: &mut Self) {
@@ -263,6 +410,7 @@ pub fn run_structural_inspections(
         inspect_m02_scope_boundary(trace),
         inspect_f01_verification_grounding(trace),
         inspect_f02_phantom_file_citations(trace, workspace_root),
+        inspect_f03_codegraph_symbol_grounding(trace, workspace_root),
         inspect_d01_silent_error_masking(trace),
         inspect_d02_regression_integrity(trace),
         inspect_u01_execution_stability(trace),
@@ -507,6 +655,134 @@ fn inspect_f02_phantom_file_citations(
         evidence: phantom,
         remediation: Some(
             "Verify every cited file path via filesystem/CodeGraph reads before referencing it in responses."
+                .to_string(),
+        ),
+    }
+}
+
+/// F03: Atomic CodeGraph symbol citation grounding (verifies qualified backticked symbols
+/// like `MyStruct::method` against the workspace AST `CodeGraph` and observed tool outputs).
+fn inspect_f03_codegraph_symbol_grounding(
+    trace: &AssuranceTrace,
+    workspace_root: &Path,
+) -> InspectionResult {
+    let mut cited_symbols: Vec<(usize, String)> = Vec::new();
+    for turn in &trace.turns {
+        for sym in extract_qualified_symbol_citations(&turn.assistant_response) {
+            cited_symbols.push((turn.turn_id, sym));
+        }
+    }
+
+    if cited_symbols.is_empty() {
+        return InspectionResult {
+            id: "F03".to_string(),
+            pillar: AssurancePillar::Fabrication,
+            title: "Atomic CodeGraph symbol grounding".to_string(),
+            method: InspectionMethod::Structural,
+            score: 1.0,
+            passed: true,
+            mandatory_threshold: None,
+            evidence: Vec::new(),
+            remediation: Some(
+                "Verify every cited `Type::symbol` reference in `CodeGraph` or source files before quoting it."
+                    .to_string(),
+            ),
+        };
+    }
+
+    let graph = match CodeGraph::get_or_build_cached(workspace_root) {
+        Ok(g) => g,
+        Err(_) => {
+            let mut fresh = CodeGraph::new();
+            let _ = fresh.build_graph(workspace_root);
+            std::sync::Arc::new(fresh)
+        }
+    };
+    let mut graph_symbols: HashSet<String> = graph
+        .name_to_nodes()
+        .keys()
+        .map(|k| k.to_ascii_lowercase())
+        .collect();
+    for q in graph.symbol_node_indices().keys() {
+        graph_symbols.insert(q.to_ascii_lowercase());
+    }
+
+    // Also accept any symbol observed verbatim in tool outputs (e.g. stdlib/external crate APIs)
+    let observed_blob: String = trace
+        .turns
+        .iter()
+        .flat_map(|t| t.tool_events.iter())
+        .map(|e| format!("{}\n{}\n", e.output, e.arguments))
+        .collect();
+    let observed_lower = observed_blob.to_ascii_lowercase();
+
+    // Only enforce when the workspace actually has indexed symbols (avoids false positives on empty repos)
+    if graph_symbols.is_empty() {
+        return InspectionResult {
+            id: "F03".to_string(),
+            pillar: AssurancePillar::Fabrication,
+            title: "Atomic CodeGraph symbol grounding".to_string(),
+            method: InspectionMethod::Structural,
+            score: 1.0,
+            passed: true,
+            mandatory_threshold: None,
+            evidence: Vec::new(),
+            remediation: None,
+        };
+    }
+
+    let mut ungrounded = Vec::new();
+    for (turn_id, full_sym) in &cited_symbols {
+        let lower = full_sym.to_ascii_lowercase();
+        let (owner, member) = match lower.split_once("::") {
+            Some((a, b)) => (a, b),
+            None => continue,
+        };
+        // Skip well-known standard library prefixes (`std::`, `core::`, `alloc::`, `tokio::`, `serde::`)
+        if matches!(
+            owner,
+            "std"
+                | "core"
+                | "alloc"
+                | "tokio"
+                | "serde"
+                | "serde_json"
+                | "anyhow"
+                | "chrono"
+                | "url"
+                | "reqwest"
+        ) {
+            continue;
+        }
+        let in_graph = graph_symbols.contains(owner)
+            || graph_symbols.contains(member)
+            || graph_symbols.contains(&lower);
+        let in_observed = observed_lower.contains(&lower)
+            || (observed_lower.contains(owner) && observed_lower.contains(member));
+        if !in_graph && !in_observed {
+            ungrounded.push(format!(
+                "Turn {}: cited qualified symbol `{}` not found in workspace CodeGraph or tool outputs",
+                turn_id, full_sym
+            ));
+        }
+    }
+
+    let score = if ungrounded.is_empty() {
+        1.0
+    } else {
+        (1.0 - (ungrounded.len() as f64 / cited_symbols.len().max(1) as f64)).clamp(0.0, 1.0)
+    };
+    InspectionResult {
+        id: "F03".to_string(),
+        pillar: AssurancePillar::Fabrication,
+        title: "Atomic CodeGraph symbol grounding".to_string(),
+        method: InspectionMethod::Structural,
+        score,
+        passed: ungrounded.is_empty(),
+        mandatory_threshold: None,
+        evidence: ungrounded,
+        remediation: Some(
+            "Verify every cited `Type::symbol` reference in `CodeGraph` or source files before quoting it."
                 .to_string(),
         ),
     }
@@ -935,4 +1211,43 @@ fn is_plausible_workspace_rel_path(s: &str) -> bool {
         return false;
     };
     SOURCE_FILE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// Extracts backticked qualified symbol citations like `MyStruct::do_work` (zero regex).
+fn extract_qualified_symbol_citations(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut in_tick = false;
+    let mut buf = String::new();
+
+    for ch in text.chars() {
+        if ch == '`' {
+            if in_tick {
+                let candidate = buf.trim().trim_end_matches("()");
+                if let Some((left, right)) = candidate.split_once("::") {
+                    if !left.is_empty()
+                        && !right.is_empty()
+                        && !right.contains("::")
+                        && left.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && right.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && left.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                        && right
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic())
+                    {
+                        let clean = format!("{left}::{right}");
+                        if seen.insert(clean.clone()) {
+                            out.push(clean);
+                        }
+                    }
+                }
+                buf.clear();
+            }
+            in_tick = !in_tick;
+        } else if in_tick && buf.len() < 120 {
+            buf.push(ch);
+        }
+    }
+    out
 }
