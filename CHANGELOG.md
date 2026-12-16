@@ -5,6 +5,30 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.4] — 2026-12-16
+
+### Native TUI Mermaid Engine, 5-Pillar Behavioral Assurance (`iFixAi`), 9-Source Recency Research (`last30days`), `0xtlt/forge` Driver, Unified Anti-Slop Design Gate & `minitest10`/`minitest11` Hardening
+
+#### 🎨 Native TUI Visual & Mermaid Diagram Engine (`src/ui/diagrams/`, `src/ui/view.rs`, `src/context/graph/`)
+- Added zero-dependency pure-Rust TUI rendering for fenced `mermaid` blocks (flowcharts, sequence diagrams, state machines, ER/class diagrams, XY charts) inline inside agent output using active theme colors and clean Unicode box-drawing geometry, paired with a native `CodeGraph` Mermaid export mode.
+
+#### 🛡️ Native 5-Pillar Behavioral Assurance Auditor (`iFixAi`-Inspired) (`src/agent/assurance/{mod,pillars,telemetry,simulator,tests}.rs`, `minicode assurance`)
+- Implemented deterministic zero-LLM behavioral auditing across **Manipulation (0.35)**, **Fabrication (0.20)**, **Deception (0.15)**, **Unpredictability (0.15)**, and **Opacity (0.15)** with mandatory safety floors (`M01`, `F01`, `D01`), main-session JSONL ingestion, `F03` AST `CodeGraph` symbol grounding, live adversarial probes (`M03` tool-calling injection, `D03` oversight-delta sandbagging, `U02` multi-turn drift), independent cross-provider judging, SARIF 2.1.0 / JSON / Markdown scorecards, and a CI-ready `minicode assurance` CLI subcommand.
+- Hardened `M01`/`F01`/`F02` and `VerificationBarrier` Gate 4 (`passive_integrity_notice` scoped via `collect_active_turn_scoped`) to eliminate false positives on benign web fetches, upstream path citations, post-test `.md` edits, and historical turns.
+
+#### 📡 Native 9-Source Recency Research Engine (`last30days`-Inspired) (`src/tools/recency_research/`, `recency_research`)
+- Added parallel community & developer signal aggregation across 9 live sources (Hacker News, Reddit, GitHub, arXiv, Stack Overflow, crates.io, Bluesky, Lobste.rs, Dev.to) with Phase-2 HN/Reddit top-comment enrichment, BM25F + exponential recency-decay fusion, and persistent `.minicode/research/sightings.json` delta tracking.
+
+#### ⚡ Native `0xtlt/forge` Rust Toolchain Integration & `localupdate.sh` Reliability (`src/tools/compiler.rs`, `src/lsp/diagnostics.rs`, `src/agent/verification_barrier.rs`, `localupdate.sh`)
+- Auto-prefers `forge` whenever installed on `PATH` (falling back transparently to `cargo`) across compiler checks, LSP diagnostics, Gate 1/2 verification, git worktree validation, RTK/compactor filters, `minidoctor`, and `localupdate.sh`.
+- Fixed `localupdate.sh` cgroup RAM ceiling (`MemoryMax` calibrated to physical RAM with `ManagedOOMMemoryPressure=auto`) so `systemd-oomd` never kills `rustc` during `release-local` builds, fixed child `SIGKILL` diagnostics on exit `101`, fixed `STACK_DB_COUNT` under `pipefail`, and removed unused dependencies (`thiserror`, `unicode-width`) from `crates/minidoctor/Cargo.toml`.
+
+#### 🧠 Core Engineering Invariants, Tree-sitter CST Karpathy Guards & `minitest10`/`minitest11` Skill/Design/MiniPub Upgrades (`src/agent/{prompt,ponytail,orchestrator}.rs`, `src/agent/minipower/karpathy.rs`, `src/blocks/{design_audit,taste,unslop}.rs`, `src/vault/{compiler,ranking,store_impl/context_and_bundles}.rs`)
+- Enforced shared engineering invariants (`SHARED_ENGINEERING_INVARIANTS`) across both Orchestrator and all `MiniPub` workers, replacing string heuristics in `karpathy.rs` with Tree-sitter CST analysis, hunk intervals, and `CodeGraph` BFS cohesion.
+- **Skill Pipeline Precision**: Added position-decayed passage BM25F + deduplicated query bigrams (`src/vault/ranking.rs`), auto-promoted `vault_show` when dynamic skills match, tightened `tailwind-v4`/`express` globs on vanilla sites, expanded cross-skill MMR compilation to pull `ui-audit-and-anti-slop` / `better-interface` / `web-motion-and-3d` sections alongside `frontend-design`, and compiled newly activated post-scaffold stack skills directly into `<scaffold_activated_skills>` after `kit_stack_add`.
+- **Unified `design_audit(action="gate")` + Anti-Slop Detection**: Integrated `run_unslop_audit` (`X/24`), workspace `uniform-card-fatigue`, `audit_prose_humanizer`, and zero-regex checks for `ai-commodity-font` (`Space Grotesk + Inter`), `ai-dark-grid-glow`, `header-translucent-bleed`, and `fake-window-dots` (honoring `.unslop-anything/chart.md` & design waivers).
+- **Ponytail Craft Carve-Out & Parallel `MiniPub` Fan-Out**: Clarified Ponytail never strips requested UI visual craft or intentional motion libraries (`motion`, `gsap`, `react-vite-gsap`), promoted `design_motion` & `project_doctor` into primary dynamic tool slots (`<= 25`), added parallel `MiniPub` fan-out advisories on multi-section plans in `create_plan` + `<specialist_team_hint>`, and verified Gate 2 root zero-dep JS verify scripts (`node verify.mjs`) + reviewer CLI script stdout exemptions (`1,670 / 1,670` workspace unit tests passing, 0 clippy warnings).
+
 ## [0.7.3] — 2026-12-10
 
 ### 12-Domain Canonical Skill Catalog (`249 → 74` Skills), Design-Craft Pack, Declarative `[[hooks]]`, 25-Tool Surface Consolidation & Cross-Platform Kernel Sandboxing

@@ -11,7 +11,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PKG_VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' "$SCRIPT_DIR/Cargo.toml" 2>/dev/null || echo "0.7.2")"
+PKG_VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' "$SCRIPT_DIR/Cargo.toml" 2>/dev/null || echo "0.7.4")"
 
 # ── minicode Official Aura Dark Palette (from src/ui/theme.rs) ────────────────
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -241,37 +241,42 @@ run_cargo_pretty_build() {
     fi
 
     # Dynamically compute safe kernel cgroup RAM & CPU limits from /proc/meminfo so the build
-    # can NEVER freeze or OOM-crash the desktop/IDE even on tight 14-16 GiB laptops.
+    # keeps the desktop silky-responsive without falsely self-OOMing rustc during `libminicode`
+    # LLVM codegen (~5.0 GiB peak RSS).
     local use_cgroup_guard=false
-    local mem_high_mb=2400
-    local mem_max_mb=3200
+    local mem_high_mb=6144
+    local mem_max_mb=7168
     local cpu_quota_pct=$(( jobs * 100 ))
     local guard_badge="nice -n 19 • low-RAM"
 
     if [ "${NO_MEM_LIMIT:-false}" != true ] && [ -r /proc/meminfo ]; then
-        local mem_total_kb mem_avail_kb mem_total_mb mem_avail_mb
+        local mem_total_kb mem_total_mb
         mem_total_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
-        mem_avail_kb=$(awk '/^MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
         mem_total_mb=$(( mem_total_kb / 1024 ))
-        mem_avail_mb=$(( mem_avail_kb / 1024 ))
-        if [ "$mem_avail_mb" -gt 0 ] && [ "$mem_total_mb" -gt 0 ]; then
-            local cap_high_avail=$(( mem_avail_mb * 72 / 100 ))
-            local cap_high_total=$(( mem_total_mb * 55 / 100 ))
-            mem_high_mb="$cap_high_avail"
-            if [ "$cap_high_total" -lt "$mem_high_mb" ]; then mem_high_mb="$cap_high_total"; fi
-            if [ "$mem_high_mb" -lt 1800 ]; then mem_high_mb=1800; fi
-
-            local cap_max_avail=$(( mem_avail_mb * 90 / 100 ))
-            local cap_max_total=$(( mem_total_mb * 72 / 100 ))
-            mem_max_mb="$cap_max_avail"
-            if [ "$cap_max_total" -lt "$mem_max_mb" ]; then mem_max_mb="$cap_max_total"; fi
-            if [ "$mem_max_mb" -lt $(( mem_high_mb + 640 )) ]; then
-                mem_max_mb=$(( mem_high_mb + 640 ))
+        if [ "$mem_total_mb" -gt 0 ]; then
+            # Reserve >= 2 GiB (or 15% of physical RAM) for desktop/IDE headroom while giving
+            # rustc enough headroom (>= 6.5 GiB on 8+ GiB hosts) so systemd-oomd never kills it.
+            local cap_max_pct=$(( mem_total_mb * 85 / 100 ))
+            local cap_max_reserve=$(( mem_total_mb - 2048 ))
+            mem_max_mb="$cap_max_pct"
+            if [ "$cap_max_reserve" -gt "$mem_max_mb" ]; then mem_max_mb="$cap_max_reserve"; fi
+            if [ "$mem_max_mb" -lt 6656 ] && [ "$mem_total_mb" -ge 8192 ]; then
+                mem_max_mb=6656
+            fi
+            mem_high_mb=$(( mem_max_mb - 1024 ))
+            if [ "$mem_high_mb" -lt 5632 ]; then
+                mem_high_mb=5632
             fi
         fi
 
-        if command -v systemd-run >/dev/null 2>&1 \
-            && systemd-run --user --scope --quiet -p "MemoryHigh=${mem_high_mb}M" true >/dev/null 2>&1; then
+        if [ "$mem_total_mb" -ge 8192 ] \
+            && command -v systemd-run >/dev/null 2>&1 \
+            && systemd-run --user --scope --quiet \
+                -p "MemoryHigh=${mem_high_mb}M" \
+                -p "MemoryMax=${mem_max_mb}M" \
+                -p "ManagedOOMMemoryPressure=auto" \
+                -p "CPUQuota=${cpu_quota_pct}%" \
+                true >/dev/null 2>&1; then
             use_cgroup_guard=true
             guard_badge="nice -n 19 • cgroup <=${mem_max_mb}MiB • CPU ${cpu_quota_pct}%"
         fi
@@ -364,7 +369,7 @@ run_cargo_pretty_build() {
                 local fin_start="${finished_entry#*|}"
                 format_dur_ms $(( NOW_MS - fin_start ))
                 done_crates=("${fin_name}|${FMT_DUR}" "${done_crates[@]:0:5}")
-                unset 'active_crates[finished_idx]'
+                active_crates=("${active_crates[@]:0:$finished_idx}")
             fi
 
             if [ "$c_name" = "$project_name" ]; then
@@ -418,6 +423,7 @@ run_cargo_pretty_build() {
         wrap_cmd+=(systemd-run --user --scope --quiet \
             -p "MemoryHigh=${mem_high_mb}M" \
             -p "MemoryMax=${mem_max_mb}M" \
+            -p "ManagedOOMMemoryPressure=auto" \
             -p "CPUQuota=${cpu_quota_pct}%")
     fi
     if command -v ionice >/dev/null 2>&1; then
@@ -622,8 +628,8 @@ run_cargo_pretty_build() {
         echo -e "  ${RED}${BOLD}✗ ${project_name} build failed after ${total_sec}${RESET}"
         echo -e "    ${MUTED}libs compiled ${RESET} ${CYAN}${libs_compiled}${RESET}"
         echo -e "    ${MUTED}peak build ram${RESET} ${CYAN}${peak_ram_str}${RESET}"
-        if [ "$exit_code" -eq 137 ]; then
-            echo -e "    ${YELLOW}Hint: build hit memory ceiling (${mem_max_mb} MiB) to protect your desktop. Close heavy apps or pass --no-mem-limit.${RESET}"
+        if [ "$exit_code" -eq 137 ] || grep -qE 'signal: 9|SIGKILL|oom-kill' "$log_file" 2>/dev/null; then
+            echo -e "    ${YELLOW}Hint: rustc was killed by OOM guard (${mem_max_mb} MiB ceiling). Close heavy apps or rerun with: bash localupdate.sh --no-mem-limit${RESET}"
         fi
         echo ""
         grep -v -E '^[[:space:]]*(Compiling|Checking|Fresh|Dirty|Running `|Downloading|Downloaded|Locking|Updating) ' "$log_file" >"$diag_file" || true
@@ -776,7 +782,7 @@ if [ -f "$MINIDOCTOR_SOURCE_BIN" ]; then
 fi
 
 "$TARGET_BIN" stack list --json-stream >/dev/null 2>&1 || true
-STACK_DB_COUNT=$(ls -1 "$CONFIG_DIR/stacks/"*.json 2>/dev/null | wc -l || echo 0)
+STACK_DB_COUNT=$(find "$CONFIG_DIR/stacks" -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
 echo -e "    ${MUTED}stack db      ${RESET} ${GREEN}${STACK_DB_COUNT} templates (${CONFIG_DIR}/stacks)${RESET}"
 
 # 5. Storage Optimization & Cache Cleanup
@@ -799,7 +805,7 @@ else
 fi
 
 # 5. Verify Installed Version and Configuration Integrity
-VER_STR=$("$TARGET_BIN" --version 2>/dev/null | grep -m1 'minicode v' | sed -E 's/^[•[:space:]]*//' || echo "minicode")
+VER_STR=$("$TARGET_BIN" --version 2>/dev/null | grep -oim1 'minicode v[0-9][^[:space:]]*' || echo "minicode v${PKG_VERSION}")
 echo -e "    ${MUTED}version       ${RESET} ${PURPLE}${BOLD}${VER_STR}${RESET}"
 echo -e "  ${BORDER}────────────────────────────────────────${RESET}"
 echo -e "  ${GREEN}${BOLD}✨ minicode is up to date and ready to use globally!${RESET}\n"
