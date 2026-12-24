@@ -39,7 +39,8 @@ pub enum LoopIntervention {
     },
 }
 
-/// Tracks edit→verify failure cycles within a single turn using 64-bit SimHash error clustering.
+/// Tracks edit→verify failure cycles (SimHash), $k$-cycle oscillation ($k \in 1..=4$),
+/// degenerate marathon-thinking repetition, and Agent-R `lowest_clean_ancestor` turn index.
 #[derive(Debug, Clone, Default)]
 pub struct EditTestLoopGuard {
     edited_since_last_check: bool,
@@ -47,6 +48,12 @@ pub struct EditTestLoopGuard {
     last_error_simhash: Option<u64>,
     consecutive_same_error_cycles: usize,
     interventions_emitted: usize,
+    /// Rolling tool+outcome signature window for $k$-cycle oscillation detection ($k \in 1..=4$).
+    recent_action_hashes: Vec<u64>,
+    /// Last message index observed in a clean/verified state (Agent-R `lowest_clean_ancestor`).
+    lowest_clean_ancestor_idx: Option<usize>,
+    /// Total degenerate marathon-thinking blobs offloaded into `CcrCache`.
+    offloaded_thought_blobs: usize,
 }
 
 impl EditTestLoopGuard {
@@ -61,6 +68,112 @@ impl EditTestLoopGuard {
         self.last_error_simhash = None;
         self.consecutive_same_error_cycles = 0;
         self.interventions_emitted = 0;
+        self.recent_action_hashes.clear();
+        self.lowest_clean_ancestor_idx = None;
+    }
+
+    /// Marks `msg_idx` as the latest verified/clean conversation ancestor (Agent-R recovery anchor).
+    pub fn record_clean_ancestor(&mut self, msg_idx: usize) {
+        self.lowest_clean_ancestor_idx = Some(msg_idx);
+    }
+
+    #[must_use]
+    pub fn lowest_clean_ancestor(&self) -> Option<usize> {
+        self.lowest_clean_ancestor_idx
+    }
+
+    #[must_use]
+    pub fn offloaded_thought_blobs(&self) -> usize {
+        self.offloaded_thought_blobs
+    }
+
+    /// Tier 2 ($k$-cycle $k \in 1..=4$ oscillation detector): records a tool signature and returns
+    /// `Some(period_k)` if the exact sequence of length `k` just repeated consecutively 2+ times
+    /// (catching oscillating A→B→A→B or A→B→C→A→B→C failure loops).
+    pub fn observe_action_cycle(
+        &mut self,
+        tool_name: &str,
+        args: &serde_json::Value,
+        success: bool,
+    ) -> Option<usize> {
+        let arg_str = serde_json::to_string(args).unwrap_or_default();
+        let sig_str = format!("{tool_name}|{}|{arg_str}", u8::from(success));
+        let h = tool_lattice::crypto::fnv1a_64(sig_str.as_bytes());
+        self.recent_action_hashes.push(h);
+        if self.recent_action_hashes.len() > 24 {
+            self.recent_action_hashes.remove(0);
+        }
+        let len = self.recent_action_hashes.len();
+        for k in 1..=4 {
+            let needed = if k == 1 { 3 } else { k * 2 };
+            if len >= needed {
+                let tail = &self.recent_action_hashes[len - k..];
+                let prev = &self.recent_action_hashes[len - 2 * k..len - k];
+                let repeated = tail == prev
+                    && (k > 1
+                        || self.recent_action_hashes[len - 3]
+                            == self.recent_action_hashes[len - 1]);
+                if repeated && !success {
+                    return Some(k);
+                }
+            }
+        }
+        None
+    }
+
+    /// Tier 3 (Degenerate Marathon-Thinking Offload): detects repetitive looping `<thought>` /
+    /// reasoning streams via 5-word rolling n-gram repetition density (`dup_ratio >= 0.45` over
+    /// `>= 1,600` chars) and losslessly offloads the degenerate blob into `CcrCache`.
+    pub fn offload_degenerate_thinking(&mut self, thought: &str) -> Option<(String, usize)> {
+        if thought.len() < 1_600 {
+            return None;
+        }
+        let words: Vec<&str> = thought.split_whitespace().collect();
+        if words.len() < 80 {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::with_capacity(words.len());
+        let mut total_windows = 0usize;
+        let mut dup_windows = 0usize;
+        for win in words.windows(5) {
+            total_windows += 1;
+            let mut h: u64 = 0xcbf29ce484222325;
+            for w in win {
+                for &b in w.as_bytes() {
+                    h ^= b.to_ascii_lowercase() as u64;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+                h ^= 0x20;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            if !seen.insert(h) {
+                dup_windows += 1;
+            }
+        }
+        if total_windows == 0 || dup_windows * 100 < total_windows * 45 {
+            return None;
+        }
+        let ccr_id = crate::context::budget::ccr_cache::CcrCache::store(thought);
+        let head: String = thought.chars().take(240).collect();
+        let tail_start = thought
+            .char_indices()
+            .rev()
+            .nth(180)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let tail = &thought[tail_start..];
+        let compact = format!(
+            "{head}\n[DEGENERATE_THOUGHT_OFFLOADED ccr_id={ccr_id} dup_ratio={}% orig_bytes={}]\n{tail}",
+            (dup_windows * 100) / total_windows,
+            thought.len()
+        );
+        let saved = thought.len().saturating_sub(compact.len());
+        if saved >= 400 {
+            self.offloaded_thought_blobs = self.offloaded_thought_blobs.saturating_add(1);
+            Some((compact, saved))
+        } else {
+            None
+        }
     }
 
     #[must_use]
@@ -514,5 +627,38 @@ error: script \"lint\" exited with code 1
             excerpt.contains("react-refresh/only-export-components"),
             "must select actual ESLint rule line over generic bun exit wrapper, got: {excerpt}"
         );
+    }
+
+    #[test]
+    fn test_tier2_k_cycle_and_tier3_degenerate_thinking_offload() {
+        let mut guard = EditTestLoopGuard::new();
+        guard.record_clean_ancestor(4);
+        assert_eq!(guard.lowest_clean_ancestor(), Some(4));
+
+        assert_eq!(
+            guard.observe_action_cycle("exec_cmd", &json!({"cmd": "a"}), false),
+            None
+        );
+        assert_eq!(
+            guard.observe_action_cycle("exec_cmd", &json!({"cmd": "b"}), false),
+            None
+        );
+        assert_eq!(
+            guard.observe_action_cycle("exec_cmd", &json!({"cmd": "a"}), false),
+            None
+        );
+        assert_eq!(
+            guard.observe_action_cycle("exec_cmd", &json!({"cmd": "b"}), false),
+            Some(2)
+        );
+
+        let looping =
+            "Wait let me reconsider the borrow checker lifetime again carefully. ".repeat(40);
+        let (offloaded, saved) = guard
+            .offload_degenerate_thinking(&looping)
+            .expect("degenerate thought must offload");
+        assert!(saved > 1_000);
+        assert!(offloaded.contains("[DEGENERATE_THOUGHT_OFFLOADED"));
+        assert_eq!(guard.offloaded_thought_blobs(), 1);
     }
 }

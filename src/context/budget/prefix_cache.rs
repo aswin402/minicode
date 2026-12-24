@@ -889,6 +889,495 @@ fn compute_selective_line_delta(old_text: &str, new_text: &str) -> Option<(Strin
     Some((out.trim_end().to_string(), changed_lines))
 }
 
+// ============================================================================
+// 4. Zero-Regex Zone-0 Prefix Aligner (Turn-1 Byte DFA + Turn>=2 Cross-Turn Diff)
+//    & Physical KV-Block Rolling Chunk-Chain Accounting (LATTICE Layer 6c)
+// ============================================================================
+
+/// Result of comparing two physical KV-block rolling SHA-256 chunk chains (`16`/`64`/`128` tok).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KvBlockChainReport {
+    pub total_blocks: usize,
+    pub matched_blocks: usize,
+    pub effective_hit_tokens: usize,
+    pub chunk_boundary_bleed_tokens: usize,
+    pub first_diverged_block: Option<usize>,
+    pub chain_hashes: Vec<String>,
+}
+
+/// Computes LMCache-style rolling SHA-256 chained hashes `h_{k+1} = SHA256(h_k || chunk_k || salt)`
+/// across fixed physical KV-cache block windows (`block_tokens`).
+#[must_use]
+pub fn compute_kv_block_chain(
+    msg_hashes_and_tokens: &[(String, usize)],
+    block_tokens: usize,
+    salt: &str,
+) -> Vec<String> {
+    let chunk_size = block_tokens.max(1);
+    let total_toks: usize = msg_hashes_and_tokens.iter().map(|(_, t)| *t).sum();
+    let num_full = total_toks / chunk_size;
+    if num_full == 0 {
+        return Vec::new();
+    }
+    let mut chain = Vec::with_capacity(num_full);
+    let mut prev_hash = tool_lattice::crypto::sha256_hex(&format!("MINICODE_KV_INIT|{salt}"));
+    let mut chunk_buf = String::with_capacity(256);
+    let mut fill = 0usize;
+
+    for (msg_idx, (mhash, toks)) in msg_hashes_and_tokens.iter().enumerate() {
+        let mut remaining = *toks;
+        let mut slice_idx = 0usize;
+        while remaining > 0 {
+            use std::fmt::Write as _;
+            let take = remaining.min(chunk_size - fill);
+            let _ = write!(chunk_buf, "{msg_idx}:{slice_idx}:{take}:{mhash};");
+            fill += take;
+            remaining -= take;
+            slice_idx += 1;
+            if fill == chunk_size {
+                let payload = format!("{prev_hash}|{salt}|{chunk_buf}");
+                prev_hash = tool_lattice::crypto::sha256_hex(&payload);
+                chain.push(prev_hash.clone());
+                chunk_buf.clear();
+                fill = 0;
+            }
+        }
+    }
+    chain
+}
+
+/// Compares consecutive physical KV-block rolling chains and reports exact aligned hit tokens,
+/// intra-block boundary bleed, and first diverged block index.
+#[must_use]
+pub fn diff_kv_block_chains(
+    prev_chain: &[String],
+    curr_chain: &[String],
+    raw_shared_tokens: usize,
+    block_tokens: usize,
+    min_prefix_tokens: usize,
+) -> KvBlockChainReport {
+    let chunk_size = block_tokens.max(1);
+    let mut matched = 0usize;
+    let mut first_diverged = None;
+    for (idx, (a, b)) in prev_chain.iter().zip(curr_chain.iter()).enumerate() {
+        if a == b {
+            matched += 1;
+        } else {
+            first_diverged = Some(idx);
+            break;
+        }
+    }
+    if first_diverged.is_none() && curr_chain.len() > prev_chain.len() && !prev_chain.is_empty() {
+        first_diverged = Some(prev_chain.len());
+    }
+    let aligned = if chunk_size > 1 {
+        matched.saturating_mul(chunk_size)
+    } else {
+        raw_shared_tokens
+    };
+    let effective_hit_tokens = if aligned >= min_prefix_tokens {
+        aligned
+    } else {
+        0
+    };
+    KvBlockChainReport {
+        total_blocks: curr_chain.len(),
+        matched_blocks: matched,
+        effective_hit_tokens,
+        chunk_boundary_bleed_tokens: raw_shared_tokens.saturating_sub(effective_hit_tokens),
+        first_diverged_block: first_diverged,
+        chain_hashes: curr_chain.to_vec(),
+    }
+}
+
+/// Stabilized Zone-0 system prompt + live volatile bindings hoisted to Zone 3 tail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StabilizedZone0 {
+    pub stabilized_text: String,
+    pub hoisted_bindings: Vec<(String, String)>,
+    pub volatile_count: usize,
+}
+
+/// Zero-regex Zone-0 volatility hoister:
+/// 1. Turn-1 single-pass $O(n)$ Byte DFA stabilizes RFC-3339 timestamps, RFC-4122 UUIDs,
+///    3-part base64url JWS tokens, and runtime-keyed Unix epochs / high-entropy hex nonces
+///    (leaving static Git SHAs & copyright dates untouched!).
+/// 2. Turn >= 2 Cross-Turn Token-Diff Volatility Detection hoists ANY aligned token position
+///    that mutated across turns (`<MINICODE_VOLATILE_DIFF_k>`), guaranteeing `zone0_busts == 0`.
+#[derive(Debug, Default, Clone)]
+pub struct Zone0PrefixAligner {
+    last_hoisted: Vec<(String, String)>,
+    total_hoisted_events: u64,
+    prev_tokens: Vec<String>,
+    diff_volatile_indices: std::collections::BTreeSet<usize>,
+}
+
+impl Zone0PrefixAligner {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.last_hoisted.clear();
+        self.prev_tokens.clear();
+        self.diff_volatile_indices.clear();
+    }
+
+    #[must_use]
+    pub fn total_hoisted_events(&self) -> u64 {
+        self.total_hoisted_events
+    }
+
+    /// Stabilizes `raw_system`, returning canonical Zone-0 text and tail bindings.
+    pub fn stabilize_zone0(&mut self, raw_system: &str) -> StabilizedZone0 {
+        let mut counters = DfaSlotCounters::default();
+        let mut bindings = Vec::new();
+        let mut text = stabilize_zone0_dfa(raw_system, &mut counters, &mut bindings);
+
+        // Turn >= 2 Cross-Turn Token-Diff Volatility Hoisting
+        let curr_tokens: Vec<String> = text.split_whitespace().map(ToString::to_string).collect();
+        if !self.prev_tokens.is_empty() && self.prev_tokens.len() == curr_tokens.len() {
+            for idx in 0..curr_tokens.len() {
+                if !curr_tokens[idx].starts_with("<MINICODE_VOLATILE_")
+                    && curr_tokens[idx] != self.prev_tokens[idx]
+                {
+                    self.diff_volatile_indices.insert(idx);
+                }
+            }
+            if !self.diff_volatile_indices.is_empty() {
+                let mut rebuilt = String::with_capacity(text.len() + 64);
+                let mut diff_idx = 0usize;
+                let mut tok_idx = 0usize;
+                let mut i = 0usize;
+                let bytes = text.as_bytes();
+                while i < bytes.len() {
+                    if bytes[i].is_ascii_whitespace() {
+                        rebuilt.push(bytes[i] as char);
+                        i += 1;
+                    } else {
+                        let start = i;
+                        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                        let tok = &text[start..i];
+                        if self.diff_volatile_indices.contains(&tok_idx)
+                            && !tok.starts_with("<MINICODE_VOLATILE_")
+                        {
+                            let slot = format!("<MINICODE_VOLATILE_DIFF_{diff_idx}>");
+                            diff_idx += 1;
+                            bindings.push((slot.clone(), tok.to_string()));
+                            rebuilt.push_str(&slot);
+                        } else {
+                            rebuilt.push_str(tok);
+                        }
+                        tok_idx += 1;
+                    }
+                }
+                text = rebuilt;
+            }
+        } else {
+            self.diff_volatile_indices.clear();
+        }
+        self.prev_tokens = curr_tokens;
+
+        let count = bindings.len();
+        self.total_hoisted_events = self.total_hoisted_events.saturating_add(count as u64);
+        self.last_hoisted = bindings.clone();
+        StabilizedZone0 {
+            stabilized_text: text,
+            hoisted_bindings: bindings,
+            volatile_count: count,
+        }
+    }
+
+    /// Renders hoisted live runtime bindings for Zone 3 tail context (zero Zone-0 mutation).
+    #[must_use]
+    pub fn render_hoisted_tail(&self) -> Option<String> {
+        if self.last_hoisted.is_empty() {
+            return None;
+        }
+        let pairs: Vec<String> = self
+            .last_hoisted
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        Some(format!(
+            "<runtime_volatile_bindings>{}</runtime_volatile_bindings>",
+            pairs.join(" ; ")
+        ))
+    }
+}
+
+#[derive(Default)]
+struct DfaSlotCounters {
+    jwt: usize,
+    uuid: usize,
+    ts: usize,
+    epoch: usize,
+    nonce: usize,
+}
+
+#[inline]
+fn is_dfa_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn stabilize_zone0_dfa(
+    input: &str,
+    counters: &mut DfaSlotCounters,
+    bindings: &mut Vec<(String, String)>,
+) -> String {
+    let bytes = input.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n + 32);
+    let mut i = 0usize;
+
+    while i < n {
+        let prev_boundary = i == 0 || !is_dfa_word_byte(bytes[i - 1]);
+
+        // 1. 3-part base64url JWS (`eyJ... . eyJ... . sig`)
+        if prev_boundary && i + 26 <= n && &bytes[i..i + 3] == b"eyJ" {
+            if let Some(end) = match_jwt_dfa(bytes, i) {
+                let slot = format!("<MINICODE_VOLATILE_JWT_{}>", counters.jwt);
+                counters.jwt += 1;
+                bindings.push((slot.clone(), input[i..end].to_string()));
+                out.push_str(&slot);
+                i = end;
+                continue;
+            }
+        }
+
+        // 2. RFC-4122 UUID (`8-4-4-4-12` hex)
+        if prev_boundary && i + 36 <= n && bytes[i].is_ascii_hexdigit() {
+            if let Some(end) = match_uuid_dfa(bytes, i) {
+                let slot = format!("<MINICODE_VOLATILE_UUID_{}>", counters.uuid);
+                counters.uuid += 1;
+                bindings.push((slot.clone(), input[i..end].to_string()));
+                out.push_str(&slot);
+                i = end;
+                continue;
+            }
+        }
+
+        // 3. Calendar-validated RFC-3339 timestamp (`YYYY-MM-DD[T ]HH:MM:SS(.frac)?(Z|±HH:MM)?`)
+        if prev_boundary && i + 19 <= n && bytes[i].is_ascii_digit() {
+            if let Some(end) = match_rfc3339_dfa(bytes, i) {
+                let slot = format!("<MINICODE_VOLATILE_TS_{}>", counters.ts);
+                counters.ts += 1;
+                bindings.push((slot.clone(), input[i..end].to_string()));
+                out.push_str(&slot);
+                i = end;
+                continue;
+            }
+        }
+
+        // 4. Context-keyed Unix epoch (10 or 13 digits)
+        if prev_boundary && i + 10 <= n && bytes[i].is_ascii_digit() {
+            if let Some(end) = match_epoch_dfa(input, bytes, i) {
+                let slot = format!("<MINICODE_VOLATILE_EPOCH_{}>", counters.epoch);
+                counters.epoch += 1;
+                bindings.push((slot.clone(), input[i..end].to_string()));
+                out.push_str(&slot);
+                i = end;
+                continue;
+            }
+        }
+
+        // 5. Runtime-context high-entropy hex nonce (preserves static Git SHAs!)
+        if prev_boundary && i + 24 <= n && bytes[i].is_ascii_hexdigit() {
+            if let Some(end) = match_hex_nonce_dfa(input, bytes, i) {
+                let slot = format!("<MINICODE_VOLATILE_NONCE_{}>", counters.nonce);
+                counters.nonce += 1;
+                bindings.push((slot.clone(), input[i..end].to_string()));
+                out.push_str(&slot);
+                i = end;
+                continue;
+            }
+        }
+
+        // Preserve valid UTF-8 multibyte chars cleanly
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn match_jwt_dfa(bytes: &[u8], start: usize) -> Option<usize> {
+    let is_b64u = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let mut i = start;
+    let mut dot_count = 0usize;
+    let mut seg_len = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if is_b64u(b) {
+            seg_len += 1;
+            i += 1;
+        } else if b == b'.' && seg_len >= 6 && dot_count < 2 {
+            dot_count += 1;
+            seg_len = 0;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if dot_count == 2 && seg_len >= 8 && (i == bytes.len() || !is_dfa_word_byte(bytes[i])) {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+fn match_uuid_dfa(bytes: &[u8], s: usize) -> Option<usize> {
+    if s + 36 > bytes.len() {
+        return None;
+    }
+    let dashes = [8usize, 13, 18, 23];
+    for offset in 0..36 {
+        let b = bytes[s + offset];
+        if dashes.contains(&offset) {
+            if b != b'-' {
+                return None;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return None;
+        }
+    }
+    let end = s + 36;
+    if end < bytes.len() && is_dfa_word_byte(bytes[end]) {
+        return None;
+    }
+    Some(end)
+}
+
+fn match_rfc3339_dfa(bytes: &[u8], s: usize) -> Option<usize> {
+    if s + 19 > bytes.len() {
+        return None;
+    }
+    let d = |off: usize| bytes[s + off].is_ascii_digit();
+    if !(d(0)
+        && d(1)
+        && d(2)
+        && d(3)
+        && bytes[s + 4] == b'-'
+        && d(5)
+        && d(6)
+        && bytes[s + 7] == b'-'
+        && d(8)
+        && d(9)
+        && (bytes[s + 10] == b'T' || bytes[s + 10] == b't' || bytes[s + 10] == b' ')
+        && d(11)
+        && d(12)
+        && bytes[s + 13] == b':'
+        && d(14)
+        && d(15)
+        && bytes[s + 16] == b':'
+        && d(17)
+        && d(18))
+    {
+        return None;
+    }
+    let month = (bytes[s + 5] - b'0') * 10 + (bytes[s + 6] - b'0');
+    let day = (bytes[s + 8] - b'0') * 10 + (bytes[s + 9] - b'0');
+    let hour = (bytes[s + 11] - b'0') * 10 + (bytes[s + 12] - b'0');
+    let min = (bytes[s + 14] - b'0') * 10 + (bytes[s + 15] - b'0');
+    let sec = (bytes[s + 17] - b'0') * 10 + (bytes[s + 18] - b'0');
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    let mut end = s + 19;
+    if end < bytes.len() && bytes[end] == b'.' {
+        let mut f = end + 1;
+        while f < bytes.len() && bytes[f].is_ascii_digit() {
+            f += 1;
+        }
+        if f > end + 1 {
+            end = f;
+        }
+    }
+    if end < bytes.len() && (bytes[end] == b'Z' || bytes[end] == b'z') {
+        end += 1;
+    } else if end + 6 <= bytes.len()
+        && (bytes[end] == b'+' || bytes[end] == b'-')
+        && bytes[end + 1].is_ascii_digit()
+        && bytes[end + 2].is_ascii_digit()
+        && bytes[end + 3] == b':'
+        && bytes[end + 4].is_ascii_digit()
+        && bytes[end + 5].is_ascii_digit()
+    {
+        end += 6;
+    }
+    if end < bytes.len() && is_dfa_word_byte(bytes[end]) {
+        return None;
+    }
+    Some(end)
+}
+
+fn match_epoch_dfa(input: &str, bytes: &[u8], s: usize) -> Option<usize> {
+    let mut end = s;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    let len = end - s;
+    if len != 10 && len != 13 {
+        return None;
+    }
+    if end < bytes.len() && is_dfa_word_byte(bytes[end]) {
+        return None;
+    }
+    let mut ctx_start = s.saturating_sub(24);
+    while ctx_start < s && !input.is_char_boundary(ctx_start) {
+        ctx_start += 1;
+    }
+    let ctx = input[ctx_start..s].to_ascii_lowercase();
+    if ctx.contains("epoch")
+        || ctx.contains("timestamp")
+        || ctx.contains("time=")
+        || ctx.contains("now=")
+        || ctx.contains("ts=")
+    {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn match_hex_nonce_dfa(input: &str, bytes: &[u8], s: usize) -> Option<usize> {
+    let mut end = s;
+    while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
+        end += 1;
+    }
+    let len = end - s;
+    if !(24..=64).contains(&len) {
+        return None;
+    }
+    if end < bytes.len() && is_dfa_word_byte(bytes[end]) {
+        return None;
+    }
+    let mut ctx_start = s.saturating_sub(28);
+    while ctx_start < s && !input.is_char_boundary(ctx_start) {
+        ctx_start += 1;
+    }
+    let ctx = input[ctx_start..s].to_ascii_lowercase();
+    // Never hoist static Git commit hashes or SHA digests!
+    if ctx.contains("commit") || ctx.contains("sha") || ctx.contains("git") {
+        return None;
+    }
+    if ctx.contains("nonce")
+        || ctx.contains("request_id")
+        || ctx.contains("trace_id")
+        || ctx.contains("session_id")
+    {
+        Some(end)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

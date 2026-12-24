@@ -349,11 +349,67 @@ impl AgentLoop {
     pub fn prune_context(&mut self) -> Option<crate::context::auto_compact::CompactionMetrics> {
         self.kv_watermark_idx = self.kv_watermark_idx.min(self.messages.len());
 
-        // 0. Proactively strip thoughts/scratchpads from older uncached assistant turns (keeping reasoning on the 2 most recent)
-        crate::context::budget::auto_compact::AutoCompactor::strip_older_reasoning_from(
+        // 0. Tier-3 Degenerate Marathon-Thinking Offload + Ski-Rental `clear_thinking` Break-Even:
+        // Offload repetitive looping thoughts on uncached assistant turns, then evaluate provider-exact
+        // Ski-Rental break-even before stripping older historical reasoning blocks.
+        let pricing =
+            crate::context::budget::lazy_sweep::ProviderPricingProfile::from_provider_and_model(
+                &self.config.provider.default,
+                &self.config.provider.model,
+            );
+        for msg in self.messages.iter_mut().skip(self.kv_watermark_idx) {
+            if msg.role == crate::agent::types::Role::Assistant {
+                if let Some(ref thought) = msg.reasoning_content {
+                    if let Some((compact, _)) =
+                        self.economy_loop_guard.offload_degenerate_thinking(thought)
+                    {
+                        msg.reasoning_content = Some(compact);
+                    }
+                }
+            }
+        }
+        let hist_reasoning_toks: usize = self
+            .messages
+            .iter()
+            .skip(self.kv_watermark_idx)
+            .rev()
+            .skip(2)
+            .filter_map(|m| m.reasoning_content.as_deref())
+            .map(crate::context::compressor::ContextCompressor::count_tokens_fast)
+            .sum();
+        let suffix_toks: usize = self
+            .messages
+            .iter()
+            .skip(self.kv_watermark_idx)
+            .map(|m| crate::context::compressor::ContextCompressor::count_tokens_fast(&m.content))
+            .sum();
+        if crate::context::budget::lazy_sweep::evaluate_clear_thinking_breakeven(
+            &pricing,
+            hist_reasoning_toks,
+            suffix_toks,
+            6.0,
+        )
+        .should_clear_thinking
+        {
+            crate::context::budget::auto_compact::AutoCompactor::strip_older_reasoning_from(
+                &mut self.messages,
+                self.kv_watermark_idx,
+            );
+        }
+
+        // 0b. Cache-Safe Multimodal Image Tiering: offload older uncached Base64 screenshots into
+        //     CcrCache while preserving the most recent image frame verbatim at the tail (0 KV busts).
+        let media_metrics = crate::context::budget::ssa::tier_older_media_frames(
             &mut self.messages,
             self.kv_watermark_idx,
+            1,
         );
+        if media_metrics.frames_offloaded > 0 {
+            self.turn_pruned_tokens_saved.fetch_add(
+                media_metrics.bytes_reclaimed / 4,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
 
         if self.messages.len() <= CONTEXT_MIN_PRESERVED_MESSAGES {
             return None;
@@ -364,6 +420,93 @@ impl AgentLoop {
             &mut self.messages,
             self.kv_watermark_idx,
         );
+
+        // 1b. Decoupled Mark-vs-Sweep Online Ski-Rental (`LazySweep`) over SSA-killed & older dead
+        //     tool results — keeps frozen prefix immutable until accumulated rent crosses `P_buy(i*)`.
+        let (tokens_now, limit_now, util_now) = self.compactor.peek_utilization(&self.messages);
+        let protect_tail_from = self
+            .messages
+            .len()
+            .saturating_sub(CONTEXT_MIN_PRESERVED_MESSAGES.max(4));
+        let spans: Vec<crate::context::budget::lazy_sweep::SweepSpan> = self
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                let toks =
+                    crate::context::compressor::ContextCompressor::count_tokens_fast(&m.content);
+                let is_tool = m.role == crate::agent::types::Role::Tool
+                    && toks >= 140
+                    && !m.content.starts_with("[LIVE_ALIAS:")
+                    && !m.content.starts_with("[LAZY_SWEEP_STUB")
+                    && !m.content.starts_with("[LATTICE_QUARANTINED");
+                let ssa_killed = self.ssa_liveness.is_killed(idx);
+                let is_pinned_base = self.ssa_liveness.is_delta_pinned_base(idx);
+                let marked_dead = idx < protect_tail_from
+                    && !is_pinned_base
+                    && (ssa_killed || (is_tool && util_now >= 0.45));
+                crate::context::budget::lazy_sweep::SweepSpan {
+                    msg_index: idx,
+                    tokens: toks,
+                    marked_dead,
+                    ssa_killed,
+                    is_stubbable_tool: is_tool,
+                    blendable: false,
+                }
+            })
+            .collect();
+        let effective_win = ((limit_now as f64) * 0.55) as usize;
+        let usable_win = ((limit_now as f64) * 0.92) as usize;
+        let sweep_dec =
+            self.lazy_sweep
+                .evaluate(&spans, &pricing, tokens_now, effective_win, usable_win);
+        if sweep_dec.should_sweep {
+            let targets = crate::context::budget::lazy_sweep::filter_protocol_safe_sweep_targets(
+                sweep_dec.cut_index,
+                &spans,
+            );
+            let mut swept_saved = 0usize;
+            for idx in targets {
+                if let Some(msg) = self.messages.get_mut(idx) {
+                    let old_toks = crate::context::compressor::ContextCompressor::count_tokens_fast(
+                        &msg.content,
+                    );
+                    let ccr_id = crate::context::budget::ccr_cache::CcrCache::store(&msg.content);
+                    let tname = msg.tool_name.as_deref().unwrap_or("tool");
+                    let reason_tag = if self.ssa_liveness.is_killed(idx) {
+                        "superseded"
+                    } else {
+                        "offloaded"
+                    };
+                    let stub = format!(
+                        "[LAZY_SWEEP_STUB tool=\"{tname}\" status={reason_tag} orig_tok={old_toks} ccr_id={ccr_id} — call retrieve_observation(id=\"{ccr_id}\") if verbatim output is needed]"
+                    );
+                    let new_toks =
+                        crate::context::compressor::ContextCompressor::count_tokens_fast(&stub);
+                    if new_toks < old_toks {
+                        swept_saved = swept_saved.saturating_add(old_toks - new_toks);
+                        self.lazy_sweep.observe_stub_tokens(new_toks);
+                        msg.content = stub;
+                        self.ssa_liveness.mark_physically_swept(idx);
+                    }
+                }
+            }
+            if swept_saved > 0 {
+                self.kv_watermark_idx = self.kv_watermark_idx.min(sweep_dec.cut_index);
+                self.context_chunk_cache
+                    .invalidate_prefix_anchors_from(self.kv_watermark_idx);
+                self.turn_pruned_tokens_saved
+                    .fetch_add(swept_saved, std::sync::atomic::Ordering::Relaxed);
+                tracing::debug!(
+                    cut = sweep_dec.cut_index,
+                    saved_tokens = swept_saved,
+                    reason = ?sweep_dec.reason,
+                    "LazySweep Ski-Rental reclaimed dead context spans"
+                );
+            }
+        }
+        self.lazy_sweep
+            .observe_turn_feedback(self.ssa_liveness.true_page_fault_count(), util_now);
 
         // 2. Emit PreCompact strictly BEFORE compaction mutates or drops conversation tokens
         let (tokens_before_compact, _, utilization_ratio) =
@@ -856,6 +999,11 @@ impl AgentLoop {
         self.kv_watermark_idx = 0;
         self.prefix_ledger.reset();
         self.context_chunk_cache.clear_all_prefix_anchors();
+        self.zone0_aligner.reset();
+        self.lazy_sweep.reset();
+        self.ssa_liveness.clear();
+        self.engram_boilerplate.clear();
+        self.pending_asks_backstop.clear();
         self.last_provider_call_at = None;
         self.current_turn_id = 0;
         self.cumulative_tokens_used = 0;
@@ -1031,6 +1179,11 @@ impl AgentLoop {
         self.kv_watermark_idx = 0;
         self.prefix_ledger.reset();
         self.context_chunk_cache.clear_all_prefix_anchors();
+        self.zone0_aligner.reset();
+        self.lazy_sweep.reset();
+        self.ssa_liveness.clear();
+        self.engram_boilerplate.clear();
+        self.pending_asks_backstop.clear();
         self.last_provider_call_at = None;
         self.active_working_set.clear();
 

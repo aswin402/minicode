@@ -370,6 +370,128 @@ impl AgentLoop {
             }
         }
 
+        // === Zero-Regex Reverse-CAPTCHA Security Guard on Untrusted External Outputs ===
+        let canonical_tool_name = crate::tools::meta::canonical_name(&tool_call.name);
+        let is_untrusted_external = canonical_tool_name
+            .starts_with(crate::constants::MCP_TOOL_PREFIX)
+            || matches!(
+                canonical_tool_name,
+                "webfetch"
+                    | "search_web"
+                    | "web_crawl"
+                    | "recency_research"
+                    | "browser_navigate"
+                    | "browser_snapshot"
+                    | "browser_extract"
+                    | "browser_get_text"
+            );
+        if is_untrusted_external && !tool_result.output.is_empty() {
+            let sec_report =
+                crate::context::budget::trust_guard::screen_untrusted_content(&tool_result.output);
+            if sec_report.is_prompt_injection {
+                tracing::warn!(
+                    tool = %tool_call.name,
+                    signals = %sec_report.matched_signals.join(","),
+                    "Quarantined untrusted tool output via Reverse-CAPTCHA security guard"
+                );
+                tool_result.output =
+                    crate::context::budget::trust_guard::quarantine_untrusted_output(
+                        &tool_call.name,
+                        &tool_result.output,
+                        &sec_report,
+                    );
+            }
+        }
+
+        // === DeepSeek Engram Cross-Turn Static Boilerplate Offloading ===
+        let is_source_read = matches!(canonical_tool_name, "read_file" | "batch_read" | "look_at");
+        if tool_result.success
+            && !is_source_read
+            && !tool_result.output.starts_with("[LATTICE_QUARANTINED")
+        {
+            let query_terms: std::collections::HashSet<String> = user_prompt
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|w| w.len() >= 4)
+                .map(|w| w.to_ascii_lowercase())
+                .collect();
+            if let Some((rewritten, saved_bytes)) = self
+                .engram_boilerplate
+                .offload_repeating_boilerplate(turn_id, &tool_result.output, &query_terms)
+            {
+                self.turn_pruned_tokens_saved
+                    .fetch_add(saved_bytes / 4, std::sync::atomic::Ordering::Relaxed);
+                tool_result.output = rewritten;
+            }
+        }
+
+        // === Compiler-Grade SSA Liveness (`LiveAlias`, `LineSpan` Extends/Updates, FastCDC, Failure→Fix) ===
+        let predicted_msg_idx = self.messages.len();
+        if tool_result.success {
+            if is_source_read {
+                if let Some(path) = crate::tools::param::opt_path(&tool_call.arguments) {
+                    let start_l = tool_call
+                        .arguments
+                        .get("start_line")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as usize);
+                    let end_l = tool_call
+                        .arguments
+                        .get("end_line")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as usize);
+                    let span = match (start_l, end_l) {
+                        (Some(s), Some(e)) => {
+                            Some(crate::context::budget::ssa::LineSpan::new(s, e))
+                        }
+                        _ => None,
+                    };
+                    let ssa_out = self.ssa_liveness.record_read(
+                        path,
+                        &tool_result.output,
+                        span,
+                        predicted_msg_idx,
+                        turn_id,
+                    );
+                    if let Some(alias) = ssa_out.live_alias_stub {
+                        let saved_tok = tool_result.output.len().saturating_sub(alias.len()) / 4;
+                        self.turn_pruned_tokens_saved
+                            .fetch_add(saved_tok, std::sync::atomic::Ordering::Relaxed);
+                        tool_result.output = alias;
+                    } else if let Some(delta) = ssa_out.fastcdc_delta_stub {
+                        let saved_tok = tool_result.output.len().saturating_sub(delta.len()) / 4;
+                        self.turn_pruned_tokens_saved
+                            .fetch_add(saved_tok, std::sync::atomic::Ordering::Relaxed);
+                        tool_result.output = delta;
+                    }
+                }
+            } else if crate::tools::meta::is_file_mutation(canonical_tool_name) {
+                if let Some(path) = crate::tools::param::opt_path(&tool_call.arguments) {
+                    let _ = self.ssa_liveness.record_write(path, predicted_msg_idx);
+                }
+            }
+        }
+        if matches!(
+            canonical_tool_name,
+            "exec_cmd" | "sandbox_exec" | "power_verify"
+        ) {
+            let target = crate::tools::param::get_str_with_aliases(
+                &tool_call.arguments,
+                &["command", "cmd", "scope"],
+            )
+            .unwrap_or(canonical_tool_name);
+            let _ = self.ssa_liveness.record_verification_outcome(
+                target,
+                tool_result.success,
+                &tool_result.output,
+                predicted_msg_idx,
+                turn_id,
+            );
+            if tool_result.success {
+                self.economy_loop_guard
+                    .record_clean_ancestor(predicted_msg_idx);
+            }
+        }
+
         // === Smart Donut Truncator (Phase 88, 115 + Dynamic Context-Remaining Scaling) ===
         let ctx_limit = self.compactor.model_token_limit();
         tool_result.output =
@@ -469,6 +591,27 @@ impl AgentLoop {
             file_before.as_deref(),
             &self.workspace_root,
         );
+        // Tier-2 k-cycle oscillation guard (k in 1..=4) alongside Tier-1 SimHash edit→verify guard
+        if let Some(period_k) = self.economy_loop_guard.observe_action_cycle(
+            &tool_call.name,
+            &tool_call.arguments,
+            tool_result.success,
+        ) {
+            let ancestor_hint = self
+                .economy_loop_guard
+                .lowest_clean_ancestor()
+                .map(|idx| format!(" (last clean verified state: msg #{idx})"))
+                .unwrap_or_default();
+            tracing::warn!(
+                tool = %tool_call.name,
+                period_k,
+                "3-Tier LoopGuard detected repeating k-cycle failure oscillation"
+            );
+            tool_result.output.push_str(&format!(
+                "\n\n[LOOP_GUARD k={period_k}]: Repeating {period_k}-step failing action cycle detected{ancestor_hint}. Stop alternating identical failing actions; diagnose root cause or change strategy."
+            ));
+        }
+
         match self.economy_loop_guard.observe(
             &tool_call.name,
             &tool_call.arguments,

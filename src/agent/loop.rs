@@ -132,6 +132,16 @@ pub struct AgentLoop {
     /// OnlineToolAligner, Markov + Bayesian circuit breaker, IFC lattice, argument-pinned approvals,
     /// write-epoch prefetch cache, and SHA-256 hash-chained audit log).
     pub(super) tool_lattice: crate::tools::lattice::MinicodeToolLattice,
+    /// Zero-regex Zone-0 Prefix Aligner (Turn-1 Byte DFA + Turn>=2 Cross-Turn Token-Diff hoisting).
+    pub(super) zone0_aligner: crate::context::budget::prefix_cache::Zone0PrefixAligner,
+    /// Decoupled Mark-vs-Sweep Online Ski-Rental scheduler (`LazySweep`).
+    pub(super) lazy_sweep: crate::context::budget::lazy_sweep::LazySweepScheduler,
+    /// Compiler-grade SSA liveness tracker (`LineSpan` `Extends`/`Updates`, `LiveAlias`, page faults, Failure→Fix lessons).
+    pub(super) ssa_liveness: crate::context::budget::ssa::SsaLivenessTracker,
+    /// DeepSeek Engram cross-turn static boilerplate offloader.
+    pub(super) engram_boilerplate: crate::context::budget::ssa::EngramBoilerplateTable,
+    /// Zero-duplication deterministic host backstop surfacing evicted unresolved user asks in Zone 3.
+    pub(super) pending_asks_backstop: crate::context::budget::lazy_sweep::PendingUserAsksBackstop,
     /// RAII Guard registering this active agent process in the runtime registry.
     _active_guard: Option<crate::logging::ActiveSessionGuard>,
 }
@@ -283,6 +293,12 @@ impl AgentLoop {
             last_human_prompt: None,
             mutations_since_plan_progress: 0,
             tool_lattice,
+            zone0_aligner: crate::context::budget::prefix_cache::Zone0PrefixAligner::new(),
+            lazy_sweep: crate::context::budget::lazy_sweep::LazySweepScheduler::default(),
+            ssa_liveness: crate::context::budget::ssa::SsaLivenessTracker::new(),
+            engram_boilerplate: crate::context::budget::ssa::EngramBoilerplateTable::new(),
+            pending_asks_backstop: crate::context::budget::lazy_sweep::PendingUserAsksBackstop::new(
+            ),
             _active_guard: active_guard,
         }
     }
@@ -630,10 +646,14 @@ impl AgentLoop {
                     .collect_baseline_inlined_skill_names(),
             );
         }
-        let system_prompt = self
+        let raw_system_prompt = self
             .cached_static_system_prompt
             .get_or_insert_with(|| PromptBuilder::build_static_system_prompt(&ws_root, None))
             .clone();
+        let system_prompt = self
+            .zone0_aligner
+            .stabilize_zone0(&raw_system_prompt)
+            .stabilized_text;
         self.tool_lattice.verify_or_commit_plane0(&system_prompt);
 
         // Swarm Turn-Start Ingestion: Check for unread peer messages
@@ -900,6 +920,38 @@ impl AgentLoop {
         if !peer_messages_block.is_empty() {
             prompt_with_context =
                 format!("{}\n\n{}", peer_messages_block.trim(), prompt_with_context);
+        }
+
+        // LATTICE Zone-3 Tail Anchors (zero Zone-0 mutation; strictly zero-duplication):
+        // 1. Hoisted live volatile Zone-0 bindings (`<runtime_volatile_bindings>`)
+        // 2. Evicted unresolved user asks (`<pending_user_asks_backstop>`)
+        // 3. Verified Failure→Fix causal lessons (`<verified_failure_fix_lessons>`)
+        {
+            let mut lattice_tail_blocks: Vec<String> = Vec::new();
+            if let Some(hoisted) = self.zone0_aligner.render_hoisted_tail() {
+                lattice_tail_blocks.push(hoisted);
+            }
+            if prompt_signal.has_substantive_goal_intent() {
+                let live_texts: Vec<&str> =
+                    self.messages.iter().map(|m| m.content.as_str()).collect();
+                if let Some(backstop) = self
+                    .pending_asks_backstop
+                    .render_evicted_backstop(&live_texts)
+                {
+                    lattice_tail_blocks.push(backstop);
+                }
+                if let Some(lessons) = self.ssa_liveness.format_resolved_lessons_block() {
+                    lattice_tail_blocks.push(lessons);
+                }
+                self.pending_asks_backstop.record_ask(turn_id, user_prompt);
+            }
+            if !lattice_tail_blocks.is_empty() {
+                prompt_with_context = format!(
+                    "{}\n\n{}",
+                    lattice_tail_blocks.join("\n"),
+                    prompt_with_context
+                );
+            }
         }
 
         let matched_directive = crate::agent::boulder::BoulderState::match_directive(user_prompt);

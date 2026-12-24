@@ -5,6 +5,23 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.7] — 2026-12-24
+
+### Pure-Rust LATTICE Context Management Engine: Decoupled `LazySweep` Ski-Rental, Zero-Regex Zone-0 Prefix Aligner, SSA `LiveAlias`/FastCDC/Engram/`MediaFrame` Tiering, Reverse-CAPTCHA Security & Context Benchmark Arena
+
+#### ⚡ Decoupled `LazySweep` Ski-Rental, `clear_thinking` Break-Even & Zero-Duplication Host Backstops (`src/context/budget/lazy_sweep.rs`, `src/agent/loop_impl/session_state.rs`)
+- Added pure-Rust `ProviderPricingProfile` (Anthropic, OpenAI, DeepSeek, 50:1 Flash, Gemini, MiniMax `MFlashKV` 2-tier HBM+NVMe SSD, Qwen Hybrid Gated-DeltaNet, Uncached Local) and `LazySweepScheduler`, replacing rigid mid-prefix mutation with Online Ski-Rental break-even over physical KV blocks, quartic Context Rot (`Φ(u)`), and quadratic stale Context-Clash severity.
+- Added exact Ski-Rental `evaluate_clear_thinking_breakeven`, zero-duplication Zone-3 `PendingUserAsksBackstop`, and zero-LLM `MarkovianStateCapsule` for long-horizon clean-slate resets.
+
+#### 🔒 Zero-Regex `Zone0PrefixAligner`, SSA `LiveAlias`, FastCDC-2020, Engram Boilerplate & `MediaFrame` Tiering (`src/context/budget/{prefix_cache,ssa}.rs`, `src/agent/{loop.rs,loop_impl/tool_finalize.rs}`)
+- Extended `prefix_cache.rs` with zero-regex `Zone0PrefixAligner` (Turn-1 single-pass $O(n)$ Byte DFA for RFC-3339 timestamps, UUIDs, JWS, epochs & runtime nonces leaving static Git SHAs untouched + Turn ≥ 2 cross-turn token-diff volatility hoisting) and physical KV-block rolling SHA-256 chain accounting (`compute_kv_block_chain` / `diff_kv_block_chains`).
+- Added compiler-grade `SsaLivenessTracker` (`LineSpan` interval `Extends` vs `Updates`, KV-preserving `LiveAlias` with dependent invalidation, true controller `PageFaultKind` discrimination, and deterministic Failure→Fix `ResolvedLesson` distillation), newline-aligned `fastcdc_delta_alias` (with `delta_pinned_bases` safety), `EngramBoilerplateTable` cross-turn static banner offloading, and zero-KV-bust `MediaFrameTierer` + `tier_older_media_frames`.
+
+#### 🛡️ Reverse-CAPTCHA Unicode/Homoglyph/Base64 Guard, 3-Tier Loop Guard & `--release` Context Benchmark Arena (`src/context/budget/{trust_guard.rs,economy/loop_guard.rs}`, `tests/benchmark_context_management.rs`, `Justfile`)
+- Added zero-regex `trust_guard.rs` stripping invisible Unicode Tags (`U+E0000`), Variation Selectors Supplement, Bidi overrides (`U+202E`), and zero-width splitters, folding UTS #39 Cyrillic/Greek/Fullwidth/Math homoglyphs, decoding case-preserving Base64 smuggling, and running an $O(n)$ token-class prompt-injection automaton + 2-stage Shannon-entropy secret scanner over untrusted web/MCP outputs.
+- Upgraded `EditTestLoopGuard` with Tier-2 $k$-cycle oscillation detection ($k \in 1..=4$), Tier-3 degenerate marathon-thinking offload into `CcrCache`, and Agent-R `lowest_clean_ancestor` tracking.
+- Added the 10-workload × 4-strategy Context Management Benchmark Arena (`just bench-context`): in `--release`, **`Minicode + LATTICE Context`** runs at **`333 µs` (`0.33 ms`) p95** (faster than `KeepAll`'s `351 µs` & `Fixed80%`'s `399 µs`) with **-71.6% API cost** (`$1.6956 → $0.4818`), **-75.0% mean tokens** (`19,290 → 4,831`), **-99.5% Context Rot** (`1.661 → 0.009`), **72.1% KVHit%** (beating `KeepAll`/`Fixed80%`'s `68.0%`), **100.0% recall**, **0 crashes**, and **8/8 security invariants**.
+
 ## [0.7.6] — 2026-12-24
 
 ### Round 3 Tool-System Performance, Core Schema Diet, `ToolFilterMode::Goldilocks`, Live MCP/IFC/Plane-0 Wiring & `--release` Benchmark Suite

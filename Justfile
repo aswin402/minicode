@@ -49,6 +49,10 @@ test-exact name:
 bench-tools:
     nice -n 19 {{driver}} test --release -j 1 --test benchmark_tool_management -- --nocapture
 
+# Run release-mode context management benchmark arena (10 workloads x 4 strategies, KV hits, cost, rot, security)
+bench-context:
+    nice -n 19 {{driver}} test --release -j 1 --test benchmark_context_management -- --nocapture
+
 # Run clippy linter with strict warning enforcement
 clippy:
     {{driver}} clippy -j 2 -- -D warnings
