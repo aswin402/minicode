@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::agent::provider::ToolSchema;
 use crate::agent::subagent::types::SubagentRole;
@@ -611,6 +611,11 @@ pub struct MinicodeToolLattice {
     last_working_set: BTreeSet<String>,
     mcp_id_map: HashMap<String, String>,
     dirty_learned_state: bool,
+    selection_epoch: u64,
+    selection_cache: RwLock<HashMap<u64, GoldilocksSelection>>,
+    registered_secret_literals: Vec<String>,
+    plane0_commitment: Option<String>,
+    plane0_drift_count: usize,
 }
 
 impl MinicodeToolLattice {
@@ -674,11 +679,41 @@ impl MinicodeToolLattice {
             last_working_set: BTreeSet::new(),
             mcp_id_map: HashMap::new(),
             dirty_learned_state: false,
+            selection_epoch: 0,
+            selection_cache: RwLock::new(HashMap::with_capacity(16)),
+            registered_secret_literals: Vec::new(),
+            plane0_commitment: None,
+            plane0_drift_count: 0,
         }
     }
 
+    fn bump_selection_epoch(&mut self) {
+        self.selection_epoch = self.selection_epoch.wrapping_add(1);
+        if let Ok(mut guard) = self.selection_cache.write() {
+            guard.clear();
+        }
+    }
+
+    fn selection_cache_key(&self, query: &str, max_tools: usize, ctx_tokens: usize) -> u64 {
+        let mut h = tool_lattice::crypto::fnv1a_64(query.as_bytes());
+        for word in [
+            max_tools as u64,
+            ctx_tokens as u64,
+            self.selection_epoch,
+            self.mcp_id_map.len() as u64,
+        ] {
+            for b in word.to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        h
+    }
+
     /// Synchronizes connected MCP tools into the lattice registry (through `MCP-Guard` + ETDI SHA-256).
+    /// Rebuilds the hybrid 256-D index only when new MCP tools are actually registered.
     pub fn sync_mcp_tools(&mut self, mcp_tools_by_server: &HashMap<String, Vec<ToolSchema>>) {
+        let mut added = 0usize;
         for (server, tools) in mcp_tools_by_server {
             for schema in tools {
                 if self.mcp_id_map.values().any(|v| v == &schema.name) {
@@ -704,6 +739,7 @@ impl MinicodeToolLattice {
                     Ok(hash) => {
                         self.mcp_id_map
                             .insert(lattice_id.clone(), schema.name.clone());
+                        added += 1;
                         self.audit_log.record(AuditEventKind::ToolRegistered {
                             tool_id: lattice_id,
                             content_hash: hash,
@@ -718,6 +754,10 @@ impl MinicodeToolLattice {
                     }
                 }
             }
+        }
+        if added > 0 {
+            self.engine.rebuild_index();
+            self.bump_selection_epoch();
         }
     }
 
@@ -757,6 +797,12 @@ impl MinicodeToolLattice {
     ) -> GoldilocksSelection {
         if query.trim().is_empty() || max_tools == 0 {
             return GoldilocksSelection::default();
+        }
+        let cache_key = self.selection_cache_key(query, max_tools, context_window_tokens);
+        if let Ok(guard) = self.selection_cache.read() {
+            if let Some(hit) = guard.get(&cache_key) {
+                return hit.clone();
+            }
         }
         // Zero-energy conversational greetings & meta queries keep exact core surface (0 sprawl).
         let sig =
@@ -856,13 +902,20 @@ impl MinicodeToolLattice {
             Vec::new()
         };
 
-        GoldilocksSelection {
+        let selection = GoldilocksSelection {
             selected_tools,
             ready_tools,
             locked_goal_count: frontier.locked_goal_ids.len(),
             execution_chains,
             circuit_broken_tools,
+        };
+        if let Ok(mut guard) = self.selection_cache.write() {
+            if guard.len() >= 64 {
+                guard.clear();
+            }
+            guard.insert(cache_key, selection.clone());
         }
+        selection
     }
 
     /// Runs `GoldilocksOptimizer` + 256-D `SemanticConceptEmbedder` + `OnlineToolAligner` +
@@ -1009,6 +1062,8 @@ impl MinicodeToolLattice {
             kv_cache_hit: true,
         });
 
+        self.bump_selection_epoch();
+
         GoldilocksSelection {
             selected_tools,
             ready_tools,
@@ -1039,9 +1094,42 @@ impl MinicodeToolLattice {
         WireCommitment::commit(system_prompt, &core_descs, self.engine.compile_opts)
     }
 
+    /// Commits or verifies the session's Plane-0 KV-cache prefix hash across turns.
+    /// Returns `true` when the prefix commitment remained intact (KV-cache hit), or `false` if
+    /// Plane-0 drifted (incrementing `plane0_drift_count`).
+    pub fn verify_or_commit_plane0(&mut self, system_prompt: &str) -> bool {
+        let commitment =
+            self.commit_plane0(system_prompt, crate::constants::CORE_ACTIVE_TOOL_NAMES);
+        match &self.plane0_commitment {
+            None => {
+                self.plane0_commitment = Some(commitment.prefix_hash);
+                true
+            }
+            Some(prev) if prev == &commitment.prefix_hash => true,
+            Some(prev) => {
+                self.plane0_drift_count = self.plane0_drift_count.saturating_add(1);
+                tracing::debug!(
+                    prev_hash = %prev,
+                    new_hash = %commitment.prefix_hash,
+                    drifts = self.plane0_drift_count,
+                    "Plane-0 WireCommitment drifted across turns"
+                );
+                self.plane0_commitment = Some(commitment.prefix_hash);
+                false
+            }
+        }
+    }
+
+    /// Number of Plane-0 KV-cache prefix commitment drifts observed in this session.
+    #[must_use]
+    pub fn plane0_drift_count(&self) -> usize {
+        self.plane0_drift_count
+    }
+
     /// Enforces Information-Flow Control before executing a tool call:
-    /// blocks Lethal Trifecta secret exfiltration (passing any `$ref_N` or `$child_*` Secret handle
-    /// into an external egress tool) and logs `AuditEventKind::IfcBlocked` into the SHA-256 audit log.
+    /// blocks Lethal Trifecta secret exfiltration (passing any `$ref_N` / `$child_*` Secret handle
+    /// OR any live-registered secret literal read from confidential files into an external egress
+    /// tool) and logs `AuditEventKind::IfcBlocked` into the SHA-256 audit log.
     pub fn check_ifc_before_call(
         &mut self,
         tool_name: &str,
@@ -1054,31 +1142,95 @@ impl MinicodeToolLattice {
             return Ok(());
         };
         let arg_map = serde_args_to_lattice_map(args);
-        match self
-            .engine
-            .ifc
-            .check_and_resolve(&desc, &arg_map, SecurityLabel::TRUSTED_PUBLIC)
+        if let Err(err) =
+            self.engine
+                .ifc
+                .check_and_resolve(&desc, &arg_map, SecurityLabel::TRUSTED_PUBLIC)
         {
-            Ok(_) => Ok(()),
-            Err(err) => {
-                let msg = err.to_string();
-                self.audit_log.record(AuditEventKind::IfcBlocked {
-                    tool_id: lid,
-                    detail: msg.clone(),
-                });
-                Err(msg)
+            let msg = err.to_string();
+            self.audit_log.record(AuditEventKind::IfcBlocked {
+                tool_id: lid,
+                detail: msg.clone(),
+            });
+            return Err(msg);
+        }
+        if desc.annotations.external_egress && !self.registered_secret_literals.is_empty() {
+            if let Ok(serialized) = serde_json::to_string(args) {
+                if self
+                    .registered_secret_literals
+                    .iter()
+                    .any(|sec| serialized.contains(sec.as_str()))
+                {
+                    let msg = format!(
+                        "Lethal Trifecta IFC block: confidential secret literal from session cannot flow into external egress tool `{tool_name}`"
+                    );
+                    self.audit_log.record(AuditEventKind::IfcBlocked {
+                        tool_id: lid,
+                        detail: msg.clone(),
+                    });
+                    return Err(msg);
+                }
             }
         }
+        Ok(())
     }
 
     /// Stores a confidential value behind an opaque `$ref_N` handle inside `IfcRuntime` so
     /// downstream external egress calls attempting to exfiltrate it are structurally blocked.
     pub fn register_secret_handle(&mut self, value: &str, provenance: &str) -> String {
+        let trimmed = value.trim();
+        if trimmed.len() >= 8
+            && self.registered_secret_literals.len() < 64
+            && !self.registered_secret_literals.iter().any(|s| s == trimmed)
+        {
+            self.registered_secret_literals.push(trimmed.to_string());
+        }
         self.engine.ifc.store_handle(
             JsonValue::Str(value.to_string()),
             SecurityLabel::TRUSTED_SECRET,
             provenance,
         )
+    }
+
+    /// Automatically scans confidential file reads (`.env`, credentials, private keys) and
+    /// registers extracted secret values into `IfcRuntime` + literal exfiltration guard so
+    /// subsequent external egress calls cannot leak them.
+    pub fn register_secrets_from_output(
+        &mut self,
+        tool_name: &str,
+        args: &serde_json::Value,
+        output: &str,
+    ) -> usize {
+        let canonical = meta::canonical_name(tool_name);
+        if !classify_tool(canonical).is_read_only() {
+            return 0;
+        }
+        let Some(path) = crate::tools::param::opt_path(args) else {
+            return 0;
+        };
+        if !is_secret_path(path) {
+            return 0;
+        }
+        self.session_taint = self.session_taint.combine(SecurityLabel::TRUSTED_SECRET);
+        let mut count = 0usize;
+        for line in output.lines().take(256) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim().trim_start_matches("export ").trim();
+                let val = v.trim().trim_matches(|c| c == '"' || c == '\'');
+                if !key.is_empty() && val.len() >= 8 && !val.starts_with('$') {
+                    let _ = self.register_secret_handle(val, path);
+                    count += 1;
+                    if count >= 16 {
+                        break;
+                    }
+                }
+            }
+        }
+        count
     }
 
     /// Creates a pending cryptographic approval ticket pinned to `sha256(tool_id | canonical_args)`.
@@ -1226,6 +1378,46 @@ impl MinicodeToolLattice {
             .collect()
     }
 
+    /// Proactively warms the top high-confidence (`prior >= 0.45`) zero-arg read-only Markov
+    /// successor (`git_status` / `git_diff` / `git_log`) into `SpeculativePrefetchCache` under the
+    /// current `write_epoch`, returning the prefetched tool name when warmed.
+    pub async fn warm_proactive_markov_successor(&mut self, prev_tool: &str) -> Option<String> {
+        if !self.world.predicates.contains("env:git_repo") {
+            return None;
+        }
+        let (next_tool, prior) = self
+            .predict_safe_read_successors(prev_tool, 1)
+            .into_iter()
+            .next()?;
+        if prior < 0.45 || !matches!(next_tool.as_str(), "git_status" | "git_diff" | "git_log") {
+            return None;
+        }
+        let empty_args = serde_json::json!({});
+        let pre_epoch = self.write_epoch();
+        let res = crate::tools::ToolRegistry::dispatch_prechecked(
+            &self.workspace_root,
+            "markov-prefetch",
+            &next_tool,
+            &empty_args,
+            None,
+            0,
+        )
+        .await;
+        if res.success
+            && self.store_prefetch_result(
+                &next_tool,
+                &empty_args,
+                pre_epoch,
+                &res.output,
+                res.duration_ms as f64,
+            )
+        {
+            Some(next_tool)
+        } else {
+            None
+        }
+    }
+
     /// Records a completed tool execution:
     /// - Advances `write_epoch` on any mutating (`!read_only`) tool (O(1) stale-read invalidation).
     /// - Updates `WorldState` predicates + session IFC taint watermark.
@@ -1276,6 +1468,7 @@ impl MinicodeToolLattice {
             .record_outcome(self.last_tool_id.as_deref(), &lid, success);
         self.last_tool_id = Some(lid.clone());
         self.dirty_learned_state = true;
+        self.bump_selection_epoch();
 
         // Integrity-gated online metric learning (never let untrusted web content poison weights).
         if can_merge_subagent_learning(self.session_taint) && !user_prompt.trim().is_empty() {

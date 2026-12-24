@@ -122,8 +122,21 @@ pub fn json_escape(input: &str) -> String {
 }
 
 /// Stable 64-bit FNV-1a hash used for deterministic feature hashing / SimHash projections.
+#[inline]
 pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Zero-allocation salted 64-bit FNV-1a hash equivalent to `fnv1a_64(&[salt, ..bytes])`.
+#[inline]
+pub fn fnv1a_64_salted(salt: u8, bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325 ^ (salt as u64);
+    hash = hash.wrapping_mul(0x100000001b3);
     for &b in bytes {
         hash ^= b as u64;
         hash = hash.wrapping_mul(0x100000001b3);

@@ -44,10 +44,16 @@ pub fn parse_u64_param(value: Option<&serde_json::Value>) -> Option<u64> {
 pub struct ToolRegistry;
 
 impl ToolRegistry {
-    /// Returns the schemas of all built-in tools partitioned across domain submodules,
+    /// Zero-copy `'static` view over all built-in tool schemas (0 heap allocations, `< 1 µs`).
+    #[must_use]
+    pub fn cached_tool_schemas() -> &'static [ToolSchema] {
+        crate::tools::category::cached_all_builtin_schemas()
+    }
+
+    /// Returns owned clones of all built-in tool schemas partitioned across domain submodules,
     /// deterministically sorted and normalized via `CacheAligner` (Headroom Invariant I7).
     pub fn get_tool_schemas() -> Vec<ToolSchema> {
-        crate::tools::category::cached_all_builtin_schemas().to_vec()
+        Self::cached_tool_schemas().to_vec()
     }
 
     /// Filters a list of tool schemas according to the active ToolFilterMode.
@@ -74,7 +80,9 @@ impl ToolRegistry {
                     .filter(|s| core_names.contains(&s.name))
                     .collect()
             }
-            crate::config::ToolFilterMode::Full | crate::config::ToolFilterMode::Dynamic => tools,
+            crate::config::ToolFilterMode::Full
+            | crate::config::ToolFilterMode::Dynamic
+            | crate::config::ToolFilterMode::Goldilocks => tools,
         }
     }
 

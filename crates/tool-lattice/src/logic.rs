@@ -113,9 +113,9 @@ impl LogicEngine {
         self.evaluate_targets(tools, &targets, world)
     }
 
-    /// Evaluates feasibility lazily for `target_ids` (while building the Horn-clause
-    /// provider graph over all approved `tools`), avoiding unnecessary backward-chaining
-    /// on thousands of irrelevant background tools.
+    /// Evaluates feasibility lazily for `target_ids` (constructing the Horn-clause
+    /// provider graph over all approved `tools` ONLY when at least one target actually
+    /// has an unsatisfied precondition), avoiding unnecessary work on irrelevant background tools.
     pub fn evaluate_targets(
         &self,
         tools: &[&ToolDescriptor],
@@ -125,36 +125,20 @@ impl LogicEngine {
         let by_id: BTreeMap<&str, &ToolDescriptor> =
             tools.iter().map(|t| (t.id.as_str(), *t)).collect();
 
-        // Build inverted index: predicate -> list of candidate provider tool IDs
-        // that pass static mode & scope checks.
-        let mut providers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        let mut static_block: BTreeMap<&str, String> = BTreeMap::new();
-
-        for tool in tools {
-            if let Some(reason) = check_static_constraints(tool, world) {
-                static_block.insert(tool.id.as_str(), reason);
-                continue;
-            }
-            for eff in &tool.add_effects {
-                providers
-                    .entry(eff.as_str())
-                    .or_default()
-                    .push(tool.id.as_str());
-            }
-        }
-
         let mut results = BTreeMap::new();
+        let mut pending_chain: Vec<(&ToolDescriptor, Vec<String>)> = Vec::new();
+
         for &tid in target_ids {
             let Some(&tool) = by_id.get(tid) else {
                 continue;
             };
-            if let Some(reason) = static_block.get(tid) {
-                results.insert(
-                    tool.id.clone(),
-                    Feasibility::Blocked {
-                        reason: reason.clone(),
-                    },
-                );
+            if let Some(reason) = check_static_constraints(tool, world) {
+                results.insert(tool.id.clone(), Feasibility::Blocked { reason });
+                continue;
+            }
+
+            if tool.preconditions.is_empty() {
+                results.insert(tool.id.clone(), Feasibility::Ready);
                 continue;
             }
 
@@ -167,9 +151,31 @@ impl LogicEngine {
 
             if missing.is_empty() {
                 results.insert(tool.id.clone(), Feasibility::Ready);
+            } else {
+                pending_chain.push((tool, missing));
+            }
+        }
+
+        if pending_chain.is_empty() {
+            return results;
+        }
+
+        // Build inverted index: predicate -> list of candidate provider tool IDs
+        // that pass static mode & scope checks (only when Horn backward chaining is needed).
+        let mut providers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for tool in tools {
+            if check_static_constraints(tool, world).is_some() {
                 continue;
             }
+            for eff in &tool.add_effects {
+                providers
+                    .entry(eff.as_str())
+                    .or_default()
+                    .push(tool.id.as_str());
+            }
+        }
 
+        for (tool, missing) in pending_chain {
             let mut visiting = BTreeSet::new();
             visiting.insert(tool.id.as_str());
             match self.resolve_predicates(

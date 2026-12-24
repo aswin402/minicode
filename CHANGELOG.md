@@ -5,6 +5,22 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.6] — 2026-12-24
+
+### Round 3 Tool-System Performance, Core Schema Diet, `ToolFilterMode::Goldilocks`, Live MCP/IFC/Plane-0 Wiring & `--release` Benchmark Suite
+
+#### ⚡ Zero-Allocation & SIMD-Friendly `tool-lattice` Hot Paths (`crates/tool-lattice/src/{crypto,embedders,index,goldilocks,logic}.rs`, `src/tools/{mod,lattice}.rs`)
+- Added zero-allocation `fnv1a_64_salted`, stack-allocated embedding buffers with `OnceLock` O(1) concept lookup, pre-normalized `f32` TDWA embeddings (`dot_f32`), zero-`String`-clone `select_nth_unstable_by` partial top-K retrieval, `HashMap`/`HashSet` funnel lookups, and lazy Horn provider-graph construction (skipping provider graph build when targets have no missing preconditions).
+- Added zero-copy `ToolRegistry::cached_tool_schemas()` (**1 ns** vs `530.6 µs` clone in `--release`) and intra-turn `RwLock` memoization on `MinicodeToolLattice::select_goldilocks_promotions_readonly` (**0.1 µs** repeat select in `--release`).
+
+#### 🪶 Core Schema Diet, `ToolFilterMode::Goldilocks` & Expanded 256-D Dev Vocabulary (`src/tools/category.rs`, `src/config.rs`, `src/agent/loop_impl/session_state.rs`, `crates/tool-lattice/src/embedders.rs`)
+- Compacted the 10 core tool schemas inside `OnceLock` (reducing the fixed base floor to **3,209 tok**) and shipped first-class **`ToolFilterMode::Goldilocks`** (`tool_mode = "goldilocks"` / `"precision"` / `"lean"`), reaching **4,736 tok/turn** (`-91.7%` vs Full Catalog) in Hybrid mode and **3,728 tok/turn** (`-93.5%` vs Full Catalog) in Goldilocks mode with **100.0% recall** and **0.0% forbidden leak** (`2.10 ms` p50 in `--release`, faster than Full Catalog's `2.12 ms`).
+- Expanded `SemanticConceptEmbedder` developer concept clusters (`vcs_git_pr`, `security_vault_ci`, `architecture_graph`, `dev_runtime_ops`), lifting 16-scenario unseen out-of-sample holdout recall to **95.0%** with **0.0% leak** and **-38.6% tokens** vs Legacy Dynamic (`70.0%` recall / `12.5%` leak).
+
+#### 🛡️ Live MCP Sync, Verbatim Secret-Literal IFC Blocking & Plane-0 KV-Cache Drift Tracking (`src/tools/lattice.rs`, `src/agent/{loop.rs,loop_impl/tool_finalize.rs}`)
+- Wired `sync_mcp_tools()` into `AgentLoop` turn startup (ETDI SHA-256 pinning, `MCP-Guard` prompt-injection quarantine, incremental 256-D index rebuild), `register_secrets_from_output()` on confidential file reads (`.env`, keys, credentials) with verbatim secret-literal exfiltration blocking in `check_ifc_before_call`, `verify_or_commit_plane0()` KV-cache drift tracking (**0 drifts** across multi-turn sessions), and `warm_proactive_markov_successor()`.
+- Upgraded [tests/benchmark_tool_management.rs](tests/benchmark_tool_management.rs) to 40 scenarios (`24` main + `16` unseen holdout) with `p50/p95/p99` latency and `10/10` security invariants, and added the `just bench-tools` (`--release`) recipe to `Justfile`.
+
 ## [0.7.5] — 2026-12-24
 
 ### Embedded `tool-lattice` Engine, Dual-Consensus Goldilocks Tool Selection, KV-Cache Prefix Stability, Lazy Per-Tool Schema Compaction & Workspace-Wide `0xtlt/forge` Migration

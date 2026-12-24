@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compiler::{compile_tool, CompileOptions};
-use crate::crypto::fnv1a_64;
+use crate::crypto::{fnv1a_64, fnv1a_64_salted};
 use crate::types::ToolDescriptor;
 
 pub const EMBED_DIM: usize = 128;
@@ -42,16 +42,14 @@ impl SemanticEmbedder for SubwordHashEmbedder {
     }
 }
 
+#[inline]
 fn add_hashed_feature(vec: &mut [f64], feature: &[u8], weight: f64) {
     let h1 = fnv1a_64(feature);
     let idx1 = (h1 as usize) % vec.len();
     let sign1 = if (h1 >> 63) == 0 { 1.0 } else { -1.0 };
     vec[idx1] += sign1 * weight;
 
-    let mut salted = Vec::with_capacity(feature.len() + 1);
-    salted.push(0x5a);
-    salted.extend_from_slice(feature);
-    let h2 = fnv1a_64(&salted);
+    let h2 = fnv1a_64_salted(0x5a, feature);
     let idx2 = (h2 as usize) % vec.len();
     let sign2 = if (h2 >> 63) == 0 { 1.0 } else { -1.0 };
     vec[idx2] += sign2 * (weight * 0.5);
@@ -65,6 +63,18 @@ fn l2_normalize(vec: &mut [f64]) {
             *x *= inv;
         }
     }
+}
+
+#[inline]
+pub fn dot_f32(a: &[f32], b: &[f32]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        sum += x * y;
+    }
+    (sum as f64).clamp(-1.0, 1.0)
 }
 
 pub fn cosine_similarity(a: &[f64], b: &[f64]) -> f64 {
@@ -113,6 +123,8 @@ pub struct IndexedTool {
     pub anti_phrases: Vec<(Vec<String>, Vec<f64>)>,
     pub doc_len: f64,
     pub tdwa_embedding: Vec<f64>,
+    /// Pre-normalized `f32` copy of `tdwa_embedding` for half-bandwidth SIMD-friendly dot products.
+    pub tdwa_embedding_f32: Vec<f32>,
     pub term_set: BTreeSet<String>,
     /// Precomputed TSCG compact wire token count (eliminates per-query recompilation!).
     pub compact_tokens: usize,
@@ -220,6 +232,7 @@ impl HybridToolIndex {
                 tdwa[i] = 0.45 * e_name[i] + 0.30 * e_desc[i] + 0.25 * e_sq[i];
             }
             l2_normalize(&mut tdwa);
+            let tdwa_f32: Vec<f32> = tdwa.iter().map(|&v| v as f32).collect();
 
             let compiled = compile_tool(tool, compile_opts);
 
@@ -231,6 +244,7 @@ impl HybridToolIndex {
                 anti_phrases,
                 doc_len,
                 tdwa_embedding: tdwa,
+                tdwa_embedding_f32: tdwa_f32,
                 term_set,
                 compact_tokens: compiled.compact_tokens,
                 verbose_tokens: compiled.verbose_json_tokens,
@@ -316,7 +330,7 @@ impl HybridToolIndex {
         };
         let a = &self.tools[ia];
         let b = &self.tools[ib];
-        let cos = cosine_similarity(&a.tdwa_embedding, &b.tdwa_embedding).max(0.0);
+        let cos = dot_f32(&a.tdwa_embedding_f32, &b.tdwa_embedding_f32).max(0.0);
         let inter = a.term_set.intersection(&b.term_set).count();
         let union = a.term_set.union(&b.term_set).count();
         let jaccard = if union > 0 {
@@ -384,6 +398,7 @@ impl HybridToolIndex {
         };
         let alpha_eff = self.weights.bm25_alpha * lex_conf;
 
+        let q_f32: Vec<f32> = q_vec.iter().map(|&v| v as f32).collect();
         let mut out = BTreeMap::new();
         for (i, id) in subset_ids.iter().enumerate() {
             let Some(&slot) = self.id_to_idx.get(id) else {
@@ -395,7 +410,7 @@ impl HybridToolIndex {
             } else {
                 0.0
             };
-            let sem_sim = cosine_similarity(&q_vec, &entry.tdwa_embedding).max(0.0);
+            let sem_sim = dot_f32(&q_f32, &entry.tdwa_embedding_f32).max(0.0);
             let base = alpha_eff * bm25_norm + (1.0 - alpha_eff) * sem_sim;
             let anti_penalty = if base > 0.05 && !entry.anti_phrases.is_empty() {
                 compute_anti_penalty(&q_terms, &q_vec, entry, self)
@@ -424,18 +439,20 @@ impl HybridToolIndex {
         if n_tools == 0 {
             return Vec::new();
         }
+        let q_f32: Vec<f32> = q_vec.iter().map(|&v| v as f32).collect();
 
         let mut raw_bm25 = vec![0.0f64; n_tools];
         let k1 = 1.2f64;
         let b = 0.65f64;
         let delta_plus = 0.5f64;
 
-        // O(postings) exact BM25+ accumulation!
-        let mut unique_q = BTreeSet::new();
+        // O(postings) exact BM25+ accumulation without BTreeSet node allocations!
+        let mut unique_q: Vec<&str> = Vec::with_capacity(q_terms.len());
         for term in &q_terms {
-            if !unique_q.insert(term.as_str()) {
+            if unique_q.contains(&term.as_str()) {
                 continue;
             }
+            unique_q.push(term.as_str());
             if let Some(list) = self.postings.get(term) {
                 let idf = self.idf(term);
                 for &(slot, tf) in list {
@@ -465,14 +482,15 @@ impl HybridToolIndex {
         };
         let alpha_eff = self.weights.bm25_alpha * lex_conf;
 
-        let mut scored: Vec<RelevanceBreakdown> = Vec::with_capacity(n_tools);
+        // Zero-String-allocation slot scoring + partial top-K selection!
+        let mut slot_scores: Vec<(usize, f64, f64, f64, f64)> = Vec::with_capacity(n_tools);
         for (slot, entry) in self.tools.iter().enumerate() {
             let bm25_norm = if max_bm25 > 1e-9 {
                 raw_bm25[slot] / max_bm25
             } else {
                 0.0
             };
-            let sem_sim = cosine_similarity(&q_vec, &entry.tdwa_embedding).max(0.0);
+            let sem_sim = dot_f32(&q_f32, &entry.tdwa_embedding_f32).max(0.0);
 
             // Only pay anti-pattern cost for tools with meaningful positive score.
             let base = alpha_eff * bm25_norm + (1.0 - alpha_eff) * sem_sim;
@@ -486,25 +504,34 @@ impl HybridToolIndex {
                 - self.weights.anti_pattern_lambda * 0.38 * anti_penalty)
                 .max(0.0);
 
-            scored.push(RelevanceBreakdown {
-                tool_id: entry.id.clone(),
-                bm25_norm,
-                semantic_sim: sem_sim,
-                anti_penalty,
-                final_score,
-            });
+            slot_scores.push((slot, bm25_norm, sem_sim, anti_penalty, final_score));
         }
 
-        scored.sort_by(|a, b| {
-            b.final_score
-                .partial_cmp(&a.final_score)
+        let cmp_slots = |a: &(usize, f64, f64, f64, f64), b: &(usize, f64, f64, f64, f64)| {
+            b.4.partial_cmp(&a.4)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.tool_id.cmp(&b.tool_id))
-        });
-        if limit < scored.len() {
-            scored.truncate(limit);
+                .then_with(|| self.tools[a.0].id.cmp(&self.tools[b.0].id))
+        };
+
+        let take_n = limit.min(slot_scores.len());
+        if take_n > 0 && take_n < slot_scores.len() {
+            slot_scores.select_nth_unstable_by(take_n, cmp_slots);
+            slot_scores.truncate(take_n);
         }
-        scored
+        slot_scores.sort_unstable_by(cmp_slots);
+
+        slot_scores
+            .into_iter()
+            .map(
+                |(slot, bm25_norm, semantic_sim, anti_penalty, final_score)| RelevanceBreakdown {
+                    tool_id: self.tools[slot].id.clone(),
+                    bm25_norm,
+                    semantic_sim,
+                    anti_penalty,
+                    final_score,
+                },
+            )
+            .collect()
     }
 
     /// Scores all indexed tools into a `BTreeMap` (convenience wrapper).

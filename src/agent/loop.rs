@@ -634,6 +634,7 @@ impl AgentLoop {
             .cached_static_system_prompt
             .get_or_insert_with(|| PromptBuilder::build_static_system_prompt(&ws_root, None))
             .clone();
+        self.tool_lattice.verify_or_commit_plane0(&system_prompt);
 
         // Swarm Turn-Start Ingestion: Check for unread peer messages
         let mut peer_messages_block = String::new();
@@ -701,6 +702,9 @@ impl AgentLoop {
             }
         }
         let mcp_tools_by_server = self.mcp_client.get_tools_by_server().await;
+        if !mcp_tools_by_server.is_empty() {
+            self.tool_lattice.sync_mcp_tools(&mcp_tools_by_server);
+        }
 
         let mut tools = self.rebuild_active_tools(
             user_prompt,

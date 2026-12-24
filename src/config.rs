@@ -700,6 +700,7 @@ fn default_minipub_worktree_isolation() -> String {
 pub enum ToolFilterMode {
     #[default]
     Dynamic,
+    Goldilocks,
     CoreOnly,
     Full,
     ReadOnly,
@@ -710,6 +711,7 @@ impl std::fmt::Display for ToolFilterMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Dynamic => write!(f, "dynamic"),
+            Self::Goldilocks => write!(f, "goldilocks"),
             Self::CoreOnly => write!(f, "core_only"),
             Self::Full => write!(f, "full"),
             Self::ReadOnly => write!(f, "read_only"),
@@ -723,12 +725,13 @@ impl std::str::FromStr for ToolFilterMode {
     fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s.to_lowercase().trim() {
             "dynamic" => Ok(Self::Dynamic),
+            "goldilocks" | "precision" | "lean" => Ok(Self::Goldilocks),
             "core_only" | "core" => Ok(Self::CoreOnly),
             "full" | "all" => Ok(Self::Full),
             "read_only" | "readonly" => Ok(Self::ReadOnly),
             "standard" => Ok(Self::Standard),
             other => Err(format!(
-                "Invalid tool_mode '{}'. Must be 'dynamic', 'core_only', 'full', 'read_only', or 'standard'",
+                "Invalid tool_mode '{}'. Must be 'dynamic', 'goldilocks', 'core_only', 'full', 'read_only', or 'standard'",
                 other
             )),
         }

@@ -473,7 +473,8 @@ pub fn cached_compacted_builtin_schema(name: &str) -> Option<ToolSchema> {
 }
 
 /// Returns the minimal, highly-optimized Core tool schemas (`CORE_ACTIVE_TOOL_NAMES`: 10 tools)
-/// always exposed upfront in `Dynamic` and `CoreOnly` modes (cached & normalized via `OnceLock`).
+/// always exposed upfront in `Dynamic`, `Goldilocks`, and `CoreOnly` modes (compacted, cached &
+/// `CacheAligner`-normalized via `OnceLock`).
 pub fn get_core_schemas() -> Vec<ToolSchema> {
     static CORE_CACHE: OnceLock<Vec<ToolSchema>> = OnceLock::new();
     CORE_CACHE
@@ -483,9 +484,17 @@ pub fn get_core_schemas() -> Vec<ToolSchema> {
             let mut core = Vec::with_capacity(crate::constants::CORE_ACTIVE_TOOL_NAMES.len());
             for &core_name in crate::constants::CORE_ACTIVE_TOOL_NAMES {
                 if core_name == "activate_tools" {
-                    core.push(activate.clone());
+                    core.push(
+                        crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
+                            &activate, 360, 140,
+                        ),
+                    );
                 } else if let Some(s) = all.iter().find(|s| s.name == core_name) {
-                    core.push(s.clone());
+                    core.push(
+                        crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
+                            s, 260, 120,
+                        ),
+                    );
                 }
             }
             crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(&mut core);
@@ -845,22 +854,31 @@ pub fn assemble_active_tools_budgeted(
         }
         crate::config::ToolFilterMode::CoreOnly => {
             let mut core = get_core_schemas();
-            if let Some(pos) = core.iter().position(|s| s.name == "activate_tools") {
-                core[pos] = activate_tools_schema_with_mcp(&mcp_server_info);
+            if !mcp_server_info.is_empty() {
+                if let Some(pos) = core.iter().position(|s| s.name == "activate_tools") {
+                    core[pos] = activate_tools_schema_with_mcp(&mcp_server_info);
+                }
             }
             core
         }
-        crate::config::ToolFilterMode::Dynamic => {
+        crate::config::ToolFilterMode::Dynamic | crate::config::ToolFilterMode::Goldilocks => {
+            let is_goldilocks_only = mode == crate::config::ToolFilterMode::Goldilocks;
             let mut schemas = get_core_schemas();
-            if let Some(pos) = schemas.iter().position(|s| s.name == "activate_tools") {
-                schemas[pos] = activate_tools_schema_with_mcp(&mcp_server_info);
+            if !mcp_server_info.is_empty() {
+                if let Some(pos) = schemas.iter().position(|s| s.name == "activate_tools") {
+                    schemas[pos] = activate_tools_schema_with_mcp(&mcp_server_info);
+                }
             }
             let mut included_names: HashSet<String> =
                 schemas.iter().map(|s| s.name.clone()).collect();
 
             // 1. Detect native categories from prompt intent in descending BM25F confidence order
-            let mut detected_ranked =
-                crate::context::search::intent_filter::IntentClassifier::detect_ranked(user_prompt);
+            //    (skipped in `ToolFilterMode::Goldilocks` which trusts precision Goldilocks promotions only)
+            let mut detected_ranked = if is_goldilocks_only {
+                Vec::new()
+            } else {
+                crate::context::search::intent_filter::IntentClassifier::detect_ranked(user_prompt)
+            };
 
             // Explicit categories activated via `activate_tools` or swarm mode unlock the
             // category's full standard schema set; auto-detected intent categories and runtime
@@ -1087,7 +1105,9 @@ pub fn assemble_active_tools_budgeted(
     if mcp_tools_by_server.is_empty()
         && matches!(
             mode,
-            crate::config::ToolFilterMode::Dynamic | crate::config::ToolFilterMode::CoreOnly
+            crate::config::ToolFilterMode::Dynamic
+                | crate::config::ToolFilterMode::Goldilocks
+                | crate::config::ToolFilterMode::CoreOnly
         )
     {
         // All built-in core + compacted schemas are already `CacheAligner`-normalized in `OnceLock`;

@@ -13,7 +13,10 @@
 //!    (`nomic-embed-text`, `bge-m3`, `mxbai-embed-large`, etc.) with an in-memory
 //!    `RwLock` cache, automatic L2 normalization, and graceful deterministic fallback.
 
-use crate::crypto::fnv1a_64;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use crate::crypto::{fnv1a_64, fnv1a_64_salted};
 use crate::index::{tokenize_terms, SemanticEmbedder};
 
 pub const CONCEPT_EMBED_DIM: usize = 256;
@@ -145,7 +148,8 @@ const CONCEPT_CLUSTERS: &[(&str, &[&str])] = &[
         "vcs_git_pr",
         &[
             "git", "github", "branch", "commit", "push", "pull", "merge", "review", "diff", "pr",
-            "upload",
+            "upload", "staged", "unstaged", "worktree", "working", "changes", "compare", "patch",
+            "stash", "rebase", "blame", "history",
         ],
     ),
     (
@@ -281,6 +285,15 @@ const CONCEPT_CLUSTERS: &[(&str, &[&str])] = &[
             "ci",
             "pipeline",
             "workflow",
+            "actions",
+            "skill",
+            "skills",
+            "playbook",
+            "playbooks",
+            "doctor",
+            "health",
+            "diagnosis",
+            "audit",
         ],
     ),
     (
@@ -292,8 +305,23 @@ const CONCEPT_CLUSTERS: &[(&str, &[&str])] = &[
     (
         "web_internet",
         &[
-            "web", "internet", "http", "https", "url", "webpage", "website", "online", "browse",
-            "fetch", "scrape", "article", "articles",
+            "web",
+            "internet",
+            "http",
+            "https",
+            "url",
+            "webpage",
+            "website",
+            "online",
+            "browse",
+            "fetch",
+            "scrape",
+            "article",
+            "articles",
+            "viewport",
+            "screenshot",
+            "browser",
+            "localhost",
         ],
     ),
     (
@@ -302,7 +330,92 @@ const CONCEPT_CLUSTERS: &[(&str, &[&str])] = &[
             "shell", "bash", "terminal", "command", "cli", "script", "exec", "stdout",
         ],
     ),
+    (
+        "architecture_graph",
+        &[
+            "architecture",
+            "circular",
+            "cyclic",
+            "cycle",
+            "cycles",
+            "coupling",
+            "dependency",
+            "dependencies",
+            "imports",
+            "graph",
+            "impact",
+            "blast",
+            "radius",
+            "caller",
+            "callers",
+            "dead",
+            "unused",
+            "orphan",
+            "unreachable",
+            "sweep",
+            "scaffold",
+            "boilerplate",
+            "template",
+            "initialize",
+        ],
+    ),
+    (
+        "dev_runtime_ops",
+        &[
+            "server",
+            "backend",
+            "frontend",
+            "port",
+            "ports",
+            "process",
+            "processes",
+            "background",
+            "monitor",
+            "launch",
+            "rollback",
+            "revert",
+            "undo",
+            "checkpoint",
+            "transaction",
+            "benchmark",
+            "profile",
+            "latency",
+            "hotspot",
+            "performance",
+            "fault",
+            "culprit",
+        ],
+    ),
 ];
+
+struct ConceptLookup {
+    exact: HashMap<&'static str, Vec<usize>>,
+    prefix_entries: Vec<(&'static str, usize)>,
+}
+
+fn concept_lookup() -> &'static ConceptLookup {
+    static LOOKUP: OnceLock<ConceptLookup> = OnceLock::new();
+    LOOKUP.get_or_init(|| {
+        let mut exact: HashMap<&'static str, Vec<usize>> = HashMap::with_capacity(384);
+        let mut prefix_entries = Vec::with_capacity(256);
+        for (c_idx, (_name, vocab)) in CONCEPT_CLUSTERS.iter().enumerate() {
+            let slot = c_idx % (CONCEPT_EMBED_DIM - CONCEPT_SLOTS_START);
+            for &word in *vocab {
+                let slots = exact.entry(word).or_default();
+                if !slots.contains(&slot) {
+                    slots.push(slot);
+                }
+                if word.len() >= 5 {
+                    prefix_entries.push((word, slot));
+                }
+            }
+        }
+        ConceptLookup {
+            exact,
+            prefix_entries,
+        }
+    })
+}
 
 /// Zero-dependency 256-D hybrid subword (char 3-gram + 4-gram + word) and
 /// orthogonal domain concept-cluster embedder. 100% WASM-compatible!
@@ -311,14 +424,15 @@ pub struct SemanticConceptEmbedder;
 
 impl SemanticEmbedder for SemanticConceptEmbedder {
     fn embed(&self, text: &str) -> Vec<f64> {
-        let mut sub_vec = vec![0.0f64; CONCEPT_SLOTS_START];
-        let mut con_vec = vec![0.0f64; CONCEPT_EMBED_DIM - CONCEPT_SLOTS_START];
+        let mut sub_vec = [0.0f64; CONCEPT_SLOTS_START];
+        let mut con_vec = [0.0f64; CONCEPT_EMBED_DIM - CONCEPT_SLOTS_START];
+        let lookup = concept_lookup();
         let terms = tokenize_terms(text);
 
         // 1. Subword & exact-word CountSketch subspace (`dim[0..192]`)
         for term in &terms {
-            add_hashed_subspace(&mut sub_vec, term.as_bytes(), 2.1);
             let bytes = term.as_bytes();
+            add_hashed_subspace(&mut sub_vec, bytes, 2.1);
             if bytes.len() >= 3 {
                 for gram in bytes.windows(3) {
                     add_hashed_subspace(&mut sub_vec, gram, 0.75);
@@ -331,17 +445,25 @@ impl SemanticEmbedder for SemanticConceptEmbedder {
             }
 
             // 2. Orthogonal domain concept-cluster subspace (`dim[192..256]`)
-            for (c_idx, (_name, vocab)) in CONCEPT_CLUSTERS.iter().enumerate() {
-                let matched = vocab.iter().any(|&w| {
-                    w == term.as_str()
-                        || (w.len() >= 5
-                            && term.len() >= 5
-                            && (term.starts_with(w) || w.starts_with(term.as_str())))
-                });
-                if matched {
-                    let slot = c_idx % con_vec.len();
-                    con_vec[slot] += 1.0;
+            let mut hit_slots = 0u64;
+            if let Some(slots) = lookup.exact.get(term.as_str()) {
+                for &slot in slots {
+                    hit_slots |= 1u64 << slot;
                 }
+            }
+            if term.len() >= 5 {
+                let t = term.as_str();
+                for &(w, slot) in &lookup.prefix_entries {
+                    if (hit_slots & (1u64 << slot)) == 0 && (t.starts_with(w) || w.starts_with(t)) {
+                        hit_slots |= 1u64 << slot;
+                    }
+                }
+            }
+            let mut bits = hit_slots;
+            while bits != 0 {
+                let slot = bits.trailing_zeros() as usize;
+                con_vec[slot] += 1.0;
+                bits &= bits - 1;
             }
         }
 
@@ -379,16 +501,14 @@ pub fn shared_concept_clusters(query_text: &str, tool_text: &str) -> Vec<&'stati
     shared
 }
 
+#[inline]
 fn add_hashed_subspace(slice: &mut [f64], feature: &[u8], weight: f64) {
     let h1 = fnv1a_64(feature);
     let idx1 = (h1 as usize) % slice.len();
     let sign1 = if (h1 >> 63) == 0 { 1.0 } else { -1.0 };
     slice[idx1] += sign1 * weight;
 
-    let mut salted = Vec::with_capacity(feature.len() + 1);
-    salted.push(0x6b);
-    salted.extend_from_slice(feature);
-    let h2 = fnv1a_64(&salted);
+    let h2 = fnv1a_64_salted(0x6b, feature);
     let idx2 = (h2 as usize) % slice.len();
     let sign2 = if (h2 >> 63) == 0 { 1.0 } else { -1.0 };
     slice[idx2] += sign2 * (weight * 0.5);

@@ -45,6 +45,10 @@ test-fast:
 test-exact name:
     {{driver}} test -j 2 -- {{name}} --exact
 
+# Run release-mode tool management benchmark suite (p50/p95/p99 latency, tokens, recall, security)
+bench-tools:
+    nice -n 19 {{driver}} test --release -j 1 --test benchmark_tool_management -- --nocapture
+
 # Run clippy linter with strict warning enforcement
 clippy:
     {{driver}} clippy -j 2 -- -D warnings

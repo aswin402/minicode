@@ -719,9 +719,15 @@ impl AgentLoop {
         if !is_meta {
             // 1. Highest priority: ToolLattice Goldilocks + 256-D SemanticConcept + OnlineToolAligner +
             //    Horn ReadyFrontier query-matched tools occupy the top `priority_auto` slots first.
+            let goldilocks_cap =
+                if self.config.agent.tool_mode == crate::config::ToolFilterMode::Goldilocks {
+                    5
+                } else {
+                    4
+                };
             let goldilocks = self.tool_lattice.select_goldilocks_promotions_readonly(
                 user_prompt,
-                4,
+                goldilocks_cap,
                 self.compactor.model_token_limit(),
             );
             for ready_tool in goldilocks.ready_tools {
@@ -825,7 +831,9 @@ impl AgentLoop {
         } else if !mcp_tools_by_server.is_empty()
             || !matches!(
                 self.config.agent.tool_mode,
-                crate::config::ToolFilterMode::Dynamic | crate::config::ToolFilterMode::CoreOnly
+                crate::config::ToolFilterMode::Dynamic
+                    | crate::config::ToolFilterMode::Goldilocks
+                    | crate::config::ToolFilterMode::CoreOnly
             )
         {
             crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(&mut tools);

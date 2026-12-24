@@ -439,9 +439,17 @@ impl AgentLoop {
                 );
             }
         }
-        // ToolLattice: advance write_epoch on mutations, update WorldState predicates, Markov priors,
-        // Beta-Bernoulli circuit breaker, integrity-gated OnlineToolAligner, and SHA-256 AuditLog.
+        // ToolLattice: advance write_epoch on mutations, register secret handles on confidential
+        // file reads, update WorldState predicates, Markov priors, Beta-Bernoulli circuit breaker,
+        // integrity-gated OnlineToolAligner, and SHA-256 AuditLog.
         {
+            if tool_result.success {
+                self.tool_lattice.register_secrets_from_output(
+                    &tool_call.name,
+                    &tool_call.arguments,
+                    &tool_result.output,
+                );
+            }
             let active_names_snapshot: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
             self.tool_lattice.record_tool_outcome(
                 user_prompt,

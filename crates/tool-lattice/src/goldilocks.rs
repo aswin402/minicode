@@ -23,7 +23,7 @@
 //! 4. **Per-Clause + Global Top-M Funnel + Lazy Logic + Incremental State:**
 //!    Maintains sub-millisecond selection latency at N=500 and ~1.5ms at N=2,500 tools.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::graph::ToolTransitionGraph;
 use crate::index::{
@@ -292,8 +292,10 @@ impl GoldilocksOptimizer {
     where
         F: Fn(&ToolDescriptor) -> usize,
     {
-        let by_id: BTreeMap<&str, &ToolDescriptor> =
-            tools.iter().map(|t| (t.id.as_str(), *t)).collect();
+        let mut by_id: HashMap<&str, &ToolDescriptor> = HashMap::with_capacity(tools.len());
+        for &t in tools {
+            by_id.insert(t.id.as_str(), t);
+        }
 
         let clauses = extract_intent_clauses(query);
 
@@ -301,10 +303,12 @@ impl GoldilocksOptimizer {
         // (guarantees short sub-clauses in multi-step prompts are never starved!).
         let top_scored =
             index.score_top_candidates(query, embedder, self.config.candidate_funnel_size);
-        let mut rel_map: BTreeMap<String, f64> = BTreeMap::new();
+        let mut rel_map: HashMap<String, f64> =
+            HashMap::with_capacity(self.config.candidate_funnel_size + 16);
         let mut funnel_ids: Vec<String> =
             Vec::with_capacity(self.config.candidate_funnel_size + 12);
-        let mut funnel_set: BTreeSet<String> = BTreeSet::new();
+        let mut funnel_set: HashSet<String> =
+            HashSet::with_capacity(self.config.candidate_funnel_size + 16);
 
         for item in &top_scored {
             if by_id.contains_key(item.tool_id.as_str()) {
