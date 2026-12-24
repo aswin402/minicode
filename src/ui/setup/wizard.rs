@@ -17,41 +17,121 @@ impl SetupWizard {
     /// Each entry contains: `(id, display_label, hint)`.
     pub fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str)] {
         &[
+            (
+                "openai-codex",
+                "ChatGPT / Codex (OAuth)",
+                "ChatGPT Plus/Pro/Team subscription — GPT-5.3-Codex, GPT-5.4",
+            ),
             ("anthropic", "Anthropic", "Claude Opus 4, Sonnet 4 & Haiku"),
             (
                 "openrouter",
                 "OpenRouter",
-                "100+ models: Claude, DeepSeek, Qwen",
+                "100+ models + :free pool (50–1,000 req/day)",
             ),
-            ("gemini", "Google Gemini", "Gemini 2.5 Pro & Flash"),
-            ("openai", "OpenAI", "GPT-4o, o3, GPT-5"),
+            (
+                "gemini",
+                "Google Gemini",
+                "Free daily tier (up to 1,500 req/day) — Gemini 2.5 Pro & Flash",
+            ),
+            ("openai", "OpenAI", "GPT-4o, o3, GPT-5 (Platform API key)"),
             ("deepseek", "DeepSeek", "DeepSeek-V3, R1 — ultra-low cost"),
-            ("groq", "Groq", "Llama 3.3, Qwen — fast inference"),
-            ("z.ai", "Z.ai / Zhipu GLM", "GLM-4.7, GLM-4.5, GLM-4-Flash"),
+            (
+                "groq",
+                "Groq",
+                "Free daily tokens & ultra-fast LPU — Llama 3.3, Qwen",
+            ),
+            (
+                "cerebras",
+                "Cerebras",
+                "Free ~1M tokens/day wafer-scale — gpt-oss-120b, Qwen, Llama",
+            ),
+            (
+                "sambanova",
+                "SambaNova Cloud",
+                "Free tier & fast RDU — Llama 3.3 70B, DeepSeek, Qwen",
+            ),
+            (
+                "z.ai",
+                "Z.ai / Zhipu GLM",
+                "Free GLM-4-Flash & coding plans — GLM-4.7, GLM-4.5",
+            ),
             ("kimi", "Kimi / Moonshot", "Kimi K2, Moonshot-v1"),
             (
-                "huggingface",
-                "Hugging Face",
-                "Inference Providers — Qwen, Llama, DeepSeek",
+                "mistral",
+                "Mistral AI",
+                "Free Experiment tier — Codestral, Devstral, Mistral Large",
             ),
             (
                 "nvidia",
                 "NVIDIA NIM",
-                "NIM cloud endpoints — Llama, DeepSeek, Nemotron",
+                "Free NIM developer credits — Llama, DeepSeek, Nemotron",
             ),
-            ("opencode", "OpenCode Zen", "Curated coding models gateway"),
-            ("cerebras", "Cerebras", "Ultra-fast wafer-scale inference"),
+            (
+                "huggingface",
+                "Hugging Face",
+                "Free monthly Inference Router credits — Qwen, Llama, DeepSeek",
+            ),
+            (
+                "siliconflow",
+                "SiliconFlow",
+                "Permanent free models + high TPM — Qwen, DeepSeek, GLM",
+            ),
+            (
+                "modelscope",
+                "ModelScope",
+                "Free daily API calls — Qwen Coder, DeepSeek open models",
+            ),
+            (
+                "longcat",
+                "LongCat",
+                "Generous daily free tokens (500K–5M/day) — LongCat Flash",
+            ),
+            (
+                "chutes",
+                "Chutes AI",
+                "Serverless open-weight & reasoning models (free/low-cost)",
+            ),
+            (
+                "cohere",
+                "Cohere",
+                "Free Trial API (1,000 calls/mo, no CC) — Command A",
+            ),
+            (
+                "scaleway",
+                "Scaleway Generative APIs",
+                "EU-hosted open models — 1M free starter tokens",
+            ),
+            (
+                "pollinations",
+                "Pollinations AI",
+                "Free no-key-required API (optional key for higher limits)",
+            ),
+            (
+                "iflow",
+                "iFlow",
+                "Free developer tier — Qwen3-Coder, DeepSeek, Kimi, GLM",
+            ),
+            (
+                "fireworks",
+                "Fireworks AI",
+                "Free starter credits & fast serverless open-weights",
+            ),
+            (
+                "cloudflare",
+                "Cloudflare Workers AI",
+                "Permanent free tier (10,000 Neurons/day) — Llama, Qwen",
+            ),
+            (
+                "opencode",
+                "OpenCode Zen",
+                "Curated coding models gateway (free models included)",
+            ),
             ("agnes", "Agnes AI", "Agnes cloud gateway"),
             ("nara", "Nara Router", "Multi-model smart router"),
             ("ofox", "Ofox AI", "Ofox OpenAI-compatible gateway"),
             ("aihubmix", "AIHubMix", "Unified multi-provider API hub"),
             ("minimax", "MiniMax", "MiniMax-M3.1-Flash, MiniMax-M2.7"),
             ("together", "Together AI", "Open-source model hosting"),
-            (
-                "mistral",
-                "Mistral AI",
-                "Codestral, Devstral, Mistral Large",
-            ),
             (
                 "ollama",
                 "Ollama (Local)",
@@ -78,6 +158,7 @@ impl SetupWizard {
     /// Maps standard provider IDs to their canonical environment variable names.
     pub fn env_var_for_provider(id: &str) -> &'static str {
         match id {
+            "openai-codex" | "chatgpt" | "codex" => "OPENAI_CODEX_TOKEN",
             "anthropic" | "claude" => "ANTHROPIC_API_KEY",
             "openrouter" => "OPENROUTER_API_KEY",
             "gemini" | "google" => "GEMINI_API_KEY",
@@ -92,6 +173,17 @@ impl SetupWizard {
             "nvidia" | "nim" | "nvidia-nim" => "NVIDIA_API_KEY",
             "opencode" | "opencode-zen" | "zen" => "OPENCODE_API_KEY",
             "cerebras" => "CEREBRAS_API_KEY",
+            "sambanova" | "sambanova-cloud" => "SAMBANOVA_API_KEY",
+            "siliconflow" | "silicon-flow" | "sf" => "SILICONFLOW_API_KEY",
+            "modelscope" | "model-scope" => "MODELSCOPE_API_KEY",
+            "longcat" | "longcat-chat" | "meituan" => "LONGCAT_API_KEY",
+            "chutes" | "chutes-ai" => "CHUTES_API_KEY",
+            "cohere" => "COHERE_API_KEY",
+            "scaleway" | "scaleway-ai" => "SCALEWAY_API_KEY",
+            "pollinations" | "pollinations-ai" => "POLLINATIONS_API_KEY",
+            "iflow" | "iflow-cn" => "IFLOW_API_KEY",
+            "fireworks" | "fireworks-ai" => "FIREWORKS_API_KEY",
+            "cloudflare" | "cloudflare-ai" | "workers-ai" => "CLOUDFLARE_API_TOKEN",
             "agnes" | "agnes-ai" => "AGNES_API_KEY",
             "nara" | "nararouter" | "bynara" => "NARA_API_KEY",
             "ofox" | "ofoxai" => "OFOX_API_KEY",
@@ -117,17 +209,38 @@ impl SetupWizard {
 
     /// Computes the status badge for a provider given the current configuration.
     pub fn provider_badge(config: &Config, id: &str) -> String {
+        if config.is_oauth_provider(id) {
+            let signed_in = config.get_api_key(id).is_ok();
+            let detail = crate::auth::load_openai_codex_credentials()
+                .and_then(|c| c.plan_type.or(c.email))
+                .unwrap_or_else(|| "OAuth".to_string());
+            return if config.provider.default.eq_ignore_ascii_case(id) {
+                if signed_in {
+                    format!("\x1b[32m● Active\x1b[0m \x1b[36m({detail})\x1b[0m")
+                } else {
+                    "\x1b[32m● Active\x1b[0m \x1b[33m(Sign-In Needed)\x1b[0m".to_string()
+                }
+            } else if signed_in {
+                format!("\x1b[36m✔ Signed In ({detail})\x1b[0m")
+            } else {
+                "\x1b[90m○ Sign In via OAuth\x1b[0m".to_string()
+            };
+        }
+
         let key_opt = match config.get_api_key(id) {
             Ok(k) if !k.trim().is_empty() => Some(k),
             _ => None,
         };
         let is_local = config.is_local_provider(id);
+        let is_keyless = config.is_keyless_optional_provider(id);
         if config.provider.default.eq_ignore_ascii_case(id) {
             if let Some(k) = key_opt {
                 let masked = mask_api_key(&k);
                 format!("\x1b[32m● Active\x1b[0m \x1b[36m({masked})\x1b[0m")
             } else if is_local {
                 "\x1b[32m● Active (Local)\x1b[0m".to_string()
+            } else if is_keyless {
+                "\x1b[32m● Active (Free / Keyless)\x1b[0m".to_string()
             } else {
                 "\x1b[32m● Active\x1b[0m \x1b[33m(No Key)\x1b[0m".to_string()
             }
@@ -136,6 +249,8 @@ impl SetupWizard {
             format!("\x1b[36m✔ Configured ({masked})\x1b[0m")
         } else if is_local {
             "\x1b[33m○ Localhost\x1b[0m".to_string()
+        } else if is_keyless {
+            "\x1b[36m○ Free (Key Optional)\x1b[0m".to_string()
         } else {
             "\x1b[90m○ Not Set\x1b[0m".to_string()
         }
@@ -304,13 +419,177 @@ impl SetupWizard {
         }
     }
 
-    /// Handles selection of a provider from the Available Providers catalog (built-in or custom).
-    pub fn handle_available_provider_selection(
+    /// Handles interactive OAuth sign-in / activation / logout for `openai-codex`.
+    async fn handle_oauth_provider_selection(
         config: &mut Config,
         workspace: &Path,
         id: &str,
         label: &str,
     ) -> Result<()> {
+        let signed_in = config.get_api_key(id).is_ok();
+        let status_line = if let Some(creds) = crate::auth::load_openai_codex_credentials() {
+            let acct = creds
+                .email
+                .or(creds.account_id)
+                .unwrap_or_else(|| "ChatGPT account".to_string());
+            let plan = creds
+                .plan_type
+                .unwrap_or_else(|| "subscription".to_string());
+            format!("Signed in ({acct} · {plan})")
+        } else if signed_in {
+            "Configured via OPENAI_CODEX_TOKEN environment variable".to_string()
+        } else {
+            "Not signed in".to_string()
+        };
+
+        let prompt = format!("=== Manage {label} ===\n\x1b[90mStatus: {status_line}\x1b[0m");
+        let mut items = Vec::new();
+        if signed_in {
+            items.push(
+                SelectorItem::new("activate", "⚡ Set as Active Provider")
+                    .with_hint("Use your ChatGPT / Codex subscription as primary provider"),
+            );
+        }
+        items.push(
+            SelectorItem::new("browser", "🌐 Sign in via Browser (PKCE OAuth)")
+                .with_hint("Opens ChatGPT login on http://localhost:1455/auth/callback"),
+        );
+        items.push(
+            SelectorItem::new("device", "🔑 Sign in via Device Code (SSH / Headless)")
+                .with_hint("Visit https://auth.openai.com/codex/device and enter a code"),
+        );
+        items.push(
+            SelectorItem::new("import", "📥 Import from Codex CLI (~/.codex/auth.json)")
+                .with_hint("One-time read-only copy into ~/.config/minicode/auth.json"),
+        );
+        if signed_in {
+            items.push(
+                SelectorItem::new("logout", "🚪 Sign Out (Clear OAuth Tokens)")
+                    .with_hint("Removes stored OAuth tokens from ~/.config/minicode/auth.json"),
+            );
+        }
+        items.push(SelectorItem::new("back", "◄ Back").with_hint("Return to provider list"));
+
+        let selector = InteractiveSelector::new();
+        let Some(choice) = selector.select(&prompt, &items, 0)? else {
+            return Ok(());
+        };
+        let Some(selected) = items.get(choice) else {
+            return Ok(());
+        };
+
+        match selected.id.as_str() {
+            "activate" => {
+                Self::activate_provider(config, id);
+                ConfigMenu::save_all(config, workspace)?;
+                Self::print_receipt(
+                    &config.provider.default,
+                    &config.provider.model,
+                    "ChatGPT / Codex OAuth set as active provider!",
+                );
+            }
+            "browser" => {
+                let mut stdout = io::stdout();
+                let res = crate::auth::login_browser_pkce(true, |url| {
+                    let _ = writeln!(stdout, "\n  Opening ChatGPT sign-in in your browser...");
+                    let _ = writeln!(
+                        stdout,
+                        "  If it does not open automatically, visit:\n  \x1b[36m{url}\x1b[0m\n"
+                    );
+                    let _ = writeln!(
+                        stdout,
+                        "  Waiting for callback on http://localhost:1455/auth/callback ..."
+                    );
+                    let _ = stdout.flush();
+                })
+                .await;
+                match res {
+                    Ok(_) => {
+                        Self::activate_provider(config, id);
+                        ConfigMenu::save_all(config, workspace)?;
+                        Self::print_receipt(
+                            &config.provider.default,
+                            &config.provider.model,
+                            "Signed in to ChatGPT / Codex via Browser OAuth!",
+                        );
+                    }
+                    Err(e) => {
+                        let _ = writeln!(
+                            io::stdout(),
+                            "\n  \x1b[31m✖ OAuth sign-in failed:\x1b[0m {e}\n"
+                        );
+                    }
+                }
+            }
+            "device" => {
+                let mut stdout = io::stdout();
+                let res = crate::auth::login_device_code(|url, code| {
+                    let _ = writeln!(stdout, "\n  1. Open: \x1b[36m{url}\x1b[0m");
+                    let _ = writeln!(stdout, "  2. Enter code: \x1b[1;33m{code}\x1b[0m\n");
+                    let _ = writeln!(stdout, "  Waiting for ChatGPT authorization...");
+                    let _ = stdout.flush();
+                })
+                .await;
+                match res {
+                    Ok(_) => {
+                        Self::activate_provider(config, id);
+                        ConfigMenu::save_all(config, workspace)?;
+                        Self::print_receipt(
+                            &config.provider.default,
+                            &config.provider.model,
+                            "Signed in to ChatGPT / Codex via Device Code!",
+                        );
+                    }
+                    Err(e) => {
+                        let _ = writeln!(
+                            io::stdout(),
+                            "\n  \x1b[31m✖ Device-code sign-in failed:\x1b[0m {e}\n"
+                        );
+                    }
+                }
+            }
+            "import" => match crate::auth::import_from_codex_cli(None) {
+                Ok(_) => {
+                    Self::activate_provider(config, id);
+                    ConfigMenu::save_all(config, workspace)?;
+                    let _ = writeln!(
+                        io::stdout(),
+                        "\n  \x1b[33m⚠ Note:\x1b[0m Imported tokens share the same refresh chain as Codex CLI. For an independent session, run `minicode auth login openai-codex`."
+                    );
+                    Self::print_receipt(
+                        &config.provider.default,
+                        &config.provider.model,
+                        "Imported Codex CLI session and activated openai-codex!",
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(io::stdout(), "\n  \x1b[31m✖ Import failed:\x1b[0m {e}\n");
+                }
+            },
+            "logout" => {
+                let _ = crate::auth::logout_openai_codex();
+                let _ = writeln!(
+                    io::stdout(),
+                    "\n  \x1b[32m✔ Cleared stored ChatGPT / Codex OAuth tokens.\x1b[0m\n"
+                );
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    /// Handles selection of a provider from the Available Providers catalog (built-in or custom).
+    pub async fn handle_available_provider_selection(
+        config: &mut Config,
+        workspace: &Path,
+        id: &str,
+        label: &str,
+    ) -> Result<()> {
+        if config.is_oauth_provider(id) {
+            return Self::handle_oauth_provider_selection(config, workspace, id, label).await;
+        }
+
         if config.is_local_provider(id) {
             Self::activate_provider(config, id);
             ConfigMenu::save_all(config, workspace)?;
@@ -326,6 +605,34 @@ impl SetupWizard {
             Ok(k) if !k.trim().is_empty() => Some(k),
             _ => None,
         };
+
+        if config.is_keyless_optional_provider(id) && existing_key.is_none() {
+            let prompt = format!(
+                "=== Configure {label} ===\n\x1b[90mWorks immediately without an API key, or add an optional key for higher rate limits.\x1b[0m"
+            );
+            let items = vec![
+                SelectorItem::new("activate_free", "⚡ Activate Free (No API Key)")
+                    .with_hint("Use immediately with zero signup"),
+                SelectorItem::new("add_key", "🔑 Add Optional API Key")
+                    .with_hint("Unlock higher rate limits on registered accounts"),
+                SelectorItem::new("back", "◄ Back").with_hint("Return to provider list"),
+            ];
+            let selector = InteractiveSelector::new();
+            match selector.select(&prompt, &items, 0)? {
+                Some(0) => {
+                    Self::activate_provider(config, id);
+                    ConfigMenu::save_all(config, workspace)?;
+                    Self::print_receipt(
+                        &config.provider.default,
+                        &config.provider.model,
+                        &format!("Free keyless '{}' provider activated!", label),
+                    );
+                    return Ok(());
+                }
+                Some(1) => {}
+                _ => return Ok(()),
+            }
+        }
 
         match existing_key {
             None => {
@@ -468,13 +775,13 @@ impl SetupWizard {
     }
 
     /// Level 3: Available Providers menu loop.
-    pub fn menu_available_providers(config: &mut Config, workspace: &Path) -> Result<()> {
+    pub async fn menu_available_providers(config: &mut Config, workspace: &Path) -> Result<()> {
         loop {
             let (items, initial_index) = Self::build_available_provider_items(config);
             let configured_count = Self::count_configured_cloud_providers(config);
 
             let prompt = format!(
-                "=== Available Providers ({} total · {} API keys configured) ===\n\x1b[90mActive Provider: \x1b[36m{}\x1b[90m | Active Model: \x1b[33m{}\x1b[0m",
+                "=== Available Providers ({} total · {} configured) ===\n\x1b[90mActive Provider: \x1b[36m{}\x1b[90m | Active Model: \x1b[33m{}\x1b[0m",
                 items.len().saturating_sub(1),
                 configured_count,
                 config.provider.default,
@@ -494,7 +801,8 @@ impl SetupWizard {
                     }
                     let id = selected.id.clone();
                     let label = selected.label.clone();
-                    Self::handle_available_provider_selection(config, workspace, &id, &label)?;
+                    Self::handle_available_provider_selection(config, workspace, &id, &label)
+                        .await?;
                 }
                 None => {
                     break;
@@ -505,16 +813,16 @@ impl SetupWizard {
     }
 
     /// Level 2: Provider Configuration menu loop.
-    pub fn menu_providers(config: &mut Config, workspace: &Path) -> Result<()> {
+    pub async fn menu_providers(config: &mut Config, workspace: &Path) -> Result<()> {
         loop {
             let configured_count = Self::count_configured_cloud_providers(config);
             let prompt = format!(
-                "=== Provider Configuration ({} API keys configured) ===\n\x1b[90mActive Provider: \x1b[36m{}\x1b[90m | Active Model: \x1b[33m{}\x1b[0m",
+                "=== Provider Configuration ({} configured) ===\n\x1b[90mActive Provider: \x1b[36m{}\x1b[90m | Active Model: \x1b[33m{}\x1b[0m",
                 configured_count, config.provider.default, config.provider.model
             );
             let items = vec![
                 SelectorItem::new("available", "🌐 Available Providers")
-                    .with_hint("All 23 providers: Anthropic, OpenRouter, Gemini, OpenAI, MiniMax, Kimi, NVIDIA, Groq, etc."),
+                    .with_hint("All 35 providers: ChatGPT Codex OAuth, Groq, Cerebras, SambaNova, LongCat, SiliconFlow, etc."),
                 SelectorItem::new("custom", "🔌 Custom Provider")
                     .with_hint("OpenAI-compatible endpoints (vLLM, LM Studio, Ollama, proxies)"),
                 SelectorItem::new("back", "◄ Back").with_hint("Return to main menu"),
@@ -525,7 +833,7 @@ impl SetupWizard {
 
             match choice {
                 Some(0) => {
-                    Self::menu_available_providers(config, workspace)?;
+                    Self::menu_available_providers(config, workspace).await?;
                 }
                 Some(1) => {
                     Self::menu_custom_provider(config, workspace)?;
@@ -548,12 +856,12 @@ impl SetupWizard {
         loop {
             let configured_count = Self::count_configured_cloud_providers(&config);
             let prompt = format!(
-                "⚡ minicode — Interactive Setup Wizard ({} API keys configured)\n\x1b[90mActive Provider: \x1b[36m{}\x1b[90m | Active Model: \x1b[33m{}\x1b[0m",
+                "⚡ minicode — Interactive Setup Wizard ({} configured)\n\x1b[90mActive Provider: \x1b[36m{}\x1b[90m | Active Model: \x1b[33m{}\x1b[0m",
                 configured_count, config.provider.default, config.provider.model
             );
             let items = vec![
                 SelectorItem::new("provider", "⚡ Provider")
-                    .with_hint("Setup & manage AI providers and API keys"),
+                    .with_hint("Setup & manage AI providers, OAuth subscriptions, and API keys"),
                 SelectorItem::new("back", "◄ Back / Exit")
                     .with_hint("Save changes to global config and return to shell"),
             ];
@@ -563,7 +871,7 @@ impl SetupWizard {
 
             match choice {
                 Some(0) => {
-                    Self::menu_providers(&mut config, workspace)?;
+                    Self::menu_providers(&mut config, workspace).await?;
                 }
                 Some(1) | None => {
                     ConfigMenu::save_all(&config, workspace)?;

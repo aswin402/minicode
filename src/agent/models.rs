@@ -343,6 +343,15 @@ impl DynamicModelResolver {
             ("anthropic" | "claude", SemanticTier::Fast) => "claude-3-5-haiku-20241022".to_string(),
             ("openai", SemanticTier::Fast) => "gpt-4o-mini".to_string(),
             ("openai", SemanticTier::Reasoning) => "o3-mini".to_string(),
+            ("openai-codex" | "chatgpt" | "codex", SemanticTier::Fast) => {
+                "gpt-5.1-codex-mini".to_string()
+            }
+            ("openai-codex" | "chatgpt" | "codex", SemanticTier::Reasoning) => {
+                "gpt-5.4".to_string()
+            }
+            ("openai-codex" | "chatgpt" | "codex", _) => {
+                crate::constants::OPENAI_CODEX_DEFAULT_MODEL.to_string()
+            }
             ("deepseek", SemanticTier::Reasoning) => "deepseek-reasoner".to_string(),
             _ => crate::config::Config::static_default_model_for_provider(&norm).to_string(),
         }
@@ -913,6 +922,7 @@ impl ModelFetcher {
 
         match provider_lower.as_str() {
             "anthropic" | "claude" => self.fetch_anthropic_models(api_key, custom_base_url).await,
+            "openai-codex" | "chatgpt" | "codex" => Ok(Self::default_openai_codex_models()),
             "openrouter" => self.fetch_openrouter_models(api_key, custom_base_url).await,
             "gemini" | "google" => self.fetch_gemini_models(api_key, custom_base_url).await,
             "openai" => {
@@ -973,6 +983,92 @@ impl ModelFetcher {
                     self.fetch_openai_compatible_models(url, api_key).await
                 } else {
                     self.fetch_cerebras_models(api_key).await
+                }
+            }
+            "sambanova" | "sambanova-cloud" => {
+                let url = custom_base_url.unwrap_or(crate::constants::SAMBANOVA_BASE_URL);
+                self.fetch_openai_compatible_models(url, api_key).await
+            }
+            "siliconflow" | "silicon-flow" | "sf" => {
+                if let Some(url) = custom_base_url {
+                    self.fetch_openai_compatible_models(url, api_key).await
+                } else {
+                    match self
+                        .fetch_openai_compatible_models(
+                            crate::constants::SILICONFLOW_BASE_URL,
+                            api_key,
+                        )
+                        .await
+                    {
+                        Ok(models) if !models.is_empty() => Ok(models),
+                        _ => {
+                            self.fetch_openai_compatible_models(
+                                crate::constants::SILICONFLOW_CN_BASE_URL,
+                                api_key,
+                            )
+                            .await
+                        }
+                    }
+                }
+            }
+            "modelscope" | "model-scope" => {
+                let url = custom_base_url.unwrap_or(crate::constants::MODELSCOPE_BASE_URL);
+                self.fetch_openai_compatible_models(url, api_key).await
+            }
+            "longcat" | "longcat-chat" | "meituan" => {
+                if let Some(url) = custom_base_url {
+                    self.fetch_openai_compatible_models(url, api_key).await
+                } else {
+                    match self
+                        .fetch_openai_compatible_models(crate::constants::LONGCAT_BASE_URL, api_key)
+                        .await
+                    {
+                        Ok(models) if !models.is_empty() => Ok(models),
+                        _ => {
+                            self.fetch_openai_compatible_models(
+                                crate::constants::LONGCAT_ALT_BASE_URL,
+                                api_key,
+                            )
+                            .await
+                        }
+                    }
+                }
+            }
+            "chutes" | "chutes-ai" => {
+                let url = custom_base_url.unwrap_or(crate::constants::CHUTES_BASE_URL);
+                self.fetch_openai_compatible_models(url, api_key).await
+            }
+            "cohere" => {
+                let url = custom_base_url.unwrap_or(crate::constants::COHERE_BASE_URL);
+                self.fetch_openai_compatible_models(url, api_key).await
+            }
+            "scaleway" | "scaleway-ai" => {
+                let url = custom_base_url.unwrap_or(crate::constants::SCALEWAY_BASE_URL);
+                self.fetch_openai_compatible_models(url, api_key).await
+            }
+            "pollinations" | "pollinations-ai" => {
+                let url = custom_base_url.unwrap_or(crate::constants::POLLINATIONS_BASE_URL);
+                match self.fetch_openai_compatible_models(url, api_key).await {
+                    Ok(models) if !models.is_empty() => Ok(models),
+                    _ => Ok(Self::default_pollinations_models()),
+                }
+            }
+            "iflow" | "iflow-cn" => {
+                let url = custom_base_url.unwrap_or(crate::constants::IFLOW_BASE_URL);
+                self.fetch_openai_compatible_models(url, api_key).await
+            }
+            "fireworks" | "fireworks-ai" => {
+                let url = custom_base_url.unwrap_or(crate::constants::FIREWORKS_BASE_URL);
+                self.fetch_openai_compatible_models(url, api_key).await
+            }
+            "cloudflare" | "cloudflare-ai" | "workers-ai" => {
+                let resolved = custom_base_url
+                    .map(str::to_string)
+                    .or_else(crate::agent::providers::factory::resolve_cloudflare_workers_ai_url);
+                if let Some(url) = resolved {
+                    self.fetch_openai_compatible_models(&url, api_key).await
+                } else {
+                    Ok(Self::default_cloudflare_models())
                 }
             }
             "agnes" | "agnes-ai" => {
@@ -1162,9 +1258,15 @@ impl ModelFetcher {
                     }
                 }
 
-                // Fallback to static defaults for local providers if offline
+                // Fallback to static defaults for offline / subscription / keyless providers
                 let defaults = match provider_lower.as_str() {
                     "anthropic" | "claude" => Self::default_anthropic_models(),
+                    "openai-codex" | "chatgpt" | "codex" => Self::default_openai_codex_models(),
+                    "pollinations" | "pollinations-ai" => Self::default_pollinations_models(),
+                    "cloudflare" | "cloudflare-ai" | "workers-ai" => {
+                        Self::default_cloudflare_models()
+                    }
+                    "longcat" | "longcat-chat" | "meituan" => Self::default_longcat_models(),
                     "ollama" => vec![
                         ModelInfo {
                             id: "qwen2.5-coder".to_string(),
@@ -1236,6 +1338,19 @@ impl ModelFetcher {
             "nvidia" | "nim" | "nvidia-nim" => &["nvidia"],
             "opencode" | "opencode-zen" | "zen" => &["opencode"],
             "cerebras" => &["cerebras"],
+            "sambanova" | "sambanova-cloud" => &["sambanova"],
+            "siliconflow" | "silicon-flow" | "sf" => &["siliconflow", "siliconflow-cn"],
+            "modelscope" | "model-scope" => &["modelscope"],
+            "longcat" | "longcat-chat" | "meituan" => &["longcat"],
+            "chutes" | "chutes-ai" => &["chutes"],
+            "cohere" => &["cohere"],
+            "scaleway" | "scaleway-ai" => &["scaleway"],
+            "iflow" | "iflow-cn" => &["iflow"],
+            "fireworks" | "fireworks-ai" => &["fireworks-ai", "fireworks"],
+            "cloudflare" | "cloudflare-ai" | "workers-ai" => {
+                &["cloudflare-workers-ai", "cloudflare"]
+            }
+            "openai-codex" | "chatgpt" | "codex" => &["openai"],
             "agnes" | "agnes-ai" => &["agnes"],
             "ofox" | "ofoxai" => &["ofox"],
             "aihubmix" => &["aihubmix"],
@@ -1862,6 +1977,153 @@ impl ModelFetcher {
                 description: Some("Ultra-fast compact reasoning model".to_string()),
                 context_length: Some(200_000),
                 is_free: false,
+            },
+        ]
+    }
+
+    fn default_openai_codex_models() -> Vec<ModelInfo> {
+        vec![
+            ModelInfo {
+                id: "gpt-5.3-codex".to_string(),
+                name: "GPT-5.3 Codex (ChatGPT Subscription)".to_string(),
+                description: Some(
+                    "Default Codex subscription coding model via OpenAI Responses API".to_string(),
+                ),
+                context_length: Some(400_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "gpt-5.4".to_string(),
+                name: "GPT-5.4 (ChatGPT Subscription)".to_string(),
+                description: Some("Flagship GPT-5.4 reasoning & coding model".to_string()),
+                context_length: Some(400_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "gpt-5.2-codex".to_string(),
+                name: "GPT-5.2 Codex (ChatGPT Subscription)".to_string(),
+                description: Some("Agentic software engineering Codex model".to_string()),
+                context_length: Some(400_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "gpt-5.1-codex-max".to_string(),
+                name: "GPT-5.1 Codex Max".to_string(),
+                description: Some(
+                    "Deep multi-step Codex architecture & refactoring model".to_string(),
+                ),
+                context_length: Some(400_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "gpt-5.1-codex-mini".to_string(),
+                name: "GPT-5.1 Codex Mini (Fast)".to_string(),
+                description: Some(
+                    "Low-latency Codex model preserving subscription quota".to_string(),
+                ),
+                context_length: Some(400_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "gpt-5-codex".to_string(),
+                name: "GPT-5 Codex".to_string(),
+                description: Some("Codex subscription coding model".to_string()),
+                context_length: Some(400_000),
+                is_free: true,
+            },
+        ]
+    }
+
+    fn default_pollinations_models() -> Vec<ModelInfo> {
+        vec![
+            ModelInfo {
+                id: "openai".to_string(),
+                name: "Pollinations OpenAI (Free)".to_string(),
+                description: Some("Default free no-key-required text/coding model".to_string()),
+                context_length: Some(128_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "openai-fast".to_string(),
+                name: "Pollinations OpenAI Fast (Free)".to_string(),
+                description: Some("Low-latency free Pollinations model".to_string()),
+                context_length: Some(128_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "qwen-coder".to_string(),
+                name: "Pollinations Qwen Coder (Free)".to_string(),
+                description: Some("Code-specialized Qwen model on Pollinations".to_string()),
+                context_length: Some(128_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "deepseek".to_string(),
+                name: "Pollinations DeepSeek (Free)".to_string(),
+                description: Some("DeepSeek open model routed via Pollinations".to_string()),
+                context_length: Some(128_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "mistral".to_string(),
+                name: "Pollinations Mistral (Free)".to_string(),
+                description: Some("Mistral open model routed via Pollinations".to_string()),
+                context_length: Some(128_000),
+                is_free: true,
+            },
+        ]
+    }
+
+    fn default_cloudflare_models() -> Vec<ModelInfo> {
+        vec![
+            ModelInfo {
+                id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast".to_string(),
+                name: "Llama 3.3 70B FP8 Fast (Workers AI)".to_string(),
+                description: Some("Cloudflare Workers AI (10,000 free Neurons/day)".to_string()),
+                context_length: Some(128_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "@cf/qwen/qwen2.5-coder-32b-instruct".to_string(),
+                name: "Qwen 2.5 Coder 32B (Workers AI)".to_string(),
+                description: Some(
+                    "Code-specialized Qwen model on Cloudflare Workers AI".to_string(),
+                ),
+                context_length: Some(32_768),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b".to_string(),
+                name: "DeepSeek R1 Distill Qwen 32B (Workers AI)".to_string(),
+                description: Some("Reasoning model on Cloudflare Workers AI".to_string()),
+                context_length: Some(65_536),
+                is_free: true,
+            },
+        ]
+    }
+
+    fn default_longcat_models() -> Vec<ModelInfo> {
+        vec![
+            ModelInfo {
+                id: "LongCat-Flash-Chat".to_string(),
+                name: "LongCat Flash Chat".to_string(),
+                description: Some("High-throughput LongCat chat & coding model".to_string()),
+                context_length: Some(128_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "LongCat-Flash-Thinking".to_string(),
+                name: "LongCat Flash Thinking".to_string(),
+                description: Some("LongCat extended reasoning model".to_string()),
+                context_length: Some(128_000),
+                is_free: true,
+            },
+            ModelInfo {
+                id: "LongCat-2.6-Flash-Preview".to_string(),
+                name: "LongCat 2.6 Flash Preview".to_string(),
+                description: Some("LongCat long-context preview model (up to 1M ctx)".to_string()),
+                context_length: Some(1_000_000),
+                is_free: true,
             },
         ]
     }

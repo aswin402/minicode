@@ -12,6 +12,8 @@ pub const WORKSPACE_DIR_NAME: &str = ".minicode";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 /// Global workspaces registry file name (workspaces.toml)
 pub const WORKSPACES_FILE_NAME: &str = "workspaces.toml";
+/// Isolated OAuth credentials store filename (~/.config/minicode/auth.json)
+pub const AUTH_STORE_FILE_NAME: &str = "auth.json";
 /// Default environment variable file (.env)
 pub const ENV_FILE_NAME: &str = ".env";
 /// Memory storage JSON file name
@@ -573,6 +575,16 @@ pub const BLOCKED_PREFIXES: &[&str] = &[
     "Z_AI_",
     "GLM_",
     "BIGMODEL_",
+    "SAMBANOVA_",
+    "SILICONFLOW_",
+    "MODELSCOPE_",
+    "LONGCAT_",
+    "CHUTES_",
+    "SCALEWAY_",
+    "SCW_",
+    "POLLINATIONS_",
+    "IFLOW_",
+    "CHATGPT_",
     "CLERK_",
     "SUPABASE_",
     "FIREBASE_",
@@ -756,6 +768,34 @@ pub const AIHUBMIX_MODELS_API_URL: &str = "https://aihubmix.com/api/v1/models";
 pub const KIMI_BASE_URL: &str = "https://api.moonshot.ai/v1";
 /// Kimi (Moonshot AI China) OpenAI-compatible base URL
 pub const KIMI_CN_BASE_URL: &str = "https://api.moonshot.cn/v1";
+/// ChatGPT / Codex subscription Responses API endpoint
+pub const OPENAI_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
+/// SambaNova Cloud OpenAI-compatible base URL
+pub const SAMBANOVA_BASE_URL: &str = "https://api.sambanova.ai/v1";
+/// SiliconFlow Global OpenAI-compatible base URL
+pub const SILICONFLOW_BASE_URL: &str = "https://api.siliconflow.com/v1";
+/// SiliconFlow China OpenAI-compatible base URL
+pub const SILICONFLOW_CN_BASE_URL: &str = "https://api.siliconflow.cn/v1";
+/// ModelScope Community API-Inference OpenAI-compatible base URL
+pub const MODELSCOPE_BASE_URL: &str = "https://api-inference.modelscope.cn/v1";
+/// LongCat Global OpenAI-compatible base URL
+pub const LONGCAT_BASE_URL: &str = "https://api.longcat.chat/openai/v1";
+/// LongCat Alternate OpenAI-compatible base URL
+pub const LONGCAT_ALT_BASE_URL: &str = "https://api.longcat.ai/openai/v1";
+/// Chutes AI Serverless OpenAI-compatible base URL
+pub const CHUTES_BASE_URL: &str = "https://llm.chutes.ai/v1";
+/// Cohere OpenAI-Compatibility API base URL
+pub const COHERE_BASE_URL: &str = "https://api.cohere.ai/compatibility/v1";
+/// Scaleway Generative APIs OpenAI-compatible base URL
+pub const SCALEWAY_BASE_URL: &str = "https://api.scaleway.ai/v1";
+/// Pollinations AI OpenAI-compatible base URL
+pub const POLLINATIONS_BASE_URL: &str = "https://text.pollinations.ai/openai";
+/// iFlow OpenAI-compatible base URL
+pub const IFLOW_BASE_URL: &str = "https://apis.iflow.cn/v1";
+/// Fireworks AI OpenAI-compatible base URL
+pub const FIREWORKS_BASE_URL: &str = "https://api.fireworks.ai/inference/v1";
+/// Cloudflare Workers AI base URL template (requires account ID via CLOUDFLARE_ACCOUNT_ID or custom_endpoints)
+pub const CLOUDFLARE_AI_BASE_URL: &str = "https://api.cloudflare.com/client/v4/accounts";
 /// Universal live community model specification catalog (models.dev)
 pub const MODELS_DEV_CATALOG_URL: &str = "https://models.dev/api.json";
 /// Ollama default API base URL
@@ -778,25 +818,37 @@ pub const DEFAULT_FALLBACK_MODEL_NAME: &str = "default-model";
 
 /// Supported LLM providers selectable in the TUI provider picker
 pub const SUPPORTED_PROVIDERS: &[&str] = &[
+    "openai-codex",
     "anthropic",
     "openrouter",
     "gemini",
     "openai",
     "deepseek",
     "groq",
+    "cerebras",
+    "sambanova",
     "z.ai",
     "kimi",
-    "huggingface",
+    "mistral",
     "nvidia",
+    "huggingface",
+    "siliconflow",
+    "modelscope",
+    "longcat",
+    "chutes",
+    "cohere",
+    "scaleway",
+    "pollinations",
+    "iflow",
+    "fireworks",
+    "cloudflare",
     "opencode",
-    "cerebras",
     "agnes",
     "nara",
     "ofox",
     "aihubmix",
     "minimax",
     "together",
-    "mistral",
     "ollama",
     "lmstudio",
     "vllm",
@@ -814,6 +866,30 @@ pub const DEFAULT_MODEL_GEMINI: &str = ":auto";
 pub const OPENROUTER_DEFAULT_MODEL: &str = "anthropic/claude-3.7-sonnet";
 /// OpenAI default model used when config omits one
 pub const OPENAI_DEFAULT_MODEL: &str = "gpt-4o";
+/// ChatGPT / Codex subscription OAuth default model
+pub const OPENAI_CODEX_DEFAULT_MODEL: &str = "gpt-5.3-codex";
+/// SambaNova Cloud default model used when config omits one
+pub const SAMBANOVA_DEFAULT_MODEL: &str = "Meta-Llama-3.3-70B-Instruct";
+/// SiliconFlow default free-tier model used when config omits one
+pub const SILICONFLOW_DEFAULT_MODEL: &str = "Qwen/Qwen2.5-7B-Instruct";
+/// ModelScope default free-tier model used when config omits one
+pub const MODELSCOPE_DEFAULT_MODEL: &str = "Qwen/Qwen2.5-Coder-32B-Instruct";
+/// LongCat default high-free-limit model used when config omits one
+pub const LONGCAT_DEFAULT_MODEL: &str = "LongCat-Flash-Chat";
+/// Chutes AI default open-weights model used when config omits one
+pub const CHUTES_DEFAULT_MODEL: &str = "deepseek-ai/DeepSeek-V3-0324";
+/// Cohere default free-trial model used when config omits one
+pub const COHERE_DEFAULT_MODEL: &str = "command-a-03-2025";
+/// Scaleway Generative APIs default model used when config omits one
+pub const SCALEWAY_DEFAULT_MODEL: &str = "qwen2.5-coder-32b-instruct";
+/// Pollinations AI default keyless-free model used when config omits one
+pub const POLLINATIONS_DEFAULT_MODEL: &str = "openai";
+/// iFlow default free-developer-tier model used when config omits one
+pub const IFLOW_DEFAULT_MODEL: &str = "qwen3-coder-plus";
+/// Fireworks AI default open-weights model used when config omits one
+pub const FIREWORKS_DEFAULT_MODEL: &str = "accounts/fireworks/models/deepseek-v3";
+/// Cloudflare Workers AI default free-tier model used when config omits one
+pub const CLOUDFLARE_AI_DEFAULT_MODEL: &str = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 /// DeepSeek default model used when config omits one
 pub const DEEPSEEK_DEFAULT_MODEL: &str = "deepseek-chat";
 /// MiniMax default model used when config omits one

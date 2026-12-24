@@ -5,6 +5,23 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### ChatGPT / Codex Subscription OAuth (`openai-codex`), Native OpenAI Responses API Provider & 11 New Free-Tier OpenAI-Compatible Providers
+
+#### 🔐 Pure-Rust ChatGPT / Codex OAuth 2.0 Manager & `minicode auth` CLI (`src/auth/{mod,codex_oauth}.rs`, `src/main.rs`, `src/ui/setup/wizard.rs`, `src/ui/modals/settings.rs`)
+- Added zero-new-dependency pure-Rust OAuth 2.0 authentication for ChatGPT Plus/Pro/Team/Enterprise subscriptions (`openai-codex`, aliases `chatgpt`/`codex`), supporting Browser PKCE (`http://127.0.0.1:1455/auth/callback`, RFC 7636 `S256` via `tool_lattice::crypto::sha256_bytes`), headless/SSH Device Code (`https://auth.openai.com/codex/device`), and optional read-only snapshot import from Codex CLI (`~/.codex/auth.json`).
+- Persists OAuth sessions atomically with `0600` Unix permissions in an isolated `~/.config/minicode/auth.json` store (`MINICODE_AUTH_FILE` overrideable), extracts JWT `chatgpt_account_id`, `chatgpt_plan_type`, `email`, and `exp` claims, and serializes proactive token refresh behind a process-wide single-flight `tokio::sync::Mutex` to prevent concurrent `refresh_token_reused` races.
+- Added `minicode auth login [openai-codex] [--device-code | --browser | --no-browser | --import-codex | --no-activate]`, `minicode auth status [--json]`, and `minicode auth logout [openai-codex]`, plus full OAuth login/logout/import flows in `minicode setup` and `[oauth]`/`[login]` badges in `/settings`.
+
+#### ⚡ Native OpenAI Responses API Streaming Provider (`src/agent/providers/openai_responses.rs`, `src/agent/providers/{factory,mod}.rs`, `src/agent/{models,pricing}.rs`)
+- Implemented `OpenAiResponsesProvider` over the OpenAI Responses API (`https://chatgpt.com/backend-api/codex/responses` for `openai-codex` OAuth and `https://api.openai.com/v1/responses` for static Bearer API keys), translating system `instructions`, multimodal `input` items, flat function tool schemas, `<thought>` reasoning summaries, and LATTICE `prompt_cache_key` KV-cache affinity natively.
+- Reuses `SseLineDecoder` for chunked SSE streaming with deduplicated tool-call assembly, single-flight HTTP `401` token refresh retry, `400/422` optional-field self-healing, `429` / `usage_limit_reached` mapping to `ProviderError::RateLimited` (enabling automatic 4-slot `FallbackChainProvider` failover), curated Codex models (`gpt-5.3-codex`, `gpt-5.4`, `gpt-5.2-codex`, `gpt-5.1-codex-max`, `gpt-5.1-codex-mini`, `gpt-5-codex`), and `$0.00` marginal API spend tracking.
+
+#### 🌐 11 New Free-Tier & High-Quota OpenAI-Compatible Providers (`src/constants.rs`, `src/agent/providers/{factory,mod}.rs`, `src/config_impl/{provider_resolution,load_and_merge}.rs`, `src/agent/models.rs`, `src/ui/setup/wizard.rs`, `tests/integration_setup_wizard.rs`)
+- Expanded `SUPPORTED_PROVIDERS` and `SetupWizard::provider_catalog` from 23 to **35 providers**, adding first-class support for **`sambanova`** (SambaNova Cloud), **`siliconflow`** (with global + `.cn` regional failover), **`modelscope`**, **`longcat`** (500K–5M daily free tokens, `.chat`/`.ai` failover), **`chutes`**, **`cohere`** (OpenAI-compatibility free Trial API), **`scaleway`** (1M free starter tokens), **`pollinations`** (keyless zero-signup free tier with optional API key), **`iflow`**, **`fireworks`**, and **`cloudflare`** (Workers AI 10,000 free Neurons/day with dynamic `CLOUDFLARE_ACCOUNT_ID` base URL resolution).
+- Refreshed free-tier daily quota hints across existing providers (`cerebras`, `groq`, `gemini`, `mistral`, `z.ai`, `nvidia`, `openrouter`, `huggingface`, `opencode`), added sandbox secret-prefix blocks (`BLOCKED_PREFIXES`), and verified with unit + integration tests (`forge check --tests -j 1`, `forge clippy -j 1 -- -D warnings`, `forge fmt --check`).
+
 ## [0.7.7] — 2026-12-24
 
 ### Pure-Rust LATTICE Context Management Engine: Decoupled `LazySweep` Ski-Rental, Zero-Regex Zone-0 Prefix Aligner, SSA `LiveAlias`/FastCDC/Engram/`MediaFrame` Tiering, Reverse-CAPTCHA Security & Context Benchmark Arena

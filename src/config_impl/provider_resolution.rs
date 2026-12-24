@@ -49,6 +49,26 @@ impl Config {
         }
     }
 
+    /// Returns true if the provider authenticates via OAuth 2.0 subscription flow
+    /// (e.g. `openai-codex` / ChatGPT Plus/Pro/Team) rather than a static API key.
+    #[must_use]
+    pub fn is_oauth_provider(&self, provider_name: &str) -> bool {
+        matches!(
+            provider_name.trim().to_lowercase().as_str(),
+            "openai-codex" | "chatgpt" | "codex"
+        )
+    }
+
+    /// Returns true if the provider works without an API key on its public free tier
+    /// (while optionally accepting an API key for higher limits).
+    #[must_use]
+    pub fn is_keyless_optional_provider(&self, provider_name: &str) -> bool {
+        matches!(
+            provider_name.trim().to_lowercase().as_str(),
+            "pollinations" | "pollinations-ai"
+        )
+    }
+
     /// Returns true if the provider runs locally (e.g. Ollama, LM Studio, vLLM, LocalAI, or localhost endpoint)
     /// where API keys are strictly optional.
     pub fn is_local_provider(&self, provider_name: &str) -> bool {
@@ -111,6 +131,9 @@ impl Config {
             "local" | "localhost" | "localai" | "llama.cpp" | "llamacpp" | "jan" => {
                 Some(crate::constants::LOCALAI_DEFAULT_BASE_URL.to_string())
             }
+            "cloudflare" | "cloudflare-ai" | "workers-ai" => {
+                crate::agent::providers::factory::resolve_cloudflare_workers_ai_url()
+            }
             _ => None,
         }
     }
@@ -119,6 +142,7 @@ impl Config {
     #[allow(dead_code)]
     pub fn static_default_model_for_provider(provider_name: &str) -> &'static str {
         match provider_name.to_lowercase().as_str() {
+            "openai-codex" | "chatgpt" | "codex" => crate::constants::OPENAI_CODEX_DEFAULT_MODEL,
             "gemini" | "google" => "gemini-2.0-flash",
             "anthropic" | "claude" => crate::constants::ANTHROPIC_DEFAULT_MODEL,
             "openrouter" => crate::constants::OPENROUTER_DEFAULT_MODEL,
@@ -133,6 +157,19 @@ impl Config {
             "nvidia" | "nim" | "nvidia-nim" => crate::constants::NVIDIA_NIM_DEFAULT_MODEL,
             "opencode" | "opencode-zen" | "zen" => crate::constants::OPENCODE_ZEN_DEFAULT_MODEL,
             "cerebras" => crate::constants::CEREBRAS_DEFAULT_MODEL,
+            "sambanova" | "sambanova-cloud" => crate::constants::SAMBANOVA_DEFAULT_MODEL,
+            "siliconflow" | "silicon-flow" | "sf" => crate::constants::SILICONFLOW_DEFAULT_MODEL,
+            "modelscope" | "model-scope" => crate::constants::MODELSCOPE_DEFAULT_MODEL,
+            "longcat" | "longcat-chat" | "meituan" => crate::constants::LONGCAT_DEFAULT_MODEL,
+            "chutes" | "chutes-ai" => crate::constants::CHUTES_DEFAULT_MODEL,
+            "cohere" => crate::constants::COHERE_DEFAULT_MODEL,
+            "scaleway" | "scaleway-ai" => crate::constants::SCALEWAY_DEFAULT_MODEL,
+            "pollinations" | "pollinations-ai" => crate::constants::POLLINATIONS_DEFAULT_MODEL,
+            "iflow" | "iflow-cn" => crate::constants::IFLOW_DEFAULT_MODEL,
+            "fireworks" | "fireworks-ai" => crate::constants::FIREWORKS_DEFAULT_MODEL,
+            "cloudflare" | "cloudflare-ai" | "workers-ai" => {
+                crate::constants::CLOUDFLARE_AI_DEFAULT_MODEL
+            }
             "agnes" | "agnes-ai" => crate::constants::AGNES_DEFAULT_MODEL,
             "nara" | "nararouter" | "bynara" => crate::constants::NARA_DEFAULT_MODEL,
             "ofox" | "ofoxai" => crate::constants::OFOX_DEFAULT_MODEL,
@@ -200,26 +237,38 @@ impl Config {
     /// followed by local providers (`ollama`, `lmstudio`).
     /// If any has a valid key (or is local and configured), returns `(provider_name, default_model)`.
     pub fn find_first_configured_provider(&self) -> Option<(&str, &str)> {
-        const CLOUD_PROVIDERS: [&str; 19] = [
+        const CLOUD_PROVIDERS: [&str; 31] = [
+            "openai-codex",
             "anthropic",
             "gemini",
             "openai",
             "openrouter",
             "deepseek",
             "groq",
+            "cerebras",
+            "sambanova",
             "mistral",
             "together",
             "minimax",
             "z.ai",
             "huggingface",
             "nvidia",
+            "siliconflow",
+            "modelscope",
+            "longcat",
+            "chutes",
+            "cohere",
+            "scaleway",
+            "iflow",
+            "fireworks",
+            "cloudflare",
             "opencode",
-            "cerebras",
             "agnes",
             "nara",
             "ofox",
             "aihubmix",
             "kimi",
+            "pollinations",
         ];
 
         for &provider in &CLOUD_PROVIDERS {
@@ -529,6 +578,25 @@ impl Config {
             .into());
         }
 
+        // 0. Subscription OAuth provider (`openai-codex` / `chatgpt` / `codex`)
+        if self.is_oauth_provider(&norm) {
+            if let Ok(tok) =
+                env_trimmed("OPENAI_CODEX_TOKEN").or_else(|_| env_trimmed("CHATGPT_OAUTH_TOKEN"))
+            {
+                if !tok.is_empty() {
+                    return Ok(tok);
+                }
+            }
+            if crate::auth::has_openai_codex_credentials() {
+                return Ok("oauth:openai-codex".to_string());
+            }
+            return Err(ConfigError::MissingApiKey {
+                provider: provider_name.to_string(),
+                env_var: "minicode auth login openai-codex (or OPENAI_CODEX_TOKEN)".to_string(),
+            }
+            .into());
+        }
+
         // 1. Check environment variables
         let env_val = match norm.as_str() {
             "gemini" | "google" => {
@@ -558,6 +626,23 @@ impl Config {
                 env_trimmed("OPENCODE_API_KEY").or_else(|_| env_trimmed("OPENCODE_ZEN_API_KEY"))
             }
             "cerebras" => env_trimmed("CEREBRAS_API_KEY"),
+            "sambanova" | "sambanova-cloud" => env_trimmed("SAMBANOVA_API_KEY"),
+            "siliconflow" | "silicon-flow" | "sf" => env_trimmed("SILICONFLOW_API_KEY"),
+            "modelscope" | "model-scope" => {
+                env_trimmed("MODELSCOPE_API_KEY").or_else(|_| env_trimmed("MODELSCOPE_TOKEN"))
+            }
+            "longcat" | "longcat-chat" | "meituan" => env_trimmed("LONGCAT_API_KEY"),
+            "chutes" | "chutes-ai" => env_trimmed("CHUTES_API_KEY"),
+            "cohere" => env_trimmed("COHERE_API_KEY"),
+            "scaleway" | "scaleway-ai" => {
+                env_trimmed("SCALEWAY_API_KEY").or_else(|_| env_trimmed("SCW_SECRET_KEY"))
+            }
+            "pollinations" | "pollinations-ai" => env_trimmed("POLLINATIONS_API_KEY"),
+            "iflow" | "iflow-cn" => env_trimmed("IFLOW_API_KEY"),
+            "fireworks" | "fireworks-ai" => env_trimmed("FIREWORKS_API_KEY"),
+            "cloudflare" | "cloudflare-ai" | "workers-ai" => {
+                env_trimmed("CLOUDFLARE_API_TOKEN").or_else(|_| env_trimmed("CLOUDFLARE_API_KEY"))
+            }
             "agnes" | "agnes-ai" => env_trimmed("AGNES_API_KEY"),
             "nara" | "nararouter" | "bynara" => {
                 env_trimmed("NARA_API_KEY").or_else(|_| env_trimmed("NARAROUTER_API_KEY"))
@@ -621,6 +706,18 @@ impl Config {
                     .api_keys
                     .get("kimi")
                     .or_else(|| self.provider.api_keys.get("moonshot")),
+                "sambanova" | "sambanova-cloud" => self.provider.api_keys.get("sambanova"),
+                "siliconflow" | "silicon-flow" | "sf" => self.provider.api_keys.get("siliconflow"),
+                "modelscope" | "model-scope" => self.provider.api_keys.get("modelscope"),
+                "longcat" | "longcat-chat" | "meituan" => self.provider.api_keys.get("longcat"),
+                "chutes" | "chutes-ai" => self.provider.api_keys.get("chutes"),
+                "scaleway" | "scaleway-ai" => self.provider.api_keys.get("scaleway"),
+                "pollinations" | "pollinations-ai" => self.provider.api_keys.get("pollinations"),
+                "iflow" | "iflow-cn" => self.provider.api_keys.get("iflow"),
+                "fireworks" | "fireworks-ai" => self.provider.api_keys.get("fireworks"),
+                "cloudflare" | "cloudflare-ai" | "workers-ai" => {
+                    self.provider.api_keys.get("cloudflare")
+                }
                 "openrouter" => self.provider.api_keys.get("openrouter"),
                 _ => None,
             })
@@ -630,8 +727,9 @@ impl Config {
             }
         }
 
-        // 3. Localhost and local models run without requiring an API key (it is optional)
-        if self.is_local_provider(provider_name) {
+        // 3. Localhost/local models and keyless-optional free providers run without requiring an API key
+        if self.is_local_provider(provider_name) || self.is_keyless_optional_provider(provider_name)
+        {
             return Ok(String::new());
         }
 
@@ -650,6 +748,17 @@ impl Config {
             "nvidia" | "nim" | "nvidia-nim" => "NVIDIA_API_KEY",
             "opencode" | "opencode-zen" | "zen" => "OPENCODE_API_KEY",
             "cerebras" => "CEREBRAS_API_KEY",
+            "sambanova" | "sambanova-cloud" => "SAMBANOVA_API_KEY",
+            "siliconflow" | "silicon-flow" | "sf" => "SILICONFLOW_API_KEY",
+            "modelscope" | "model-scope" => "MODELSCOPE_API_KEY",
+            "longcat" | "longcat-chat" | "meituan" => "LONGCAT_API_KEY",
+            "chutes" | "chutes-ai" => "CHUTES_API_KEY",
+            "cohere" => "COHERE_API_KEY",
+            "scaleway" | "scaleway-ai" => "SCALEWAY_API_KEY",
+            "pollinations" | "pollinations-ai" => "POLLINATIONS_API_KEY",
+            "iflow" | "iflow-cn" => "IFLOW_API_KEY",
+            "fireworks" | "fireworks-ai" => "FIREWORKS_API_KEY",
+            "cloudflare" | "cloudflare-ai" | "workers-ai" => "CLOUDFLARE_API_TOKEN",
             "agnes" | "agnes-ai" => "AGNES_API_KEY",
             "nara" | "nararouter" | "bynara" => "NARA_API_KEY",
             "ofox" | "ofoxai" => "OFOX_API_KEY",

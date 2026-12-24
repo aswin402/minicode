@@ -340,7 +340,7 @@ struct Cli {
     #[arg(short = 'm', long, global = true)]
     model: Option<String>,
 
-    /// Override the LLM provider (openrouter, gemini, anthropic, openai, ollama)
+    /// Override the LLM provider (openai-codex, openrouter, gemini, anthropic, openai, groq, cerebras, sambanova, longcat, pollinations, ollama, ...)
     #[arg(short = 'p', long, global = true)]
     provider: Option<String>,
 
@@ -402,6 +402,13 @@ enum Commands {
     /// Interactive configuration wizard (setup active provider, models, and API keys)
     #[command(alias = "configure", alias = "config", alias = "settings")]
     Setup,
+
+    /// Manage OAuth sign-in sessions for subscription providers (ChatGPT / Codex OAuth)
+    #[command(alias = "oauth")]
+    Auth {
+        #[command(subcommand)]
+        action: AuthCommands,
+    },
 
     /// Check for updates, back up user data & binaries, and self-update minicode (or --rollback)
     #[command(alias = "upgrade")]
@@ -813,6 +820,50 @@ enum PowerCommands {
 }
 
 #[derive(Subcommand, Debug)]
+enum AuthCommands {
+    /// Sign in to a subscription provider via OAuth 2.0 (default: openai-codex / ChatGPT Plus/Pro/Team)
+    Login {
+        /// Provider to authenticate (default: openai-codex)
+        #[arg(default_value = "openai-codex")]
+        provider: String,
+
+        /// Use headless/SSH Device Code flow (https://auth.openai.com/codex/device)
+        #[arg(long)]
+        device_code: bool,
+
+        /// Force local Browser PKCE OAuth flow on http://localhost:1455/auth/callback (default)
+        #[arg(long)]
+        browser: bool,
+
+        /// Do not auto-open the system browser (print authorization URL to copy-paste)
+        #[arg(long)]
+        no_browser: bool,
+
+        /// One-time read-only import of existing OAuth tokens from Codex CLI (~/.codex/auth.json)
+        #[arg(long)]
+        import_codex: bool,
+
+        /// Keep current active provider instead of switching default provider to openai-codex
+        #[arg(long)]
+        no_activate: bool,
+    },
+
+    /// Display stored OAuth authentication status, plan type, and token expiry
+    Status {
+        /// Output machine-readable JSON status
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Clear stored OAuth credentials from ~/.config/minicode/auth.json
+    Logout {
+        /// Provider to log out from (default: openai-codex)
+        #[arg(default_value = "openai-codex")]
+        provider: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum StackCommands {
     /// List all available built-in and custom stacks
     List,
@@ -1183,9 +1234,13 @@ async fn main() -> anyhow::Result<()> {
     }
     let workspace_canonical = std::fs::canonicalize(&workspace_dir).unwrap_or(workspace_dir);
 
-    // 2. Dispatch early commands (setup, logs) immediately before file logger initialization
+    // 2. Dispatch early commands (setup, auth, logs) immediately before file logger initialization
     if let Some(Commands::Setup) = cli.command {
         ui::setup::SetupWizard::run(&workspace_canonical).await?;
+        return Ok(());
+    }
+    if let Some(Commands::Auth { action }) = cli.command {
+        handle_auth_cli(&workspace_canonical, action).await?;
         return Ok(());
     }
     if let Some(Commands::Update { check, rollback }) = cli.command {
@@ -1289,8 +1344,10 @@ async fn main() -> anyhow::Result<()> {
 
     // 5. Dispatch execution mode
     match cli.command {
-        Some(Commands::Setup) | Some(Commands::Update { .. }) => unreachable!(), // Handled earlier
-        Some(Commands::Logs { .. }) => unreachable!(),                           // Handled earlier
+        Some(Commands::Setup) | Some(Commands::Auth { .. }) | Some(Commands::Update { .. }) => {
+            unreachable!() // Handled earlier
+        }
+        Some(Commands::Logs { .. }) => unreachable!(), // Handled earlier
         Some(Commands::Assurance {
             live,
             trials,
@@ -3603,6 +3660,172 @@ fn handle_toon_cli(action: ToonCommands) -> Result<()> {
                 println!("{}", serde_json::to_string(&decoded)?);
             } else {
                 println!("{}", serde_json::to_string_pretty(&decoded)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_auth_cli(workspace: &Path, action: AuthCommands) -> anyhow::Result<()> {
+    use minicode::auth;
+
+    match action {
+        AuthCommands::Login {
+            provider,
+            device_code,
+            browser,
+            no_browser,
+            import_codex,
+            no_activate,
+        } => {
+            let norm = provider.trim().to_ascii_lowercase();
+            if !matches!(norm.as_str(), "openai-codex" | "chatgpt" | "codex") {
+                anyhow::bail!(
+                    "OAuth login is currently supported for 'openai-codex' (aliases: chatgpt, codex). \
+                     For API-key providers, run `minicode setup` or set the provider's API key env var."
+                );
+            }
+
+            let creds = if import_codex {
+                let imported = auth::import_from_codex_cli(None)?;
+                println!(
+                    "  ⚠ Imported read-only snapshot from Codex CLI (~/.codex/auth.json) into {}.",
+                    auth::codex_auth_store_path().display()
+                );
+                println!(
+                    "    Note: avoid refreshing simultaneously in Codex CLI & minicode; run `minicode auth login openai-codex` for an independent OAuth session."
+                );
+                imported
+            } else if device_code && !browser {
+                auth::login_device_code(|url, code| {
+                    println!();
+                    println!("  ChatGPT / Codex OAuth (Device Code)");
+                    println!("  1. Open:       {url}");
+                    println!("  2. Enter code: {code}");
+                    println!();
+                    println!("  Waiting for ChatGPT approval...");
+                })
+                .await?
+            } else {
+                auth::login_browser_pkce(!no_browser, |url| {
+                    println!();
+                    println!("  ChatGPT / Codex OAuth (Browser PKCE)");
+                    if no_browser {
+                        println!("  Open this URL in your browser to sign in:");
+                    } else {
+                        println!("  Opening browser... If it doesn't open, visit:");
+                    }
+                    println!("  {url}");
+                    println!();
+                    println!("  Listening on http://localhost:1455/auth/callback ...");
+                })
+                .await?
+            };
+
+            let plan = creds.plan_type.as_deref().unwrap_or("subscription");
+            let identity = creds
+                .email
+                .as_deref()
+                .or(creds.account_id.as_deref())
+                .unwrap_or("ChatGPT account");
+            println!();
+            println!("  ✔ Signed in to openai-codex ({identity} · {plan})");
+            println!(
+                "    Credentials: {}",
+                auth::codex_auth_store_path().display()
+            );
+
+            if !no_activate {
+                let mut cfg = ui::setup::SetupWizard::load_global_config_for_setup(workspace);
+                cfg.provider.default = "openai-codex".to_string();
+                cfg.provider.model = cfg.get_default_model_for_provider("openai-codex");
+                ui::configure::ConfigMenu::save_all(&cfg, workspace)?;
+                println!("    Active:      openai-codex / {}", cfg.provider.model);
+            }
+            println!();
+        }
+        AuthCommands::Status { json } => {
+            let store_path = auth::codex_auth_store_path();
+            let env_override = std::env::var("OPENAI_CODEX_TOKEN")
+                .or_else(|_| std::env::var("CHATGPT_OAUTH_TOKEN"))
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .is_some();
+            let creds = auth::load_openai_codex_credentials();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+
+            if json {
+                let payload = serde_json::json!({
+                    "provider": "openai-codex",
+                    "authenticated": env_override || creds.is_some(),
+                    "env_token_set": env_override,
+                    "store_path": store_path.display().to_string(),
+                    "endpoint": auth::codex_responses_endpoint(),
+                    "account_id": creds.as_ref().and_then(|c| c.account_id.clone()),
+                    "email": creds.as_ref().and_then(|c| c.email.clone()),
+                    "plan_type": creds.as_ref().and_then(|c| c.plan_type.clone()),
+                    "source": creds.as_ref().map(|c| c.source.clone()),
+                    "has_refresh_token": creds.as_ref().and_then(|c| c.refresh_token.as_ref()).is_some(),
+                    "expires_in_secs": creds.as_ref().and_then(|c| c.remaining_secs(now)),
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+                return Ok(());
+            }
+
+            println!();
+            println!("  ChatGPT / Codex OAuth Status (openai-codex)");
+            println!("  Store:    {}", store_path.display());
+            println!("  Endpoint: {}", auth::codex_responses_endpoint());
+            if let Some(c) = creds {
+                println!("  Status:   ✔ Authenticated ({})", c.source);
+                if let Some(ref email) = c.email {
+                    println!("  Email:    {email}");
+                }
+                if let Some(ref acct) = c.account_id {
+                    println!("  Account:  {acct}");
+                }
+                if let Some(ref plan) = c.plan_type {
+                    println!("  Plan:     {plan}");
+                }
+                if let Some(rem) = c.remaining_secs(now) {
+                    if rem > 0 {
+                        println!(
+                            "  Expiry:   in {} min (auto-refresh enabled: {})",
+                            rem / 60,
+                            c.refresh_token.is_some()
+                        );
+                    } else {
+                        println!(
+                            "  Expiry:   expired (will auto-refresh on next request: {})",
+                            c.refresh_token.is_some()
+                        );
+                    }
+                }
+            } else if env_override {
+                println!("  Status:   ✔ Authenticated via OPENAI_CODEX_TOKEN / CHATGPT_OAUTH_TOKEN env var");
+            } else {
+                println!("  Status:   ○ Not signed in");
+                println!("  Sign in:  minicode auth login openai-codex");
+                println!("  SSH/VPS:  minicode auth login openai-codex --device-code");
+            }
+            println!();
+        }
+        AuthCommands::Logout { provider } => {
+            let norm = provider.trim().to_ascii_lowercase();
+            if !matches!(norm.as_str(), "openai-codex" | "chatgpt" | "codex") {
+                anyhow::bail!("Unsupported OAuth provider '{provider}' (expected: openai-codex).");
+            }
+            let cleared = auth::logout_openai_codex()?;
+            if cleared {
+                println!(
+                    "  ✔ Cleared stored openai-codex OAuth credentials from {}.",
+                    auth::codex_auth_store_path().display()
+                );
+            } else {
+                println!("  ○ No stored openai-codex OAuth credentials were found.");
             }
         }
     }

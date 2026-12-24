@@ -1,8 +1,17 @@
 /// Dynamic pricing and dollar spend calculator for AI model token consumption.
 pub struct ModelPricing;
 
-/// Local/free provider prefixes whose token spend is always `$0.00`.
-const FREE_PROVIDER_MARKERS: &[&str] = &["ollama", "local", "lmstudio", "vllm", "llama.cpp"];
+/// Local/free/subscription provider prefixes whose marginal API spend is `$0.00`.
+const FREE_PROVIDER_MARKERS: &[&str] = &[
+    "ollama",
+    "local",
+    "lmstudio",
+    "vllm",
+    "llama.cpp",
+    "openai-codex",
+    "chatgpt",
+    "pollinations",
+];
 
 /// Offline fallback `(input_usd_per_1m, output_usd_per_1m)` table consulted only when live
 /// `models.dev` catalog pricing is not yet populated in memory.

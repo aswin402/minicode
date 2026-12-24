@@ -9,6 +9,7 @@
 
 pub mod agent;
 pub mod app;
+pub mod auth;
 pub mod blocks;
 pub mod config;
 pub mod constants;

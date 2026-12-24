@@ -2,6 +2,7 @@ use crate::agent::provider::Provider;
 use crate::agent::providers::anthropic::AnthropicProvider;
 use crate::agent::providers::gemini::GeminiProvider;
 use crate::agent::providers::openai::OpenAiCompatibleProvider;
+use crate::agent::providers::openai_responses::OpenAiResponsesProvider;
 use crate::agent::providers::unconfigured::UnconfiguredProvider;
 use crate::error::{ProviderError, Result};
 
@@ -98,6 +99,83 @@ const OPENAI_COMPAT_SPECS: &[OpenAiCompatSpec] = &[
         None,
     ),
     (
+        &["sambanova", "sambanova-cloud"],
+        "sambanova",
+        crate::constants::SAMBANOVA_BASE_URL,
+        crate::constants::SAMBANOVA_DEFAULT_MODEL,
+        None,
+    ),
+    (
+        &["siliconflow", "silicon-flow", "sf"],
+        "siliconflow",
+        crate::constants::SILICONFLOW_BASE_URL,
+        crate::constants::SILICONFLOW_DEFAULT_MODEL,
+        None,
+    ),
+    (
+        &["modelscope", "model-scope"],
+        "modelscope",
+        crate::constants::MODELSCOPE_BASE_URL,
+        crate::constants::MODELSCOPE_DEFAULT_MODEL,
+        None,
+    ),
+    (
+        &["longcat", "longcat-chat", "meituan"],
+        "longcat",
+        crate::constants::LONGCAT_BASE_URL,
+        crate::constants::LONGCAT_DEFAULT_MODEL,
+        None,
+    ),
+    (
+        &["chutes", "chutes-ai"],
+        "chutes",
+        crate::constants::CHUTES_BASE_URL,
+        crate::constants::CHUTES_DEFAULT_MODEL,
+        None,
+    ),
+    (
+        &["cohere"],
+        "cohere",
+        crate::constants::COHERE_BASE_URL,
+        crate::constants::COHERE_DEFAULT_MODEL,
+        None,
+    ),
+    (
+        &["scaleway", "scaleway-ai"],
+        "scaleway",
+        crate::constants::SCALEWAY_BASE_URL,
+        crate::constants::SCALEWAY_DEFAULT_MODEL,
+        None,
+    ),
+    (
+        &["pollinations", "pollinations-ai"],
+        "pollinations",
+        crate::constants::POLLINATIONS_BASE_URL,
+        crate::constants::POLLINATIONS_DEFAULT_MODEL,
+        Some("pollinations"),
+    ),
+    (
+        &["iflow", "iflow-cn"],
+        "iflow",
+        crate::constants::IFLOW_BASE_URL,
+        crate::constants::IFLOW_DEFAULT_MODEL,
+        None,
+    ),
+    (
+        &["fireworks", "fireworks-ai"],
+        "fireworks",
+        crate::constants::FIREWORKS_BASE_URL,
+        crate::constants::FIREWORKS_DEFAULT_MODEL,
+        None,
+    ),
+    (
+        &["cloudflare", "cloudflare-ai", "workers-ai"],
+        "cloudflare",
+        crate::constants::CLOUDFLARE_AI_BASE_URL,
+        crate::constants::CLOUDFLARE_AI_DEFAULT_MODEL,
+        None,
+    ),
+    (
         &["agnes", "agnes-ai"],
         "agnes",
         crate::constants::AGNES_BASE_URL,
@@ -155,6 +233,21 @@ const OPENAI_COMPAT_SPECS: &[OpenAiCompatSpec] = &[
     ),
 ];
 
+/// Resolves the Cloudflare Workers AI OpenAI-compatible base URL when `CLOUDFLARE_ACCOUNT_ID` is set.
+#[must_use]
+pub fn resolve_cloudflare_workers_ai_url() -> Option<String> {
+    let account_id = std::env::var("CLOUDFLARE_ACCOUNT_ID")
+        .or_else(|_| std::env::var("CF_ACCOUNT_ID"))
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())?;
+    Some(format!(
+        "{}/{}/ai/v1",
+        crate::constants::CLOUDFLARE_AI_BASE_URL.trim_end_matches('/'),
+        account_id
+    ))
+}
+
 /// Provider factory that supports custom base URLs for OpenAI-compatible endpoints
 pub fn create_provider_with_base_url(
     provider_name: &str,
@@ -192,6 +285,21 @@ pub fn create_provider_with_base_url(
             } else {
                 Ok(Box::new(OpenAiCompatibleProvider::openrouter(api_key)))
             }
+        }
+        "openai-codex" | "chatgpt" | "codex" => Ok(Box::new(OpenAiResponsesProvider::codex_oauth(
+            custom_base_url,
+        ))),
+        "cloudflare" | "cloudflare-ai" | "workers-ai" => {
+            let resolved_url = custom_base_url
+                .map(str::to_string)
+                .or_else(resolve_cloudflare_workers_ai_url)
+                .unwrap_or_else(|| crate::constants::CLOUDFLARE_AI_BASE_URL.to_string());
+            Ok(Box::new(OpenAiCompatibleProvider::new(
+                "cloudflare",
+                api_key,
+                &resolved_url,
+                crate::constants::CLOUDFLARE_AI_DEFAULT_MODEL,
+            )))
         }
         "openai" => {
             if let Some(url) = custom_base_url {

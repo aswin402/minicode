@@ -213,9 +213,17 @@ impl SettingsModalState {
         for &prov in SUPPORTED_PROVIDERS {
             if config.is_local_provider(prov) {
                 map.insert(prov.to_string(), "local".to_string());
+            } else if config.is_oauth_provider(prov) {
+                if config.get_api_key(prov).is_ok() {
+                    map.insert(prov.to_string(), "oauth".to_string());
+                } else {
+                    map.insert(prov.to_string(), "oauth-needed".to_string());
+                }
             } else if let Ok(key) = config.get_api_key(prov) {
                 if !key.trim().is_empty() {
                     map.insert(prov.to_string(), crate::config::mask_api_key(&key));
+                } else if config.is_keyless_optional_provider(prov) {
+                    map.insert(prov.to_string(), "free".to_string());
                 }
             }
         }
@@ -771,6 +779,15 @@ fn render_provider_and_model_picker(
             {
                 Some("local") => {
                     spans.push(Span::styled("[local] ", Style::default().fg(theme.info)));
+                }
+                Some("oauth") => {
+                    spans.push(Span::styled("[oauth] ", Style::default().fg(theme.success)));
+                }
+                Some("oauth-needed") => {
+                    spans.push(Span::styled("[login] ", Style::default().fg(theme.warning)));
+                }
+                Some("free") => {
+                    spans.push(Span::styled("[free] ", Style::default().fg(theme.info)));
                 }
                 Some(_) => {
                     spans.push(Span::styled("[key] ", Style::default().fg(theme.success)));

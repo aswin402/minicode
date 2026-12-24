@@ -4,6 +4,7 @@ pub mod anthropic;
 pub mod factory;
 pub mod gemini;
 pub mod openai;
+pub mod openai_responses;
 pub mod resilient;
 pub mod unconfigured;
 
@@ -18,6 +19,8 @@ pub use factory::{
 pub use gemini::GeminiProvider;
 #[allow(unused_imports)]
 pub use openai::OpenAiCompatibleProvider;
+#[allow(unused_imports)]
+pub use openai_responses::OpenAiResponsesProvider;
 #[allow(unused_imports)]
 pub use resilient::{FallbackChainProvider, FallbackTarget, ResilientProvider};
 #[allow(unused_imports)]
@@ -761,12 +764,23 @@ pub fn canonical_provider_key(provider: &str) -> String {
     match provider.trim().to_ascii_lowercase().as_str() {
         "claude" | "anthropic" => "anthropic".to_string(),
         "google" | "gemini" => "gemini".to_string(),
+        "openai-codex" | "chatgpt" | "codex" => "openai-codex".to_string(),
         "z.ai" | "z_ai" => "z.ai".to_string(),
         "zhipu" | "glm" | "bigmodel" => "zhipu".to_string(),
         "kimi" | "moonshot" | "moonshotai" => "kimi".to_string(),
         "hf" | "huggingface" => "huggingface".to_string(),
         "nim" | "nvidia-nim" | "nvidia" => "nvidia".to_string(),
         "opencode-zen" | "zen" | "opencode" => "opencode".to_string(),
+        "sambanova" | "sambanova-cloud" => "sambanova".to_string(),
+        "siliconflow" | "silicon-flow" | "sf" => "siliconflow".to_string(),
+        "modelscope" | "model-scope" => "modelscope".to_string(),
+        "longcat" | "longcat-chat" | "meituan" => "longcat".to_string(),
+        "chutes" | "chutes-ai" => "chutes".to_string(),
+        "scaleway" | "scaleway-ai" => "scaleway".to_string(),
+        "pollinations" | "pollinations-ai" => "pollinations".to_string(),
+        "iflow" | "iflow-cn" => "iflow".to_string(),
+        "fireworks" | "fireworks-ai" => "fireworks".to_string(),
+        "cloudflare" | "cloudflare-ai" | "workers-ai" => "cloudflare".to_string(),
         "agnes-ai" | "agnes" => "agnes".to_string(),
         "nararouter" | "bynara" | "nara" => "nara".to_string(),
         "ofoxai" | "ofox" => "ofox".to_string(),
@@ -858,6 +872,14 @@ pub(crate) fn known_regional_urls_for_provider(provider: &str) -> &'static [&'st
         "kimi" | "moonshot" | "moonshotai" => &[
             crate::constants::KIMI_BASE_URL,
             crate::constants::KIMI_CN_BASE_URL,
+        ],
+        "siliconflow" | "silicon-flow" | "sf" => &[
+            crate::constants::SILICONFLOW_BASE_URL,
+            crate::constants::SILICONFLOW_CN_BASE_URL,
+        ],
+        "longcat" | "longcat-chat" | "meituan" => &[
+            crate::constants::LONGCAT_BASE_URL,
+            crate::constants::LONGCAT_ALT_BASE_URL,
         ],
         _ => &[],
     }
