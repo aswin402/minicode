@@ -9,6 +9,7 @@ pub mod exec;
 pub mod fs;
 pub mod github;
 pub mod hashline;
+pub mod lattice;
 pub mod meta;
 pub mod middleware;
 pub mod minikit;
@@ -46,12 +47,7 @@ impl ToolRegistry {
     /// Returns the schemas of all built-in tools partitioned across domain submodules,
     /// deterministically sorted and normalized via `CacheAligner` (Headroom Invariant I7).
     pub fn get_tool_schemas() -> Vec<ToolSchema> {
-        let mut schemas = Vec::with_capacity(crate::constants::TOTAL_TOOL_COUNT);
-        for cat in crate::tools::category::ToolCategory::ALL {
-            schemas.extend(cat.get_schemas());
-        }
-        crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(&mut schemas);
-        schemas
+        crate::tools::category::cached_all_builtin_schemas().to_vec()
     }
 
     /// Filters a list of tool schemas according to the active ToolFilterMode.
@@ -82,7 +78,8 @@ impl ToolRegistry {
         }
     }
 
-    /// Dispatches and executes a tool call by name with safety checkpointing.
+    /// Dispatches and executes a tool call by name with safety checkpointing and built-in
+    /// pre-execution admission checks.
     pub async fn dispatch(
         workspace_root: &Path,
         tool_id: &str,
@@ -90,6 +87,49 @@ impl ToolRegistry {
         args: &serde_json::Value,
         backup_manager: Option<&BackupManager>,
         turn_id: usize,
+    ) -> ToolResult {
+        Self::dispatch_inner(
+            workspace_root,
+            tool_id,
+            tool_name,
+            args,
+            backup_manager,
+            turn_id,
+            true,
+        )
+        .await
+    }
+
+    /// Dispatches a tool call whose pre-execution admission & `PreToolUse` hooks were already
+    /// evaluated by the caller (`AgentLoop`), eliminating redundant double `run_before` execution.
+    pub async fn dispatch_prechecked(
+        workspace_root: &Path,
+        tool_id: &str,
+        tool_name: &str,
+        args: &serde_json::Value,
+        backup_manager: Option<&BackupManager>,
+        turn_id: usize,
+    ) -> ToolResult {
+        Self::dispatch_inner(
+            workspace_root,
+            tool_id,
+            tool_name,
+            args,
+            backup_manager,
+            turn_id,
+            false,
+        )
+        .await
+    }
+
+    async fn dispatch_inner(
+        workspace_root: &Path,
+        tool_id: &str,
+        tool_name: &str,
+        args: &serde_json::Value,
+        backup_manager: Option<&BackupManager>,
+        turn_id: usize,
+        run_admission_before: bool,
     ) -> ToolResult {
         static CCR_DISK_INIT: std::sync::Once = std::sync::Once::new();
         CCR_DISK_INIT.call_once(|| {
@@ -132,16 +172,18 @@ impl ToolRegistry {
 
         // Pre-execution admission control (`ToolMiddleware::before()`): intercepts oversized
         // unfiltered shell dumps before spawning a subprocess or flooding the transcript.
-        if let crate::tools::middleware::AdmissionDecision::ShortCircuit(mut short_res) =
-            crate::tools::middleware::ToolPipeline::default().run_before(
-                tool_id,
-                canonical_tool,
-                workspace_root,
-                args,
-            )
-        {
-            short_res.tool_name = tool_name.to_string();
-            return short_res;
+        if run_admission_before {
+            if let crate::tools::middleware::AdmissionDecision::ShortCircuit(mut short_res) =
+                crate::tools::middleware::ToolPipeline::default().run_before(
+                    tool_id,
+                    canonical_tool,
+                    workspace_root,
+                    args,
+                )
+            {
+                short_res.tool_name = tool_name.to_string();
+                return short_res;
+            }
         }
 
         let first =
@@ -553,124 +595,75 @@ impl ToolRegistry {
             .into());
         }
 
-        // 0. Dynamic Meta-Tool
+        // 0. Dynamic Meta-Tool (unified single-source parsing shared with `finalize_executed_tool`)
         if tool_name == "activate_tools" {
-            let cat_str = param::get_str_with_aliases(
-                args,
-                &["category", "query", "search", "tools", "tool"],
-            )
-            .ok_or_else(|| ToolError::InvalidArguments {
-                name: "activate_tools".to_string(),
-                reason: "Missing required argument 'category' or 'query'".to_string(),
-            })?;
-            let extra_query = param::opt_str(args, "query");
-            let reason = args
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Dynamic on-demand activation");
+            let configured_mcp: std::collections::HashSet<String> =
+                crate::config::Config::load(Some(workspace_root), None)
+                    .map(|c| c.mcp.servers.into_keys().collect())
+                    .unwrap_or_default();
+            let (directive, _raw_cat, reason) =
+                crate::tools::category::ActivateToolsDirective::parse(
+                    args,
+                    &std::collections::HashMap::new(),
+                    &configured_mcp,
+                )
+                .map_err(|reason| ToolError::InvalidArguments {
+                    name: "activate_tools".to_string(),
+                    reason,
+                })?;
 
-            if cat_str == "all" {
-                return Ok(
-                    "All tool categories and MCP servers successfully activated.".to_string(),
-                );
-            }
-
-            if cat_str == "mcp" {
-                return Ok("All connected MCP servers successfully activated.".to_string());
-            }
-
-            // If explicit query parameter is provided alongside or instead of category, or if cat_str starts with select:/tool:
-            let search_target = extra_query.filter(|q| !q.is_empty()).unwrap_or(cat_str);
-
-            if extra_query.is_none() {
-                if let Ok(cat) = cat_str.parse::<crate::tools::category::ToolCategory>() {
-                    let tool_count = cat.get_schemas().len();
-                    return Ok(format!(
-                        "Successfully activated '{}' category ({} tools: {}). Reason: {}. These tools are now active in your context.",
-                        cat.name(),
-                        tool_count,
-                        cat.description(),
-                        reason
-                    ));
+            return Ok(match directive {
+                crate::tools::category::ActivateToolsDirective::All => {
+                    "All tool categories and MCP servers successfully activated.".to_string()
                 }
-
-                // Check if it's an explicit MCP server request (e.g. "mcp:figma")
-                if let Some(server_name) = cat_str.strip_prefix("mcp:") {
-                    return Ok(format!(
-                        "Successfully activated MCP server '{}'. Reason: {}. Its tools are now active in your context.",
-                        server_name, reason
-                    ));
+                crate::tools::category::ActivateToolsDirective::AllMcp => {
+                    "All connected MCP servers successfully activated.".to_string()
                 }
-
-                // Check if it matches a configured MCP server in the workspace
-                if let Ok(config) = crate::config::Config::load(Some(workspace_root), None) {
-                    if config.mcp.servers.contains_key(cat_str) {
-                        return Ok(format!(
-                            "Successfully activated MCP server '{}'. Reason: {}. Its tools are now active in your context.",
-                            cat_str, reason
-                        ));
-                    }
-                }
-            }
-
-            // Check comma-separated categories or selective tool search (`select:<tool>` / keyword query)
-            let has_explicit_query = extra_query.is_some_and(|q| !q.trim().is_empty());
-            let matched_tools = crate::tools::category::search_individual_tools(
-                search_target,
-                &std::collections::HashMap::new(),
-            );
-            let mut activated_cats = Vec::new();
-            if !(has_explicit_query && !matched_tools.is_empty()) {
-                for part in cat_str
-                    .split(',')
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                {
-                    if let Ok(cat) = part.parse::<crate::tools::category::ToolCategory>() {
-                        activated_cats.push(format!(
-                            "'{}' ({} tools)",
-                            cat.name(),
-                            cat.get_schemas().len()
-                        ));
-                    }
-                }
-            }
-            let has_mcp_selector = search_target.to_ascii_lowercase().contains("mcp_");
-
-            if !activated_cats.is_empty() || !matched_tools.is_empty() || has_mcp_selector {
-                let mut parts = Vec::new();
-                if !activated_cats.is_empty() {
-                    parts.push(format!("categories: {}", activated_cats.join(", ")));
-                }
-                if !matched_tools.is_empty() {
-                    let tool_summaries: Vec<String> = matched_tools
-                        .iter()
-                        .map(|s| format!("`{}`", s.name))
-                        .collect();
-                    parts.push(format!(
-                        "individual tool schemas ({}): {}",
-                        matched_tools.len(),
-                        tool_summaries.join(", ")
-                    ));
-                }
-                if has_mcp_selector && matched_tools.is_empty() {
-                    parts.push(format!("MCP tool selector `{}`", search_target));
-                }
-                return Ok(format!(
-                    "Successfully activated {}. Reason: {}. These tools are now active in your context.",
-                    parts.join(" and "),
+                crate::tools::category::ActivateToolsDirective::SingleCategory(cat) => format!(
+                    "Successfully activated '{}' category ({} tools: {}). Reason: {}. These tools are now active in your context.",
+                    cat.name(),
+                    cat.cached_schemas().len(),
+                    cat.description(),
                     reason
-                ));
-            }
-
-            return Err(ToolError::InvalidArguments {
-                name: "activate_tools".to_string(),
-                reason: format!(
-                    "Unknown tool category, tool name, or MCP server '{}'. Available categories: files, exec, search, git, web, kit, codegraph, agent, memory, power, blocks, dev, vault, all, mcp, mcp:<server>, or pass `select:<tool_name>` / a keyword search query.",
-                    cat_str
                 ),
-            }
-            .into());
+                crate::tools::category::ActivateToolsDirective::McpServer(server_name) => format!(
+                    "Successfully activated MCP server '{}'. Reason: {}. Its tools are now active in your context.",
+                    server_name, reason
+                ),
+                crate::tools::category::ActivateToolsDirective::Selective {
+                    categories,
+                    tool_names,
+                    mcp_selector,
+                } => {
+                    let mut parts = Vec::new();
+                    if !categories.is_empty() {
+                        let cat_labels: Vec<String> = categories
+                            .iter()
+                            .map(|c| format!("'{}' ({} tools)", c.name(), c.cached_schemas().len()))
+                            .collect();
+                        parts.push(format!("categories: {}", cat_labels.join(", ")));
+                    }
+                    if !tool_names.is_empty() {
+                        let tool_summaries: Vec<String> =
+                            tool_names.iter().map(|n| format!("`{}`", n)).collect();
+                        parts.push(format!(
+                            "individual tool schemas ({}): {}",
+                            tool_names.len(),
+                            tool_summaries.join(", ")
+                        ));
+                    }
+                    if let Some(sel) = mcp_selector {
+                        if tool_names.is_empty() {
+                            parts.push(format!("MCP tool selector `{}`", sel));
+                        }
+                    }
+                    format!(
+                        "Successfully activated {}. Reason: {}. These tools are now active in your context.",
+                        parts.join(" and "),
+                        reason
+                    )
+                }
+            });
         }
 
         // 1. Filesystem Tools

@@ -366,6 +366,29 @@ impl SpeculativeExecutor {
         turn_id: usize,
         backup_manager: Option<&crate::session::backup::BackupManager>,
     ) -> Vec<ToolResult> {
+        self.execute_parallel_stage_inner(calls, turn_id, backup_manager, false)
+            .await
+    }
+
+    /// Executes a parallel stage whose calls already passed `AgentLoop`'s `tool_pipeline.run_before`,
+    /// avoiding redundant double `ReadAdmissionMiddleware` evaluation.
+    pub async fn execute_parallel_stage_prechecked(
+        &self,
+        calls: &[ToolCall],
+        turn_id: usize,
+        backup_manager: Option<&crate::session::backup::BackupManager>,
+    ) -> Vec<ToolResult> {
+        self.execute_parallel_stage_inner(calls, turn_id, backup_manager, true)
+            .await
+    }
+
+    async fn execute_parallel_stage_inner(
+        &self,
+        calls: &[ToolCall],
+        turn_id: usize,
+        backup_manager: Option<&crate::session::backup::BackupManager>,
+        prechecked: bool,
+    ) -> Vec<ToolResult> {
         if calls.is_empty() {
             return Vec::new();
         }
@@ -414,9 +437,20 @@ impl SpeculativeExecutor {
                 let backup = backup_manager.cloned();
                 futures.push(tokio::spawn(async move {
                     let _permit = sem.acquire().await;
-                    let res =
+                    let res = if prechecked {
+                        ToolRegistry::dispatch_prechecked(
+                            &ws,
+                            &id,
+                            &name,
+                            &args,
+                            backup.as_ref(),
+                            turn_id,
+                        )
+                        .await
+                    } else {
                         ToolRegistry::dispatch(&ws, &id, &name, &args, backup.as_ref(), turn_id)
-                            .await;
+                            .await
+                    };
                     (false, res)
                 }));
             }

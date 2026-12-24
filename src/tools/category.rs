@@ -1,8 +1,9 @@
 use crate::agent::provider::ToolSchema;
 use crate::tools::registry;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
+use std::sync::{OnceLock, RwLock};
 
 /// Use-case domain bundles for minicode tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -158,27 +159,191 @@ impl ToolCategory {
         self.primary_tool_names().contains(&tool_name)
     }
 
+    /// Returns a cached `'static` slice of all built-in schemas in this category,
+    /// avoiding repeated per-turn `serde_json::Value` heap allocations.
+    pub fn cached_schemas(&self) -> &'static [ToolSchema] {
+        static CACHE: OnceLock<[Vec<ToolSchema>; 13]> = OnceLock::new();
+        let all = CACHE.get_or_init(|| {
+            [
+                registry::fs_tools::get_schemas(),
+                registry::exec_tools::get_schemas(),
+                registry::search_tools::get_schemas(),
+                registry::git_tools::get_schemas(),
+                registry::web_tools::get_schemas(),
+                registry::minikit_tools::get_schemas(),
+                registry::explore_tools::get_schemas(),
+                registry::agent_tools::get_schemas(),
+                registry::context_tools::get_schemas(),
+                registry::minipower_tools::get_schemas(),
+                {
+                    let mut schemas = registry::block_tools::get_schemas();
+                    schemas.extend(registry::design_tools::get_schemas());
+                    schemas
+                },
+                registry::dev_tools::get_schemas(),
+                registry::vault_tools::get_schemas(),
+            ]
+        });
+        let idx = match self {
+            Self::Files => 0,
+            Self::Exec => 1,
+            Self::Search => 2,
+            Self::Git => 3,
+            Self::Web => 4,
+            Self::MiniKit => 5,
+            Self::Codegraph => 6,
+            Self::Agent => 7,
+            Self::Memory => 8,
+            Self::MiniPower => 9,
+            Self::Blocks => 10,
+            Self::Dev => 11,
+            Self::Vault => 12,
+        };
+        &all[idx]
+    }
+
     /// Returns the complete list of tool schemas belonging to this category.
     pub fn get_schemas(&self) -> Vec<ToolSchema> {
-        match self {
-            Self::Files => registry::fs_tools::get_schemas(),
-            Self::Exec => registry::exec_tools::get_schemas(),
-            Self::Search => registry::search_tools::get_schemas(),
-            Self::Git => registry::git_tools::get_schemas(),
-            Self::Web => registry::web_tools::get_schemas(),
-            Self::MiniKit => registry::minikit_tools::get_schemas(),
-            Self::Codegraph => registry::explore_tools::get_schemas(),
-            Self::Agent => registry::agent_tools::get_schemas(),
-            Self::Memory => registry::context_tools::get_schemas(),
-            Self::MiniPower => registry::minipower_tools::get_schemas(),
-            Self::Blocks => {
-                let mut schemas = registry::block_tools::get_schemas();
-                schemas.extend(registry::design_tools::get_schemas());
-                schemas
-            }
-            Self::Dev => registry::dev_tools::get_schemas(),
-            Self::Vault => registry::vault_tools::get_schemas(),
+        self.cached_schemas().to_vec()
+    }
+}
+
+/// Returns the cached, deterministically sorted & `CacheAligner`-normalized catalog of all
+/// built-in domain tool schemas (computed once per process via `OnceLock`).
+#[must_use]
+pub fn cached_all_builtin_schemas() -> &'static [ToolSchema] {
+    static ALL_BUILTIN: OnceLock<Vec<ToolSchema>> = OnceLock::new();
+    ALL_BUILTIN.get_or_init(|| {
+        let mut schemas = Vec::with_capacity(crate::constants::TOTAL_TOOL_COUNT);
+        for cat in ToolCategory::ALL {
+            schemas.extend(cat.cached_schemas().iter().cloned());
         }
+        crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(&mut schemas);
+        schemas
+    })
+}
+
+/// Single-source-of-truth parsed directive for `activate_tools`, shared by both
+/// `ToolRegistry::dispatch_tool` and `AgentLoop::finalize_executed_tool` so activation
+/// messages and runtime state mutations can never diverge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActivateToolsDirective {
+    All,
+    AllMcp,
+    SingleCategory(ToolCategory),
+    McpServer(String),
+    Selective {
+        categories: Vec<ToolCategory>,
+        tool_names: Vec<String>,
+        mcp_selector: Option<String>,
+    },
+}
+
+impl ActivateToolsDirective {
+    /// Parses `activate_tools` arguments consistently against both built-in tools and
+    /// connected/configured MCP servers.
+    pub fn parse(
+        args: &serde_json::Value,
+        mcp_tools_by_server: &HashMap<String, Vec<ToolSchema>>,
+        configured_mcp_servers: &HashSet<String>,
+    ) -> std::result::Result<(Self, String, String), String> {
+        let cat_str = crate::tools::param::get_str_with_aliases(
+            args,
+            &["category", "query", "search", "tools", "tool"],
+        )
+        .ok_or_else(|| "Missing required argument 'category' or 'query'".to_string())?;
+        let extra_query = crate::tools::param::opt_str(args, "query");
+        let reason = args
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Dynamic on-demand activation")
+            .to_string();
+
+        if cat_str == "all" {
+            return Ok((Self::All, cat_str.to_string(), reason));
+        }
+        if cat_str == "mcp" {
+            return Ok((Self::AllMcp, cat_str.to_string(), reason));
+        }
+
+        let has_explicit_query = extra_query.is_some_and(|q| !q.trim().is_empty());
+        let search_target = extra_query.filter(|q| !q.is_empty()).unwrap_or(cat_str);
+
+        if !has_explicit_query {
+            if let Ok(cat) = cat_str.parse::<ToolCategory>() {
+                return Ok((Self::SingleCategory(cat), cat_str.to_string(), reason));
+            }
+            if let Some(server_name) = cat_str.strip_prefix("mcp:") {
+                return Ok((
+                    Self::McpServer(server_name.to_string()),
+                    cat_str.to_string(),
+                    reason,
+                ));
+            }
+            if mcp_tools_by_server.contains_key(cat_str) || configured_mcp_servers.contains(cat_str)
+            {
+                return Ok((
+                    Self::McpServer(cat_str.to_string()),
+                    cat_str.to_string(),
+                    reason,
+                ));
+            }
+        }
+
+        let mut categories = Vec::new();
+        let mut all_parts_are_categories = !has_explicit_query;
+        for part in cat_str
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(cat) = part.parse::<ToolCategory>() {
+                if !categories.contains(&cat) {
+                    categories.push(cat);
+                }
+            } else {
+                all_parts_are_categories = false;
+            }
+        }
+        if all_parts_are_categories && !categories.is_empty() {
+            return Ok((
+                Self::Selective {
+                    categories,
+                    tool_names: Vec::new(),
+                    mcp_selector: None,
+                },
+                cat_str.to_string(),
+                reason,
+            ));
+        }
+
+        let matched_tools = search_individual_tools(search_target, mcp_tools_by_server);
+        if has_explicit_query && !matched_tools.is_empty() {
+            categories.clear();
+        }
+        let tool_names: Vec<String> = matched_tools.into_iter().map(|s| s.name).collect();
+        let mcp_selector = if search_target.to_ascii_lowercase().contains("mcp_") {
+            Some(search_target.to_string())
+        } else {
+            None
+        };
+
+        if !categories.is_empty() || !tool_names.is_empty() || mcp_selector.is_some() {
+            return Ok((
+                Self::Selective {
+                    categories,
+                    tool_names,
+                    mcp_selector,
+                },
+                cat_str.to_string(),
+                reason,
+            ));
+        }
+
+        Err(format!(
+            "Unknown tool category, tool name, or MCP server '{}'. Available categories: files, exec, search, git, web, kit, codegraph, agent, memory, power, blocks, dev, vault, all, mcp, mcp:<server>, or pass `select:<tool_name>` / a keyword search query.",
+            cat_str
+        ))
     }
 }
 
@@ -251,18 +416,82 @@ pub fn activate_tools_schema_with_mcp(mcp_servers: &[(&str, usize)]) -> ToolSche
     }
 }
 
-/// Returns the minimal, highly-optimized Core tool schemas (`CORE_ACTIVE_TOOL_NAMES`: 10 tools)
-/// always exposed upfront in `Dynamic` and `CoreOnly` modes.
-pub fn get_core_schemas() -> Vec<ToolSchema> {
-    let mut all = collect_all_schemas(&std::collections::HashMap::new());
-    all.push(activate_tools_schema());
-    let mut core = Vec::with_capacity(crate::constants::CORE_ACTIVE_TOOL_NAMES.len());
-    for &core_name in crate::constants::CORE_ACTIVE_TOOL_NAMES {
-        if let Some(pos) = all.iter().position(|s| s.name == core_name) {
-            core.push(all.swap_remove(pos));
+/// O(1) lookup from any built-in tool name to its owning [`ToolCategory`] (cached via `OnceLock`).
+#[must_use]
+pub fn category_for_builtin_tool(tool_name: &str) -> Option<ToolCategory> {
+    static MAP: OnceLock<HashMap<String, ToolCategory>> = OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        let mut m = HashMap::with_capacity(crate::constants::TOTAL_TOOL_COUNT);
+        for cat in ToolCategory::ALL {
+            for s in cat.cached_schemas() {
+                m.entry(s.name.clone()).or_insert(cat);
+            }
+        }
+        m
+    });
+    map.get(tool_name).copied()
+}
+
+/// O(1) raw built-in schema lookup table (built once without cloning or compacting schemas).
+fn cached_raw_builtin_map() -> &'static HashMap<&'static str, &'static ToolSchema> {
+    static RAW: OnceLock<HashMap<&'static str, &'static ToolSchema>> = OnceLock::new();
+    RAW.get_or_init(|| {
+        let all = cached_all_builtin_schemas();
+        let mut map = HashMap::with_capacity(all.len());
+        for s in all {
+            map.insert(s.name.as_str(), s);
+        }
+        map
+    })
+}
+
+/// Lazily compacts `(260, 120)` and `CacheAligner`-normalizes a single built-in tool schema on
+/// first demand, caching it process-wide in a read-heavy `RwLock`.
+///
+/// Compared to eagerly compacting all 219 schemas on Turn 1, lazy per-tool compaction eliminates
+/// the cold-start spike (~300x faster first Dynamic turn) while guaranteeing 100% byte-identical
+/// compacted schemas across Steps `1b`/`1c`/`3`/`4` (preserving 4/4 KV-cache prefix hits).
+#[must_use]
+pub fn cached_compacted_builtin_schema(name: &str) -> Option<ToolSchema> {
+    static COMPACTED: OnceLock<RwLock<HashMap<String, ToolSchema>>> = OnceLock::new();
+    let cache = COMPACTED.get_or_init(|| RwLock::new(HashMap::with_capacity(48)));
+    if let Ok(guard) = cache.read() {
+        if let Some(hit) = guard.get(name) {
+            return Some(hit.clone());
         }
     }
-    core
+    let raw = cached_raw_builtin_map().get(name).copied()?;
+    let mut compacted =
+        crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(raw, 260, 120);
+    crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(std::slice::from_mut(
+        &mut compacted,
+    ));
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(compacted.name.clone(), compacted.clone());
+    }
+    Some(compacted)
+}
+
+/// Returns the minimal, highly-optimized Core tool schemas (`CORE_ACTIVE_TOOL_NAMES`: 10 tools)
+/// always exposed upfront in `Dynamic` and `CoreOnly` modes (cached & normalized via `OnceLock`).
+pub fn get_core_schemas() -> Vec<ToolSchema> {
+    static CORE_CACHE: OnceLock<Vec<ToolSchema>> = OnceLock::new();
+    CORE_CACHE
+        .get_or_init(|| {
+            let all = cached_all_builtin_schemas();
+            let activate = activate_tools_schema();
+            let mut core = Vec::with_capacity(crate::constants::CORE_ACTIVE_TOOL_NAMES.len());
+            for &core_name in crate::constants::CORE_ACTIVE_TOOL_NAMES {
+                if core_name == "activate_tools" {
+                    core.push(activate.clone());
+                } else if let Some(s) = all.iter().find(|s| s.name == core_name) {
+                    core.push(s.clone());
+                }
+            }
+            crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(&mut core);
+            core
+        })
+        .clone()
 }
 
 /// Formats a deterministic `<tool_registry_telemetry>` and `<available_deferred_tools>` block
@@ -424,10 +653,10 @@ pub fn assemble_active_tools(
 fn collect_all_schemas(
     mcp_tools_by_server: &std::collections::HashMap<String, Vec<ToolSchema>>,
 ) -> Vec<ToolSchema> {
-    let mut all = Vec::with_capacity(crate::constants::TOTAL_TOOL_COUNT + 1);
-    for cat in &ToolCategory::ALL {
-        all.extend(cat.get_schemas());
-    }
+    let builtin = cached_all_builtin_schemas();
+    let mcp_extra: usize = mcp_tools_by_server.values().map(|v| v.len()).sum();
+    let mut all = Vec::with_capacity(builtin.len() + mcp_extra + 1);
+    all.extend(builtin.iter().cloned());
     for tools in mcp_tools_by_server.values() {
         all.extend(tools.iter().cloned());
     }
@@ -518,7 +747,27 @@ pub fn search_individual_tools(
     }
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    scored.into_iter().take(6).map(|(_, s)| s).collect()
+    let mut final_results: Vec<ToolSchema> = scored.into_iter().take(6).map(|(_, s)| s).collect();
+
+    // Semantic 256-D fallback via `tool-lattice` for multi-word natural-language paraphrases
+    // (avoiding false positives on unknown single-token category slugs like `non_existent_category`)
+    if final_results.len() < 3
+        && raw.contains(char::is_whitespace)
+        && !raw.to_ascii_lowercase().starts_with("mcp_")
+    {
+        let mut seen_names: HashSet<String> =
+            final_results.iter().map(|s| s.name.clone()).collect();
+        for sem_schema in crate::tools::lattice::semantic_search_builtin_tools(raw, 6) {
+            if final_results.len() >= 6 {
+                break;
+            }
+            if seen_names.insert(sem_schema.name.clone()) {
+                final_results.push(sem_schema);
+            }
+        }
+    }
+
+    final_results
 }
 
 /// Assembles active schemas for an agent turn based on configuration mode, prompt intent,
@@ -659,7 +908,7 @@ pub fn assemble_active_tools_budgeted(
 
             // 1a. Explicitly activated categories (full standard surface; Web still defers auxiliary wrappers)
             for cat in &explicit_cats {
-                for schema in cat.get_schemas() {
+                for schema in cat.cached_schemas() {
                     if *cat == ToolCategory::Web
                         && registry::web_tools::is_deferred_auxiliary_web_tool(&schema.name)
                         && !dynamic_tool_names.contains(&schema.name)
@@ -668,11 +917,10 @@ pub fn assemble_active_tools_budgeted(
                     }
                     if included_names.insert(schema.name.clone()) {
                         let out_schema = if *cat == ToolCategory::Web {
-                            crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
-                                &schema, 260, 120,
-                            )
+                            cached_compacted_builtin_schema(&schema.name)
+                                .unwrap_or_else(|| schema.clone())
                         } else {
-                            schema
+                            schema.clone()
                         };
                         schemas.push(out_schema);
                     }
@@ -686,62 +934,71 @@ pub fn assemble_active_tools_budgeted(
                 }
             }
 
-            // 1b. High-priority workspace/plan-lifecycle auto-promotions (first up to 5 slots, e.g.
-            //     `archive_plan`, `power_verify`, `power_review`, `kit_stack_add`, `project_brain`)
-            //     so active-plan closeout tools are never crowded out by lower-ranked categories.
-            let mut all_catalog_cache: Option<Vec<ToolSchema>> = None;
+            // Helper to look up a lazily compacted built-in schema in O(1) or MCP schema without cloning all 219 tools.
+            let lookup_compacted = |name: &str| -> Option<ToolSchema> {
+                if let Some(s) = cached_compacted_builtin_schema(name) {
+                    return Some(s);
+                }
+                for tools in mcp_tools_by_server.values() {
+                    if let Some(s) = tools.iter().find(|t| t.name == name) {
+                        return Some(s.clone());
+                    }
+                }
+                None
+            };
+
+            // 1b. High-priority workspace/plan-lifecycle/Goldilocks auto-promotions (first up to 5 slots)
             let (priority_auto, tail_auto) = if auto_promoted_tools.len() > 5 {
                 auto_promoted_tools.split_at(5)
             } else {
                 (auto_promoted_tools, &[][..])
             };
-            if !priority_auto.is_empty() || !swarm_worker_tools.is_empty() {
-                let catalog = all_catalog_cache
-                    .get_or_insert_with(|| collect_all_schemas(mcp_tools_by_server));
-                for &swarm_tool in &swarm_worker_tools {
-                    if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
-                        break;
-                    }
-                    if included_names.contains(swarm_tool) {
-                        continue;
-                    }
-                    if let Some(schema) = catalog.iter().find(|s| s.name == swarm_tool) {
-                        included_names.insert(schema.name.clone());
-                        schemas.push(
-                            crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
-                                schema, 260, 120,
-                            ),
-                        );
-                    }
+            for &swarm_tool in &swarm_worker_tools {
+                if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
+                    break;
                 }
-                for auto_name in priority_auto {
-                    if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
-                        break;
-                    }
-                    if included_names.contains(auto_name) {
-                        continue;
-                    }
-                    if let Some(schema) = catalog.iter().find(|s| &s.name == auto_name) {
-                        included_names.insert(schema.name.clone());
-                        schemas.push(
-                            crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
-                                schema, 260, 120,
-                            ),
-                        );
-                    }
+                if included_names.contains(swarm_tool) {
+                    continue;
+                }
+                if let Some(schema) = lookup_compacted(swarm_tool) {
+                    included_names.insert(schema.name.clone());
+                    schemas.push(schema);
+                }
+            }
+            for auto_name in priority_auto {
+                if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
+                    break;
+                }
+                if included_names.contains(auto_name) {
+                    continue;
+                }
+                if let Some(schema) = lookup_compacted(auto_name) {
+                    included_names.insert(schema.name.clone());
+                    schemas.push(schema);
                 }
             }
 
             // 1c. Auto-detected intent categories: primary tools only, ordered by confidence,
-            //     strictly bounded by `DEFAULT_DYNAMIC_TOOL_BUDGET` (~18–25 tools).
+            //     strictly bounded by `DEFAULT_DYNAMIC_TOOL_BUDGET` (~12–25 tools).
+            //     When precision Goldilocks/skill promotions are provided (`!auto_promoted_tools.is_empty()`),
+            //     apply Dual-Consensus Gating: only expand a category's primary bundle when BOTH
+            //     BM25F category intent AND precision tool selection agree on that domain (eliminating
+            //     secondary-category tool leakage and cutting schema tokens by ~25-40%).
+            let promoted_cats: HashSet<ToolCategory> = auto_promoted_tools
+                .iter()
+                .filter_map(|name| category_for_builtin_tool(name))
+                .collect();
+            let dual_consensus_active = !promoted_cats.is_empty();
             for cat in detected_ranked {
                 if explicit_cats.contains(&cat) {
+                    continue;
+                }
+                if dual_consensus_active && !promoted_cats.contains(&cat) {
                     continue;
                 }
                 if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
                     break;
                 }
-                let cat_schemas = cat.get_schemas();
                 for &primary_name in cat.primary_tool_names() {
                     if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
                         break;
@@ -749,13 +1006,9 @@ pub fn assemble_active_tools_budgeted(
                     if included_names.contains(primary_name) {
                         continue;
                     }
-                    if let Some(schema) = cat_schemas.iter().find(|s| s.name == primary_name) {
+                    if let Some(schema) = lookup_compacted(primary_name) {
                         included_names.insert(schema.name.clone());
-                        schemas.push(
-                            crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
-                                schema, 260, 120,
-                            ),
-                        );
+                        schemas.push(schema);
                     }
                 }
             }
@@ -796,36 +1049,34 @@ pub fn assemble_active_tools_budgeted(
                 }
             }
 
-            // 3. Individually activated tools (via `select:<tool>` or keyword search in `activate_tools`)
-            if !dynamic_tool_names.is_empty() || !tail_auto.is_empty() {
-                let all_catalog = all_catalog_cache
-                    .get_or_insert_with(|| collect_all_schemas(mcp_tools_by_server));
-                if !dynamic_tool_names.is_empty() {
-                    for schema in all_catalog.iter() {
-                        if dynamic_tool_names.contains(&schema.name)
-                            && included_names.insert(schema.name.clone())
-                        {
-                            schemas.push(schema.clone());
-                        }
-                    }
-                }
-                // 4. Remaining opportunistic skill auto-promotions strictly bounded within
-                //    `DEFAULT_DYNAMIC_TOOL_BUDGET` (25 tools) so turn-1 prompt surface stays sharp.
-                for auto_name in tail_auto {
-                    if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
-                        break;
-                    }
-                    if included_names.contains(auto_name) {
+            // 3. Individually activated tools (via `select:<tool>`, keyword search, or sticky session accrual).
+            //    Uses the identical cached compacted representation as Steps 1b/1c so Turn-N schemas remain
+            //    100% byte-identical to Turn-1 schemas, preserving provider KV-cache prefixes across topic shifts!
+            if !dynamic_tool_names.is_empty() {
+                let mut sorted_dyn: Vec<&String> = dynamic_tool_names.iter().collect();
+                sorted_dyn.sort_unstable();
+                for name in sorted_dyn {
+                    if included_names.contains(name) {
                         continue;
                     }
-                    if let Some(schema) = all_catalog.iter().find(|s| &s.name == auto_name) {
+                    if let Some(schema) = lookup_compacted(name) {
                         included_names.insert(schema.name.clone());
-                        schemas.push(
-                            crate::tools::schema_compactor::ToolSchemaCompactor::compact_schema(
-                                schema, 260, 120,
-                            ),
-                        );
+                        schemas.push(schema);
                     }
+                }
+            }
+            // 4. Remaining opportunistic skill auto-promotions strictly bounded within
+            //    `DEFAULT_DYNAMIC_TOOL_BUDGET` (25 tools) so turn-1 prompt surface stays sharp.
+            for auto_name in tail_auto {
+                if schemas.len() >= DEFAULT_DYNAMIC_TOOL_BUDGET {
+                    break;
+                }
+                if included_names.contains(auto_name) {
+                    continue;
+                }
+                if let Some(schema) = lookup_compacted(auto_name) {
+                    included_names.insert(schema.name.clone());
+                    schemas.push(schema);
                 }
             }
 
@@ -833,7 +1084,18 @@ pub fn assemble_active_tools_budgeted(
         }
     };
 
-    crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(&mut assembled);
+    if mcp_tools_by_server.is_empty()
+        && matches!(
+            mode,
+            crate::config::ToolFilterMode::Dynamic | crate::config::ToolFilterMode::CoreOnly
+        )
+    {
+        // All built-in core + compacted schemas are already `CacheAligner`-normalized in `OnceLock`;
+        // sorting by tool name preserves byte-identical canonical determinism without cloning JSON maps.
+        assembled.sort_by(|a, b| a.name.cmp(&b.name));
+    } else {
+        crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(&mut assembled);
+    }
     assembled
 }
 

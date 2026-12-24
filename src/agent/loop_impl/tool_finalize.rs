@@ -439,6 +439,19 @@ impl AgentLoop {
                 );
             }
         }
+        // ToolLattice: advance write_epoch on mutations, update WorldState predicates, Markov priors,
+        // Beta-Bernoulli circuit breaker, integrity-gated OnlineToolAligner, and SHA-256 AuditLog.
+        {
+            let active_names_snapshot: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
+            self.tool_lattice.record_tool_outcome(
+                user_prompt,
+                &tool_call.name,
+                &tool_call.arguments,
+                tool_result.success,
+                &active_names_snapshot,
+            );
+        }
+
         // Continual Learning: track mid-turn failure -> actual file diff -> verified recovery
         self.turn_mistake_tracker.observe_tool_result(
             &tool_call.name,
@@ -479,62 +492,51 @@ impl AgentLoop {
             }
         }
 
-        // Dynamic tool schema activation (activate_tools, lazy invocation, or near-miss lookup)
+        // Dynamic tool schema activation (unified single-source parsing shared with `ToolRegistry`)
         if tool_call.name == "activate_tools" && tool_result.success {
-            let cat_arg = crate::tools::param::get_str_with_aliases(
-                &tool_call.arguments,
-                &["category", "query", "search", "tools", "tool"],
-            );
-            let extra_query = crate::tools::param::opt_str(&tool_call.arguments, "query");
-            if let Some(cat_str) = cat_arg {
-                if cat_str == "all" {
-                    active_categories.extend(crate::tools::category::ToolCategory::ALL);
-                    active_mcp_servers.extend(mcp_tools_by_server.keys().cloned());
-                } else if cat_str == "mcp" {
-                    active_mcp_servers.extend(mcp_tools_by_server.keys().cloned());
-                } else if extra_query.is_none()
-                    && cat_str
-                        .parse::<crate::tools::category::ToolCategory>()
-                        .is_ok()
-                {
-                    if let Ok(cat) = cat_str.parse::<crate::tools::category::ToolCategory>() {
+            let empty_configured = std::collections::HashSet::new();
+            if let Ok((directive, cat_str, _reason)) =
+                crate::tools::category::ActivateToolsDirective::parse(
+                    &tool_call.arguments,
+                    mcp_tools_by_server,
+                    &empty_configured,
+                )
+            {
+                let mut already_active_cats = Vec::new();
+                match directive {
+                    crate::tools::category::ActivateToolsDirective::All => {
+                        active_categories.extend(crate::tools::category::ToolCategory::ALL);
+                        active_mcp_servers.extend(mcp_tools_by_server.keys().cloned());
+                    }
+                    crate::tools::category::ActivateToolsDirective::AllMcp => {
+                        active_mcp_servers.extend(mcp_tools_by_server.keys().cloned());
+                    }
+                    crate::tools::category::ActivateToolsDirective::SingleCategory(cat) => {
                         active_categories.insert(cat);
                     }
-                } else if extra_query.is_none()
-                    && (cat_str.starts_with("mcp:") || mcp_tools_by_server.contains_key(cat_str))
-                {
-                    let server = cat_str.strip_prefix("mcp:").unwrap_or(cat_str);
-                    active_mcp_servers.insert(server.to_string());
-                } else {
-                    let has_explicit_query = extra_query.is_some_and(|q| !q.trim().is_empty());
-                    let search_target = extra_query.filter(|q| !q.is_empty()).unwrap_or(cat_str);
-                    let matched_tools = crate::tools::category::search_individual_tools(
-                        search_target,
-                        mcp_tools_by_server,
-                    );
-                    let mut already_active_cats = Vec::new();
-                    if !(has_explicit_query && !matched_tools.is_empty()) {
-                        for part in cat_str
-                            .split(',')
-                            .map(|s| s.trim())
-                            .filter(|s| !s.is_empty())
-                        {
-                            if let Ok(cat) = part.parse::<crate::tools::category::ToolCategory>() {
-                                if !active_categories.insert(cat) {
-                                    already_active_cats.push(part.to_string());
-                                }
+                    crate::tools::category::ActivateToolsDirective::McpServer(server) => {
+                        active_mcp_servers.insert(server);
+                    }
+                    crate::tools::category::ActivateToolsDirective::Selective {
+                        categories,
+                        tool_names,
+                        ..
+                    } => {
+                        for cat in categories {
+                            if !active_categories.insert(cat) {
+                                already_active_cats.push(cat.name().to_string());
                             }
                         }
+                        for name in tool_names {
+                            active_tool_names.insert(name);
+                        }
                     }
-                    for matched in matched_tools {
-                        active_tool_names.insert(matched.name);
-                    }
-                    if !already_active_cats.is_empty() {
-                        tool_result.output.push_str(&format!(
-                            "\n[Note: Category '{}' was already active in context — avoid redundant `activate_tools` calls.]",
-                            already_active_cats.join(", ")
-                        ));
-                    }
+                }
+                if !already_active_cats.is_empty() {
+                    tool_result.output.push_str(&format!(
+                        "\n[Note: Category '{}' was already active in context — avoid redundant `activate_tools` calls.]",
+                        already_active_cats.join(", ")
+                    ));
                 }
                 let rebuilt = self.rebuild_active_tools(
                     user_prompt,

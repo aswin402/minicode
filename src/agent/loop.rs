@@ -128,6 +128,10 @@ pub struct AgentLoop {
     /// Intra-turn workspace file mutations observed since the last plan completion/advancement,
     /// used to inject a compact `<plan_sync_reminder>` before long autonomous runs drift stale.
     pub(super) mutations_since_plan_progress: usize,
+    /// Embedded `ToolLattice` mathematical kernel (Goldilocks 256-D selector, Horn-clause WorldState,
+    /// OnlineToolAligner, Markov + Bayesian circuit breaker, IFC lattice, argument-pinned approvals,
+    /// write-epoch prefetch cache, and SHA-256 hash-chained audit log).
+    pub(super) tool_lattice: crate::tools::lattice::MinicodeToolLattice,
     /// RAII Guard registering this active agent process in the runtime registry.
     _active_guard: Option<crate::logging::ActiveSessionGuard>,
 }
@@ -219,6 +223,7 @@ impl AgentLoop {
         );
         let tool_pipeline =
             crate::tools::middleware::ToolPipeline::with_user_hooks(config.hooks.clone());
+        let tool_lattice = crate::tools::lattice::MinicodeToolLattice::new(workspace_root);
         lifecycle_bus.emit(&crate::agent::lifecycle::LifecycleEvent::SessionStart {
             workspace_root,
             session_id: &session_id,
@@ -277,6 +282,7 @@ impl AgentLoop {
             async_idle_wakeup_enabled: false,
             last_human_prompt: None,
             mutations_since_plan_progress: 0,
+            tool_lattice,
             _active_guard: active_guard,
         }
     }
@@ -955,11 +961,12 @@ impl AgentLoop {
             tracing::warn!(turn = turn_id, error = %e, "Failed to record turn start checkpoint");
         }
 
-        // Reset stuck detector & MiniEconomy per-turn trackers at start of user turn
+        // Reset stuck detector, MiniEconomy & ToolLattice per-turn taint trackers at start of user turn
         self.stuck_detector.reset();
         self.economy_loop_guard.reset();
         self.turn_command_tracker.reset();
         self.turn_mistake_tracker.reset();
+        self.tool_lattice.reset_turn_taint();
         self.turn_pruned_tools_count
             .store(0, std::sync::atomic::Ordering::Relaxed);
         self.turn_pruned_tokens_saved
@@ -1868,9 +1875,8 @@ impl AgentLoop {
                             let allowed_results = if allowed_calls.is_empty() {
                                 Vec::new()
                             } else {
-                                let parallel_fut = self
-                                    .speculative_executor
-                                    .execute_parallel_stage_with_backup(
+                                let parallel_fut =
+                                    self.speculative_executor.execute_parallel_stage_prechecked(
                                         &allowed_calls,
                                         turn_id,
                                         Some(&self.backup_manager),
@@ -2251,10 +2257,15 @@ impl AgentLoop {
                                 continue;
                             }
 
-                            // === Approval gate: pause for user decision on dangerous or mandatory-confirm tools ===
+                            // === Approval gate: cryptographic SHA-256 argument-pinned HITL confirmation ===
                             if let Some(approval_reason) =
                                 self.requires_approval(&tool_call.name, &tool_call.arguments)
                             {
+                                let approval_ticket = self.tool_lattice.request_approval_ticket(
+                                    &tool_call.name,
+                                    &tool_call.arguments,
+                                    &approval_reason,
+                                );
                                 let (resp_tx, resp_rx) =
                                     tokio::sync::oneshot::channel::<ApprovalDecision>();
                                 self.pending_approvals
@@ -2301,12 +2312,37 @@ impl AgentLoop {
                                     } else {
                                         "rejected by user"
                                     };
+                                    self.tool_lattice.deny_approval_ticket(
+                                        &approval_ticket.ticket_id,
+                                        "user",
+                                        reason,
+                                    );
                                     Self::emit_rejected_tool_result(
                                         self,
                                         &event_sender,
                                         turn_id,
                                         &tool_call,
                                         reason,
+                                        &mut turn_tool_results,
+                                    );
+                                    continue;
+                                }
+
+                                // Cryptographically verify single-use argument binding before dispatch
+                                if let Err(verify_err) =
+                                    self.tool_lattice.approve_and_consume_ticket(
+                                        &approval_ticket.ticket_id,
+                                        "user",
+                                        &tool_call.name,
+                                        &tool_call.arguments,
+                                    )
+                                {
+                                    Self::emit_rejected_tool_result(
+                                        self,
+                                        &event_sender,
+                                        turn_id,
+                                        &tool_call,
+                                        &format!("approval verification failed: {verify_err}"),
                                         &mut turn_tool_results,
                                     );
                                     continue;
@@ -2378,14 +2414,61 @@ impl AgentLoop {
                                 }
                             }
 
-                            // Pre-execution user & admission hook gate (`PreToolUse` in `config.toml`)
-                            let pre_decision = self.tool_pipeline.run_before(
-                                &tool_call.id,
-                                &tool_call.name,
-                                &self.workspace_root,
-                                &tool_call.arguments,
-                            );
+                            // Information-Flow Control (IFC) Lethal Trifecta gate before dispatch
+                            let ifc_block = self
+                                .tool_lattice
+                                .check_ifc_before_call(&tool_call.name, &tool_call.arguments)
+                                .err();
 
+                            // Pre-execution user & admission hook gate (`PreToolUse` in `config.toml`)
+                            let pre_decision = if let Some(ifc_err) = ifc_block {
+                                crate::tools::middleware::AdmissionDecision::ShortCircuit(
+                                    crate::agent::types::ToolResult {
+                                        tool_id: tool_call.id.clone(),
+                                        tool_name: tool_call.name.clone(),
+                                        success: false,
+                                        output: format!(
+                                            "IFC security policy blocked `{}`: {}",
+                                            tool_call.name, ifc_err
+                                        ),
+                                        display_output: format!(
+                                            "Blocked by IFC policy: {}",
+                                            tool_call.name
+                                        ),
+                                        duration_ms: 0,
+                                    },
+                                )
+                            } else {
+                                self.tool_lattice
+                                    .take_prefetch_hit(&tool_call.name, &tool_call.arguments)
+                                    .map(|(cached_output, saved_ms)| {
+                                        tracing::debug!(
+                                            tool = %tool_call.name,
+                                            saved_ms,
+                                            "Served tool call instantaneously from write-epoch prefetch cache"
+                                        );
+                                        crate::tools::middleware::AdmissionDecision::ShortCircuit(
+                                            crate::agent::types::ToolResult {
+                                                tool_id: tool_call.id.clone(),
+                                                tool_name: tool_call.name.clone(),
+                                                success: true,
+                                                output: cached_output,
+                                                display_output: String::new(),
+                                                duration_ms: 0,
+                                            },
+                                        )
+                                    })
+                                    .unwrap_or_else(|| {
+                                        self.tool_pipeline.run_before(
+                                            &tool_call.id,
+                                            &tool_call.name,
+                                            &self.workspace_root,
+                                            &tool_call.arguments,
+                                        )
+                                    })
+                            };
+
+                            let pre_epoch = self.tool_lattice.write_epoch();
                             let tool_result = match pre_decision {
                                 crate::tools::middleware::AdmissionDecision::ShortCircuit(
                                     short_res,
@@ -2432,7 +2515,7 @@ impl AgentLoop {
                                                 },
                                             }
                                         } else {
-                                            crate::tools::ToolRegistry::dispatch(
+                                            crate::tools::ToolRegistry::dispatch_prechecked(
                                                 &ws_root,
                                                 &tool_id,
                                                 &tool_name,
@@ -2474,6 +2557,15 @@ impl AgentLoop {
                                         tool_fut.await
                                     };
                                     drop(_hb_guard);
+                                    if res.success {
+                                        self.tool_lattice.store_prefetch_result(
+                                            &tool_call.name,
+                                            &tool_call.arguments,
+                                            pre_epoch,
+                                            &res.output,
+                                            res.duration_ms as f64,
+                                        );
+                                    }
                                     res
                                 }
                             };
@@ -3876,6 +3968,11 @@ impl AgentLoop {
         event_sender.send(end_event)?;
         if !background_workers_active {
             crate::agent::subagent::clear_live_event_sender_for_workspace(&self.workspace_root);
+        }
+
+        // ToolLattice: persist OnlineToolAligner, ToolTransitionGraph & SHA-256 hash-chained audit trail
+        if !was_cancelled && !turn_tool_calls.is_empty() {
+            self.tool_lattice.persist_state();
         }
 
         // MiniEconomy: persist cross-session cost ledger, tool utilization pruning state, and micro-skills

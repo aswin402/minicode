@@ -559,12 +559,12 @@ mod tests {
                 .into(),
                 binary_content: None,
             },
-            layers::standard_justfile(
+            layers::rust_justfile(
                 "wasm-pack build --target web",
-                "cargo clippy --all-targets -- -D warnings",
-                "cargo fmt",
-                "cargo check --all-targets",
-                "cargo test",
+                "$RUST_DRIVER clippy --all-targets -- -D warnings",
+                "$RUST_DRIVER fmt",
+                "$RUST_DRIVER check --all-targets",
+                "$RUST_DRIVER test",
                 "wasm-pack build --release --target web",
             ),
             StackFile {
@@ -735,13 +735,13 @@ mod tests {
                 .into(),
                 binary_content: None,
             },
-            layers::standard_justfile(
-                "cargo run -p {{project_ident}}_cli",
-                "cargo clippy --workspace --all-targets -- -D warnings",
-                "cargo fmt --all",
-                "cargo check --workspace --all-targets",
-                "cargo test --workspace",
-                "cargo build --workspace --release",
+            layers::rust_justfile(
+                "$RUST_DRIVER run -p {{project_ident}}_cli",
+                "$RUST_DRIVER clippy --workspace --all-targets -- -D warnings",
+                "$RUST_DRIVER fmt --all",
+                "$RUST_DRIVER check --workspace --all-targets",
+                "$RUST_DRIVER test --workspace",
+                "$RUST_DRIVER build --workspace --release",
             ),
             StackFile {
                 path: ".gitignore".into(),

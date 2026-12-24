@@ -213,6 +213,52 @@ check: lint typecheck test
     }
 }
 
+/// Generates a Rust `justfile` that prefers `forge` (0xtlt/forge) when installed
+/// and falls back transparently to `cargo` (override via `RUST_DRIVER=cargo`).
+pub fn rust_justfile(
+    dev_cmd: &str,
+    lint_cmd: &str,
+    fmt_cmd: &str,
+    typecheck_cmd: &str,
+    test_cmd: &str,
+    build_cmd: &str,
+) -> StackFile {
+    StackFile {
+        path: "justfile".into(),
+        content: format!(
+            r#"# Unified task runner for {{{{project_name}}}} (powered by `just`)
+# Prefers `forge` (0xtlt/forge) when installed, falling back transparently to `cargo`.
+
+export RUST_DRIVER := env_var_or_default("RUST_DRIVER", `if command -v forge >/dev/null 2>&1; then echo forge; elif [ -n "${{HOME:-}}" ] && [ -x "$HOME/.forge/bin/forge" ]; then echo "$HOME/.forge/bin/forge"; else echo cargo; fi`)
+
+default:
+    @just --list
+
+dev:
+    {dev_cmd}
+
+lint:
+    {lint_cmd}
+
+fmt:
+    {fmt_cmd}
+
+typecheck:
+    {typecheck_cmd}
+
+test:
+    {test_cmd}
+
+build:
+    {build_cmd}
+
+check: lint typecheck test
+"#
+        ),
+        binary_content: None,
+    }
+}
+
 /// Generates a clean `.pre-commit-config.yaml` compatible with both `prek` (Rust) and `pre-commit`.
 pub fn prek_config_file(runtime: &str) -> StackFile {
     let content = match runtime {

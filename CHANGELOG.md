@@ -5,6 +5,22 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.5] — 2026-12-24
+
+### Embedded `tool-lattice` Engine, Dual-Consensus Goldilocks Tool Selection, KV-Cache Prefix Stability, Lazy Per-Tool Schema Compaction & Workspace-Wide `0xtlt/forge` Migration
+
+#### 🔷 Embedded Zero-Dependency `tool-lattice` Core & `MinicodeToolLattice` (`crates/tool-lattice/`, `src/tools/lattice.rs`, `src/agent/{loop.rs,loop_impl/,subagent/types.rs}`)
+- Embedded the pure-Rust, zero-dependency `tool-lattice` core workspace crate (`v0.0.8`, 24 modules, 47 unit tests) and wired `MinicodeToolLattice` into `AgentLoop` over all 219 cached built-in tools (`OnceLock` `StaticLatticeCatalog` + 256-D `SemanticConceptEmbedder`) and connected MCP servers (`MCP-Guard` + ETDI SHA-256 registration).
+- **Information-Flow Control (IFC), Argument-Pinned Approvals & Hash-Chained Audit**: Enforced Lethal Trifecta secret-handle exfiltration blocking before tool execution, SHA-256 canonical argument-pinned single-use `ApprovalStore` tickets (blocking parameter swaps and replay attacks), `MiniScope` `P ⊓ R` least-privilege subagent capability delegation with `"none:none"` bottom sentinel (`SubagentRole::miniscope_capabilities`), untrusted-taint aligner poisoning guards, Beta-Bernoulli Bayesian circuit breakers, write-epoch `SpeculativePrefetchCache`, and append-only SHA-256 hash-chained `.minicode/audit/tools.jsonl` + `.minicode/tool_lattice_state.json` persistence.
+
+#### 🎯 Dual-Consensus Goldilocks Tool Selection, KV-Cache Fix & Lazy Schema Compaction (`src/tools/{category.rs,concurrency.rs,mod.rs}`, `src/context/search/intent_filter.rs`, `src/agent/{speculative.rs,loop_impl/session_state.rs}`)
+- **Dual-Consensus Gating & Workflow Companions**: Combined BM25F intent detection (`RELATIVE_CATEGORY_CUTOFF = 0.28`) with Goldilocks `ReadyFrontier`, TDWA synthetic queries, zero-energy greeting guards, and tightly coupled workflow companions (`github_ci_status`↔`github_ci_logs`, `search_web`→`webfetch`, `git_commit`→`git_status`/`git_diff`, etc.). Across the 24-scenario benchmark suite (`tests/benchmark_tool_management.rs`), Hybrid selection reached **100.0% recall** (zero-overlap paraphrase recall `22.2% → 100.0%`), **0.0% forbidden tool leakage** (`16.7% → 0.0%`), and **6,044 tok/turn** (**-89.4%** vs Full Catalog, **-27.2%** vs Legacy Dynamic); on the 8-scenario unseen holdout set it delivered **88.9% recall**, **0.0% leak**, and **-37.9% tokens** vs Legacy Dynamic (`77.8%` / `18.8%`).
+- **100% Multi-Turn KV-Cache Prefix Stability & Lazy Per-Tool Compaction**: Fixed Turn-2+ schema compaction drift between auto-promoted tools and sticky `dynamic_tool_names` (`0/4 → 4/4` append-only KV-cache prefix hits), and replaced eager 219-tool compaction with lazy per-tool `RwLock` caching (`cached_compacted_builtin_schema`), eliminating the Turn-1 cold-start spike and keeping async TUI yield well under budget.
+- **Exhaustive Concurrency & Approval Hardening**: Added explicit `classify_explicit_tool` coverage for all 219 registered tools (plus action-aware arms for `manage_subagents`, `browser_tabs`, `browser_state`), unified `ActivateToolsDirective::parse` with multi-word 256-D semantic search fallback, added `dispatch_prechecked` / `execute_parallel_stage_prechecked` (eliminating duplicate read-only approval checks), added `"forge"` to mandatory `publish` approval guards, and updated `architecture_docs/tool_management.md`.
+
+#### ⚡ Workspace-Wide `0xtlt/forge` Driver Migration (`Justfile`, `install.sh`, `localupdate.sh`, `src/tools/minikit/`)
+- Updated `Justfile`, `install.sh`, `localupdate.sh`, and MiniKit Rust `justfile` templates (`src/tools/minikit/{blocks.rs,templates/layers.rs,templates/builtin/{rust_cli,rust_apps,dev_stacks}.rs}`) to automatically prefer `forge` (on `PATH` or `~/.forge/bin/forge`) with seamless fallback to `cargo`.
+
 ## [0.7.4] — 2026-12-16
 
 ### Native TUI Mermaid Engine, 5-Pillar Behavioral Assurance (`iFixAi`), 9-Source Recency Research (`last30days`), `0xtlt/forge` Driver, Unified Anti-Slop Design Gate & `minitest10`/`minitest11` Hardening

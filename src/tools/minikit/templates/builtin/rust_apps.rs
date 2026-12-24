@@ -202,13 +202,13 @@ async fn shutdown_signal() {
                 content: "PORT=3000\nRUST_LOG=info,tower_http=debug\n".into(),
                 binary_content: None,
             },
-            layers::standard_justfile(
-                "cargo run",
-                "cargo clippy --all-targets -- -D warnings",
-                "cargo fmt",
-                "cargo check --all-targets",
-                "cargo test",
-                "cargo build --release",
+            layers::rust_justfile(
+                "$RUST_DRIVER run",
+                "$RUST_DRIVER clippy --all-targets -- -D warnings",
+                "$RUST_DRIVER fmt",
+                "$RUST_DRIVER check --all-targets",
+                "$RUST_DRIVER test",
+                "$RUST_DRIVER build --release",
             ),
             StackFile {
                 path: ".gitignore".into(),
@@ -399,13 +399,13 @@ fn run_loop(
                 .into(),
                 binary_content: None,
             },
-            layers::standard_justfile(
-                "cargo run",
-                "cargo clippy --all-targets -- -D warnings",
-                "cargo fmt",
-                "cargo check --all-targets",
-                "cargo test",
-                "cargo build --release",
+            layers::rust_justfile(
+                "$RUST_DRIVER run",
+                "$RUST_DRIVER clippy --all-targets -- -D warnings",
+                "$RUST_DRIVER fmt",
+                "$RUST_DRIVER check --all-targets",
+                "$RUST_DRIVER test",
+                "$RUST_DRIVER build --release",
             ),
             StackFile {
                 path: ".gitignore".into(),

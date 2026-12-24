@@ -717,6 +717,17 @@ impl AgentLoop {
                 user_prompt,
             );
         if !is_meta {
+            // 1. Highest priority: ToolLattice Goldilocks + 256-D SemanticConcept + OnlineToolAligner +
+            //    Horn ReadyFrontier query-matched tools occupy the top `priority_auto` slots first.
+            let goldilocks = self.tool_lattice.select_goldilocks_promotions_readonly(
+                user_prompt,
+                4,
+                self.compactor.model_token_limit(),
+            );
+            for ready_tool in goldilocks.ready_tools {
+                push_auto(ready_tool);
+            }
+            // 2. Plan Lifecycle & Workspace Liveness Promotions
             if crate::context::memory::working_memory::WorkingMemory::new(&self.workspace_root)
                 .has_active_plan()
             {
@@ -735,8 +746,8 @@ impl AgentLoop {
             if crate::context::memory::brain::ProjectBrain::is_initialized(&self.workspace_root) {
                 push_auto("project_brain".to_string());
             }
-            // Auto-promote `allowed_tools` declared in frontmatter of BM25F-matched active skills
-            // AND sticky `session_active_skills` (preserving tool availability on follow-ups like "fix line 42")
+            // 3. Auto-promote `allowed_tools` declared in frontmatter of BM25F-matched active skills
+            //    AND sticky `session_active_skills` (preserving tool availability on follow-ups like "fix line 42")
             let vstore = crate::vault::store::VaultStore::new(&self.workspace_root);
             for skill_tool in vstore.collect_active_skill_allowed_tools(
                 Some(user_prompt),
@@ -763,6 +774,14 @@ impl AgentLoop {
             active_tool_names,
             &auto_promoted_tools,
         );
+
+        // Beta-Bernoulli Bayesian Circuit Breaker: deprioritize repeatedly failing non-core tools
+        // unless explicitly requested via `activate_tools(select:...)`.
+        tools.retain(|s| {
+            crate::constants::CORE_ACTIVE_TOOL_NAMES.contains(&s.name.as_str())
+                || active_tool_names.contains(&s.name)
+                || !self.tool_lattice.is_circuit_open(&s.name)
+        });
 
         let mut protected_names = active_tool_names.clone();
         for name in auto_promoted_tools {
@@ -803,8 +822,15 @@ impl AgentLoop {
                     &tools,
                     active_caveman_level,
                 );
-        } else {
+        } else if !mcp_tools_by_server.is_empty()
+            || !matches!(
+                self.config.agent.tool_mode,
+                crate::config::ToolFilterMode::Dynamic | crate::config::ToolFilterMode::CoreOnly
+            )
+        {
             crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(&mut tools);
+        } else {
+            tools.sort_by(|a, b| a.name.cmp(&b.name));
         }
         tools
     }

@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 /// Minimum BM25F score required to auto-promote a domain `ToolCategory` from user prompt text.
 const MIN_CATEGORY_BM25_SCORE: f64 = 3.0;
 /// Relative score ratio against the top-scoring category to prevent noisy tail categories.
-const RELATIVE_CATEGORY_CUTOFF: f64 = 0.12;
+const RELATIVE_CATEGORY_CUTOFF: f64 = 0.28;
 /// Field length normalization factors for 2-Field BM25F (Identifier/Action vs Prose).
 const BM25F_ID_B: f64 = 0.25;
 const BM25F_PROSE_B: f64 = 0.50;

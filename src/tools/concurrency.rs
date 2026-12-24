@@ -38,18 +38,20 @@ impl ToolSafetyLevel {
     }
 }
 
-/// Classifies a tool by name into its corresponding concurrency safety level.
-pub fn classify_tool(name: &str) -> ToolSafetyLevel {
+/// Classifies a tool by name into its explicit concurrency safety level, returning `None`
+/// for unrecognized tool names (which [`classify_tool`] fail-safely maps to `Mutating`).
+#[must_use]
+pub fn classify_explicit_tool(name: &str) -> Option<ToolSafetyLevel> {
     if matches!(name, "activate_tools" | "ask_user") {
-        return ToolSafetyLevel::ControlBarrier;
+        return Some(ToolSafetyLevel::ControlBarrier);
     }
 
     // MCP tools default to sequential barrier execution for external safety
     if name.starts_with(crate::constants::MCP_TOOL_PREFIX) {
-        return ToolSafetyLevel::Mutating;
+        return Some(ToolSafetyLevel::Mutating);
     }
 
-    match name {
+    let level = match name {
         // Filesystem Inspection (Read-Only)
         "read_file"
         | "batch_read"
@@ -127,6 +129,8 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         // Git & GitHub Mutations
         "git_init"
         | "git_commit"
+        | "git_push"
+        | "git_pull"
         | "git_checkout"
         | "git_branch"
         | "git_reset"
@@ -145,12 +149,36 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "webfetch"
         | "browser_snapshot"
         | "browser_debug_bundle"
+        | "browser_debug_logs"
+        | "browser_metrics"
+        | "browser_check_injection"
         | "browser_qa_audit"
         | "browser_inspect_dom"
         | "browser_research"
-        | "browser_web_diagnose" => ToolSafetyLevel::ReadOnly,
-        "browser_navigate" | "browser_close" | "browser_batch" | "browser_mock_route"
-        | "browser_interact" | "flutter_debug" => ToolSafetyLevel::Mutating,
+        | "browser_web_diagnose"
+        | "crawl_sitemap"
+        | "search_crawled_docs" => ToolSafetyLevel::ReadOnly,
+        "browser_navigate"
+        | "browser_close"
+        | "browser_batch"
+        | "browser_mock_route"
+        | "browser_interact"
+        | "browser_click"
+        | "browser_fill"
+        | "browser_scroll"
+        | "browser_scroll_horizontal"
+        | "browser_hover"
+        | "browser_select_option"
+        | "browser_badges"
+        | "browser_aura"
+        | "browser_tabs"
+        | "browser_eval"
+        | "browser_screenshot"
+        | "browser_emulate"
+        | "browser_state"
+        | "browser_pdf"
+        | "crawl_documentation"
+        | "flutter_debug" => ToolSafetyLevel::Mutating,
 
         // MiniKit Scaffolding, Package & Skill Tools
         "kit_stack_list"
@@ -210,7 +238,13 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         // Multi-Agent & Reasoning Inspection
         "explore_hypotheses"
         | "evaluate_branch"
+        | "evaluate_all_branches"
+        | "compare_branches"
         | "select_best_branch"
+        | "recall_episodes"
+        | "scratchpad_read"
+        | "scratchpad_list"
+        | "read_worker_messages"
         | "prune_context"
         | "critic_review"
         | "sequential_thinking"
@@ -220,9 +254,16 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "list_available_models" => ToolSafetyLevel::ReadOnly,
 
         // Multi-Agent Mutations
-        "spawn_subagent"
+        "delegate_task"
+        | "spawn_subagent"
         | "dispatch_subagent"
         | "fanout_subagents"
+        | "manage_subagents"
+        | "send_message"
+        | "send_worker_message"
+        | "scratchpad_write"
+        | "record_episode"
+        | "prune_branches"
         | "execute_task_dag"
         | "merge_subagent_worktree"
         | "synthesize_reproducer"
@@ -331,13 +372,21 @@ pub fn classify_tool(name: &str) -> ToolSafetyLevel {
         | "vault_bundle_load"
         | "vault_bundle_create"
         | "vault_ingest_source"
+        | "vault_gotcha_add"
         | "vault_sleep"
         | "vault_seek"
         | "vault_export" => ToolSafetyLevel::Mutating,
 
-        // Fail-safe default: treat any unrecognized tool as Mutating barrier
-        _ => ToolSafetyLevel::Mutating,
-    }
+        _ => return None,
+    };
+
+    Some(level)
+}
+
+/// Classifies a tool by name into its corresponding concurrency safety level.
+pub fn classify_tool(name: &str) -> ToolSafetyLevel {
+    // Fail-safe default: treat any unrecognized tool as Mutating barrier
+    classify_explicit_tool(name).unwrap_or(ToolSafetyLevel::Mutating)
 }
 
 /// Classifies a tool call using both tool name and JSON arguments so multi-action tools
@@ -409,6 +458,28 @@ pub fn classify_tool_with_args(name: &str, args: &serde_json::Value) -> ToolSafe
                 .unwrap_or("scan");
             match action {
                 "scan" => ToolSafetyLevel::ReadOnly,
+                _ => ToolSafetyLevel::Mutating,
+            }
+        }
+        "manage_subagents" => {
+            let action = args
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("list");
+            match action {
+                "list" | "status" | "inspect" | "transcript" | "read_transcript" => {
+                    ToolSafetyLevel::ReadOnly
+                }
+                _ => ToolSafetyLevel::Mutating,
+            }
+        }
+        "browser_tabs" | "browser_state" => {
+            let action = args
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("list");
+            match action {
+                "list" | "status" => ToolSafetyLevel::ReadOnly,
                 _ => ToolSafetyLevel::Mutating,
             }
         }
@@ -827,7 +898,12 @@ mod tests {
         let mut barrier_count = 0;
 
         for s in &schemas {
-            let safety = classify_tool(&s.name);
+            let safety = classify_explicit_tool(&s.name).unwrap_or_else(|| {
+                panic!(
+                    "Registered tool '{}' is missing an explicit entry in concurrency::classify_explicit_tool",
+                    s.name
+                )
+            });
             match safety {
                 ToolSafetyLevel::ReadOnly => read_only_count += 1,
                 ToolSafetyLevel::Mutating => mutating_count += 1,

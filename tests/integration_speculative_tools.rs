@@ -55,8 +55,8 @@ async fn test_exhaustive_tool_classification() {
         mutating_count
     );
     assert_eq!(
-        control_barrier_count, 1,
-        "activate_tools should be the control barrier"
+        control_barrier_count, 2,
+        "activate_tools and ask_user should be the control barriers"
     );
 
     // Specific spot checks

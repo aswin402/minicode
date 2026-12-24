@@ -1,0 +1,14 @@
+[package]
+name = "tool-lattice"
+version = "0.0.8"
+edition = "2021"
+authors = ["Aswin"]
+license = "MIT OR Apache-2.0"
+description = "Zero-dependency mathematical tool management, logic-gated Goldilocks working-set optimization, KV-cache wire commitment, and zero-trust security kernel for minicode"
+
+[lib]
+name = "tool_lattice"
+path = "src/lib.rs"
+
+[dependencies]
+# Intentionally zero external dependencies in the core engine.

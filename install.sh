@@ -12,7 +12,8 @@
 # Options / Environment Variables:
 #   --version <tag>       Pin a release tag (e.g. v0.5.96)  [env: MINICODE_VERSION]
 #   --dir <path>          Install directory                 [env: MINICODE_INSTALL_DIR]
-#   --from-source         Build from source with cargo      [env: MINICODE_FROM_SOURCE=1]
+#   --from-source         Build from source (forge/cargo)   [env: MINICODE_FROM_SOURCE=1]
+#   --cargo               Force plain cargo over forge      [env: MINICODE_USE_CARGO=1]
 #   --no-path             Do not edit shell rc PATH files   [env: MINICODE_NO_PATH=1]
 #   --skip-obscura        Skip optional Obscura helper      [env: SKIP_OBSCURA=1]
 #   --dry-run             Show resolved target & URL only   [env: MINICODE_DRY_RUN=1]
@@ -24,6 +25,7 @@ REPO="aswin402/minicode"
 INSTALL_DIR="${MINICODE_INSTALL_DIR:-$HOME/.local/bin}"
 REQUESTED_VERSION="${MINICODE_VERSION:-}"
 FROM_SOURCE="${MINICODE_FROM_SOURCE:-0}"
+USE_CARGO="${MINICODE_USE_CARGO:-0}"
 NO_PATH="${MINICODE_NO_PATH:-0}"
 SKIP_OBSCURA="${SKIP_OBSCURA:-0}"
 DRY_RUN="${MINICODE_DRY_RUN:-0}"
@@ -42,6 +44,10 @@ while [ $# -gt 0 ]; do
             FROM_SOURCE="1"
             shift
             ;;
+        --cargo)
+            USE_CARGO="1"
+            shift
+            ;;
         --no-path)
             NO_PATH="1"
             shift
@@ -55,7 +61,7 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         --help|-h)
-            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -226,25 +232,42 @@ esac
 printf "    %btarget        %b %b%s%b\n" "${MUTED}" "${RESET}" "${CYAN}" "${TARGET}" "${RESET}"
 printf "    %binstall dir   %b %b%s%b\n" "${MUTED}" "${RESET}" "${TEXT}" "${INSTALL_DIR}" "${RESET}"
 
+resolve_rust_driver() {
+    if [ "$USE_CARGO" != "1" ] && command -v forge >/dev/null 2>&1; then
+        printf "forge"
+    elif [ "$USE_CARGO" != "1" ] && [ -n "${HOME:-}" ] && [ -x "$HOME/.forge/bin/forge" ]; then
+        printf "%s" "$HOME/.forge/bin/forge"
+    elif command -v cargo >/dev/null 2>&1; then
+        printf "cargo"
+    else
+        printf ""
+    fi
+}
+
 build_from_source() {
-    if ! command -v cargo >/dev/null 2>&1; then
-        printf "  %b✗ Prebuilt binary unavailable and 'cargo' is not installed.%b\n" "${RED}${BOLD}" "${RESET}" >&2
+    local driver driver_label
+    driver=$(resolve_rust_driver)
+    if [ -z "$driver" ]; then
+        printf "  %b✗ Prebuilt binary unavailable and neither 'forge' nor 'cargo' is installed.%b\n" "${RED}${BOLD}" "${RESET}" >&2
         printf "    %bInstall Rust first:%b https://rustup.rs\n" "${MUTED}" "${RESET}" >&2
         printf "    %bOr check release builds:%b https://github.com/%s/releases\n" "${MUTED}" "${RESET}" "$REPO" >&2
         exit 1
     fi
-    printf "  %b⚙ Building minicode from source via cargo...%b\n" "${YELLOW}" "${RESET}"
-    cargo install --git "https://github.com/$REPO.git" --locked minicode
+    driver_label="$(basename "$driver")"
+    printf "  %b⚙ Building minicode from source via %s...%b\n" "${YELLOW}" "$driver_label" "${RESET}"
+    "$driver" install --git "https://github.com/$REPO.git" --locked minicode
     local end_sec elapsed
     end_sec=$(date +%s)
     elapsed=$(( end_sec - START_SEC ))
-    printf "  %b✓ minicode built & installed via cargo in %ss%b\n" "${GREEN}${BOLD}" "$elapsed" "${RESET}"
+    printf "  %b✓ minicode built & installed via %s in %ss%b\n" "${GREEN}${BOLD}" "$driver_label" "$elapsed" "${RESET}"
     exit 0
 }
 
 if [ "$FROM_SOURCE" = "1" ]; then
     if [ "$DRY_RUN" = "1" ]; then
-        printf "    %bmode          %b %bcargo --from-source (dry-run)%b\n" "${MUTED}" "${RESET}" "${YELLOW}" "${RESET}"
+        DRY_DRIVER=$(resolve_rust_driver)
+        [ -z "$DRY_DRIVER" ] && DRY_DRIVER="forge/cargo" || DRY_DRIVER="$(basename "$DRY_DRIVER")"
+        printf "    %bmode          %b %b%s --from-source (dry-run)%b\n" "${MUTED}" "${RESET}" "${YELLOW}" "$DRY_DRIVER" "${RESET}"
         exit 0
     fi
     build_from_source
@@ -280,7 +303,7 @@ else
 fi
 
 if [ -z "$LATEST_TAG" ]; then
-    printf "  %b⚠ Could not resolve latest release tag — falling back to cargo source build...%b\n" "${YELLOW}" "${RESET}"
+    printf "  %b⚠ Could not resolve latest release tag — falling back to source build...%b\n" "${YELLOW}" "${RESET}"
     build_from_source
 fi
 

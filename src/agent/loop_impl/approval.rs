@@ -288,10 +288,12 @@ pub fn classify_mandatory_shell_command_with_workspace(
                 }
             }
 
-            if matches!(bin.as_str(), "cargo" | "npm" | "bun" | "pnpm" | "yarn")
-                && rem
-                    .get(1)
-                    .is_some_and(|a| a.eq_ignore_ascii_case("publish"))
+            if matches!(
+                bin.as_str(),
+                "cargo" | "forge" | "npm" | "bun" | "pnpm" | "yarn"
+            ) && rem
+                .get(1)
+                .is_some_and(|a| a.eq_ignore_ascii_case("publish"))
             {
                 return Some(format!(
                     "`{} publish` (publishing package to remote registry) requires explicit user permission",
@@ -571,5 +573,9 @@ mod tests {
         assert!(
             classify_mandatory_approval("browser_state", &json!({ "action": "list" })).is_none()
         );
+
+        // 4. `forge publish` MUST require explicit user approval alongside `cargo publish`
+        assert!(classify_mandatory_shell_command("forge publish").is_some());
+        assert!(classify_mandatory_shell_command("cargo publish").is_some());
     }
 }

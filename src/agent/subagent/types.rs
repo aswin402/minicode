@@ -127,6 +127,16 @@ impl SubagentRole {
         }
     }
 
+    /// Computes the monotonically clamped `MiniScope` capability set (`P ⊓ R`, with explicit
+    /// `"none:none"` bottom sentinel) for a delegated worker of this role.
+    #[must_use]
+    pub fn miniscope_capabilities(
+        &self,
+        parent_scopes: &std::collections::BTreeSet<String>,
+    ) -> std::collections::BTreeSet<String> {
+        crate::tools::lattice::derive_subagent_miniscope(parent_scopes, *self)
+    }
+
     /// Returns all 14 built-in MiniPub specialist roles
     pub const fn all_roles() -> &'static [SubagentRole] {
         &[

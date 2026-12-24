@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# minicode — Local Global Updater Script (Aura Dark + cargo-pretty UI)
+# minicode — Local Global Updater Script (Aura Dark + forge/cargo-pretty UI)
 #
 # Upgrades minicode globally with:
 # 1. Automatic safety backup of existing user configs (~/.config/minicode)
 # 2. Non-destructive update preserving all custom keys, models, and themes
-# 3. Resource-constrained compilation (nice -n 19) with Aura Dark cargo-pretty UI
+# 3. Resource-constrained compilation via `forge` (falling back to `cargo`, nice -n 19)
 # ==============================================================================
 
 set -euo pipefail
@@ -229,9 +229,11 @@ sample_tree_rss_kb() {
 run_cargo_pretty_build() {
     local jobs="$1"
     local profile="$2"
-    local driver="${RUST_DRIVER:-cargo}"
+    local driver="${RUST_DRIVER:-forge}"
+    local driver_label
+    driver_label="$(basename "$driver")"
     local project_name="minicode"
-    local cmd_label="${driver} build --profile ${profile} -j ${jobs}"
+    local cmd_label="${driver_label} build --profile ${profile} -j ${jobs}"
     local is_tty=false
     # Disable cursor-up ANSI animation when invoked inside AI agent PTY harnesses
     # (e.g. Antigravity run_command sets TERM=dumb and ANTIGRAVITY_AGENT=1) so we don't flood
@@ -431,7 +433,7 @@ run_cargo_pretty_build() {
     fi
     wrap_cmd+=(nice -n 19)
 
-    # Build workspace binaries (minibrowse + minicode) in one cargo invocation with -j 1 so
+    # Build workspace binaries (minibrowse + minidoctor + minicode) in one build invocation with -j 1 so
     # shared dependencies unify features once instead of compiling twice, while Cargo's
     # 1-token jobserver compiles one crate/CGU at a time and frees each rustc process's RAM.
     # MALLOC_ARENA_MAX=2 prevents glibc from creating 16*8=128 fragmented arenas across 16 cores.
@@ -652,7 +654,7 @@ TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 
 # Parse options
 CLEAN_MODE="debug" # default: auto-purge target/debug to keep release cache fast while saving 3+ GB
-BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+BUILD_JOBS="${FORGE_JOBS:-${CARGO_BUILD_JOBS:-1}}"
 BUILD_PROFILE="release-local" # default: low-RAM release profile (opt-level="s", lto=false, cgu=64)
 NO_MEM_LIMIT=false
 USE_CARGO=false
@@ -694,7 +696,7 @@ while [ $# -gt 0 ]; do
         -h|--help)
             echo "Usage: ./localupdate.sh [OPTIONS]"
             echo "Options:"
-            echo "  -c, --clean     Purge all build artifacts (cargo clean) after installing to maximize free disk space"
+            echo "  -c, --clean     Purge all build artifacts (forge/cargo clean) after installing to maximize free disk space"
             echo "  --no-clean      Keep all build caches intact (skip automatic target/debug cleanup)"
             echo "  --full-lto      Use full ThinLTO release profile (high RAM: 6-10 GiB; default uses low-RAM release-local)"
             echo "  --no-mem-limit  Disable systemd-run cgroup RAM/CPU ceiling guard"
@@ -715,8 +717,15 @@ done
 # falling back transparently to `cargo` when absent or when `--cargo` is passed.
 if [ "$USE_CARGO" != true ] && command -v forge >/dev/null 2>&1; then
     RUST_DRIVER="forge"
-else
+elif [ "$USE_CARGO" != true ] && [ -n "${HOME:-}" ] && [ -x "$HOME/.forge/bin/forge" ]; then
+    RUST_DRIVER="$HOME/.forge/bin/forge"
+elif command -v cargo >/dev/null 2>&1; then
     RUST_DRIVER="cargo"
+else
+    echo -e "  ${RED}${BOLD}✗ Error: Neither 'forge' nor 'cargo' is installed or in your PATH.${RESET}"
+    echo -e "  ${YELLOW}Install Rust via: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh${RESET}"
+    echo -e "  ${YELLOW}Install Forge via: https://github.com/0xtlt/forge${RESET}"
+    exit 1
 fi
 
 # 1. Safety Backup of Existing Configuration

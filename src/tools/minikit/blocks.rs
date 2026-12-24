@@ -1119,13 +1119,13 @@ export const db = drizzle(client, { schema });
             .filter(|s| !s.is_empty())
             .unwrap_or("project");
         let mut jf = match runtime {
-            "rust" => crate::tools::minikit::stacks::layers::standard_justfile(
-                "cargo run",
-                "cargo clippy --all-targets -- -D warnings",
-                "cargo fmt",
-                "cargo check --all-targets",
-                "cargo test",
-                "cargo build --release",
+            "rust" => crate::tools::minikit::stacks::layers::rust_justfile(
+                "$RUST_DRIVER run",
+                "$RUST_DRIVER clippy --all-targets -- -D warnings",
+                "$RUST_DRIVER fmt",
+                "$RUST_DRIVER check --all-targets",
+                "$RUST_DRIVER test",
+                "$RUST_DRIVER build --release",
             ),
             "python" | "uv" => crate::tools::minikit::stacks::layers::standard_justfile(
                 "uv run uvicorn app.main:app --reload",

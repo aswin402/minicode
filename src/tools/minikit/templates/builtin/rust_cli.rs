@@ -72,13 +72,13 @@ mod tests {
                 .into(),
                 binary_content: None,
             },
-            layers::standard_justfile(
-                "cargo run -- --name Developer",
-                "cargo clippy --all-targets -- -D warnings",
-                "cargo fmt",
-                "cargo check --all-targets",
-                "cargo test",
-                "cargo build --release",
+            layers::rust_justfile(
+                "$RUST_DRIVER run -- --name Developer",
+                "$RUST_DRIVER clippy --all-targets -- -D warnings",
+                "$RUST_DRIVER fmt",
+                "$RUST_DRIVER check --all-targets",
+                "$RUST_DRIVER test",
+                "$RUST_DRIVER build --release",
             ),
             StackFile {
                 path: ".gitignore".into(),
@@ -220,13 +220,13 @@ mod tests {
                 .into(),
                 binary_content: None,
             },
-            layers::standard_justfile(
-                "cargo run -- status --json",
-                "cargo clippy --all-targets -- -D warnings",
-                "cargo fmt",
-                "cargo check --all-targets",
-                "cargo test",
-                "cargo build --release",
+            layers::rust_justfile(
+                "$RUST_DRIVER run -- status --json",
+                "$RUST_DRIVER clippy --all-targets -- -D warnings",
+                "$RUST_DRIVER fmt",
+                "$RUST_DRIVER check --all-targets",
+                "$RUST_DRIVER test",
+                "$RUST_DRIVER build --release",
             ),
             StackFile {
                 path: ".gitignore".into(),
