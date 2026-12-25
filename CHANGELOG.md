@@ -5,6 +5,24 @@ All notable changes to **minicode** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.9] — 2026-12-25
+
+### Unified Continuous Capacity Model (`PACMS` + `VOI`), Zero-Hardcode JSON Schema Information-Gain Projection & First-Class `llamacpp` / Local-Model Runtime Support
+
+#### 🧠 Unified Continuous Capacity Engine & PACMS Submodular Prompt Knapsack (`src/context/budget/prompt_knapsack.rs`, `src/agent/prompt.rs`, `src/agent/loop.rs`, `src/agent/loop_impl/session_state.rs`)
+- Implemented `ContextCapacityModel::from_telemetry(context_window, param_billions)` — one continuous logarithmic/power-law working-memory manifold ($\kappa \in [0.08, 1.25]$) serving every model from `350M`/`1.7B` local GGUFs to `200K+` frontier cloud LLMs with zero LLM-vs-SLM forks and zero hardcoded model-name allowlists.
+- Added `PromptKnapsackAssembler` (PACMS greedy submodular knapsack with group diminishing returns $\gamma = 0.65$, continuous VOI attention-dilution shadow price $\lambda(\kappa) = 0.35(1-\kappa)^2$, and deterministic `order_rank` sorting for 100% Zone-0 KV-cache prefix stability) paired with code-fence-aware Markdown section splitting (`split_markdown_sections_into_atoms`), eliminating raw mid-sentence prompt truncation.
+- Unified Zone-0 and Zone-3 assembly in `PromptBuilder::build_unified_system_prompt` and `PromptBuilder::build_unified_turn_context` around a shared ~115-token `UNIFIED_KERNEL_PROMPT`, smoothly expanding `.minicode/minicode.md` rules, Tech-Lead principles, active plans, and workflow skills strictly by marginal VOI density.
+
+#### 🔧 Structural JSON Schema Information-Gain Projection & Reciprocal-Rank Tool Allocation (`src/tools/schema_compactor.rs`, `src/tools/category.rs`, `src/tools/registry/fs_tools.rs`)
+- Added `ToolSchemaCompactor::project_schema_for_budget` and `cached_projected_builtin_schema` (cached per `(tool, 32-token bucket)`), projecting any built-in or unknown MCP schema purely from JSON Schema structure (`required` 100% preserved, scalar vs nested `object`/`array` weights, true declaration order via `serde_json` `preserve_order` prior to `CacheAligner` canonicalization, `default` and `"Optional"` prefix penalties) with zero hardcoded tool or parameter lists.
+- Added unified `project_tools_for_capacity` combining `tool-lattice` Goldilocks semantic promotion with Reciprocal Rank Decay ($14.0 / (1 + \text{rank})$) and continuous tool shadow price $\lambda_{\text{tool}}(\kappa) = 0.12(1-\kappa)^2$, allowing domain tools (e.g., `git_status`) to win admission automatically at any model scale while preserving full `DEFAULT_DYNAMIC_TOOL_BUDGET` at frontier capacity ($\kappa \ge 0.85$).
+
+#### 🦙 First-Class `llamacpp` Local Provider, Live Telemetry Probing & Universal Protocol Fixes (`src/constants.rs`, `src/agent/models.rs`, `src/agent/providers/{openai,factory,mod}.rs`, `src/config_impl/`, `src/context/budget/auto_compact.rs`, `src/tools/compiler.rs`, `src/ui/setup/wizard.rs`)
+- Added first-class **`llamacpp`** provider (`http://localhost:8080/v1`, aliases `llama.cpp` / `llama-server`) across `SUPPORTED_PROVIDERS`, `SetupWizard`, config resolution, and provider factory, alongside concurrent `/props` + `/v1/models` live telemetry discovery (`probe_local_server_metadata`) with GGUF/HF parameter parsing (`LFM3-1.7B`, `LFM2.5-8B-A1B`, `350M`, `24B`, etc.) and cached HTTP client reuse.
+- Enabled `"cache_prompt": true` in `ProviderCacheAffinityProfile` for local llama.cpp endpoints, extracted real KV-cache hits from `ik_llama.cpp` / `llama.cpp` `timings.cache_n` (`enrich_usage_with_llamacpp_timings`), added `<function=NAME><parameter=KEY>VAL</parameter></function>` XML tool-call parsing for LFM3 / Qwen3-Coder / Nemotron models, upgraded `strip_thought_tags` to handle pre-filled unopened `</think>` prefixes, and fixed workspace-relative path resolution in `AutoCompiler::check_python`.
+- Verified live across two local model scales (`LFM3-1.7B-QAD-Q4_0.gguf`: **12/12 PASS**, cutting Turn-1 input from `~14,404` → `~1,045` tokens with `0` failed tool calls; `LFM2.5-8B-A1B-Q4_K_M.gguf`: **2/2 PASS** via zero-flag `model = "local-model"` auto-scaling) plus **115/115** unit, integration, and tool-management benchmark tests (`forge fmt --check`, `forge clippy -j 1 -- -D warnings`).
+
 ## [0.7.8] — 2026-12-25
 
 ### ChatGPT / Codex Subscription OAuth (`openai-codex`), Native OpenAI Responses API Provider & 11 New Free-Tier OpenAI-Compatible Providers
