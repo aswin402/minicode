@@ -785,6 +785,7 @@ pub fn canonical_provider_key(provider: &str) -> String {
         "nararouter" | "bynara" | "nara" => "nara".to_string(),
         "ofoxai" | "ofox" => "ofox".to_string(),
         "lm-studio" | "lmstudio" => "lmstudio".to_string(),
+        "llama.cpp" | "llama-server" | "llamacpp" => "llamacpp".to_string(),
         other => other.to_string(),
     }
 }

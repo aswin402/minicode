@@ -1074,10 +1074,20 @@ impl AutoCompactor {
     }
 
     /// Strips XML thinking tags (`<thought>`, `<think>`, `<thinking>`, `<reasoning>`, `<antThinking>`, `<scratchpad>`)
-    /// from a content string in a single $O(N)$ pass.
+    /// from a content string in a single $O(N)$ pass. Also handles pre-filled template reasoning
+    /// where a local server (e.g. llama.cpp / LFM3 / DeepSeek-R1) emits an unopened closing
+    /// `</think>` / `</thought>` tag separating thought from the final answer.
     #[must_use]
     pub fn strip_thought_tags(content: &str) -> String {
-        Self::strip_xml_tag_blocks(content, &Self::THOUGHT_TAG_PAIRS, true)
+        let stripped = Self::strip_xml_tag_blocks(content, &Self::THOUGHT_TAG_PAIRS, true);
+        let lower = stripped.to_ascii_lowercase();
+        for (_, close_tag) in Self::THOUGHT_TAG_PAIRS {
+            if let Some(pos) = lower.find(close_tag) {
+                let after = &stripped[pos + close_tag.len()..];
+                return after.trim().to_string();
+            }
+        }
+        stripped
     }
 
     /// Strips bulky thought/reasoning blocks from older assistant turns,

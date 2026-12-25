@@ -569,24 +569,186 @@ pub fn lookup_cached_model_context(model: &str) -> Option<usize> {
     })
 }
 
-/// Extracts parameter count in billions (e.g. `:32b` -> `Some(32.0)`, `:1.5b` -> `Some(1.5)`)
-/// from an Ollama/local model tag suffix.
+/// Extracts parameter count in billions (e.g. `:32b` -> `Some(32.0)`, `LFM3-1.7B-QAD-Q4_0.gguf` -> `Some(1.7)`,
+/// `LFM2.5-350M.Q4_K_M.gguf` -> `Some(0.35)`) from Ollama tags, GGUF filenames, or HuggingFace IDs.
 #[must_use]
 pub fn parse_parameter_billions_from_tag(model: &str) -> Option<f64> {
     let lower = model.to_lowercase();
-    let tag_part = lower.rsplit_once(':')?.1;
-    for token in tag_part.split(['-', '_']) {
-        if let Some(num_str) = token.strip_suffix('b') {
-            if !num_str.is_empty() && num_str.chars().all(|c| c.is_ascii_digit() || c == '.') {
-                if let Ok(billions) = num_str.parse::<f64>() {
-                    if billions > 0.0 && billions <= 2000.0 {
-                        return Some(billions);
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    let base = base.strip_suffix(".gguf").unwrap_or(base);
+
+    // Helper scanning delimited segments for `<num>b` (billions) or `<num>m` (millions)
+    let scan_segments = |s: &str| -> Option<f64> {
+        for token in s.split(['-', '_', ':', ' ', '/']) {
+            let trimmed = token.trim_matches('.');
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(num_str) = trimmed.strip_suffix('b') {
+                if !num_str.is_empty()
+                    && num_str.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    && num_str.chars().any(|c| c.is_ascii_digit())
+                {
+                    if let Ok(billions) = num_str.parse::<f64>() {
+                        if billions > 0.0 && billions <= 2000.0 {
+                            return Some(billions);
+                        }
+                    }
+                }
+            } else if let Some(num_str) = trimmed.strip_suffix('m') {
+                // Skip quantization suffixes like `q4_k_m` where prefix isn't pure digits
+                if !num_str.is_empty()
+                    && num_str.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    && num_str.chars().any(|c| c.is_ascii_digit())
+                {
+                    if let Ok(millions) = num_str.parse::<f64>() {
+                        if (50.0..=999.0).contains(&millions) {
+                            return Some(millions / 1000.0);
+                        }
                     }
                 }
             }
         }
+        None
+    };
+
+    // Prioritize explicit `:tag` suffix first (Ollama convention), then full basename (GGUF/HF)
+    if let Some((_, tag_part)) = base.rsplit_once(':') {
+        if let Some(b) = scan_segments(tag_part) {
+            return Some(b);
+        }
+    }
+    // Also split dot-separated tokens for names like `LFM2.5-350M.Q4_K_M` without breaking decimals like `1.7b`
+    if let Some(b) = scan_segments(base) {
+        return Some(b);
+    }
+    for dot_seg in base.split('.') {
+        if let Some(b) = scan_segments(dot_seg) {
+            return Some(b);
+        }
     }
     None
+}
+
+/// Live runtime metadata probed from a local OpenAI-compatible server (`llama-server`,
+/// `ik_llama.cpp`, `LM Studio`, `vLLM`, `Ollama`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalServerMetadata {
+    /// Active loaded model identifier reported by `/v1/models` (or `/props`).
+    pub model_id: Option<String>,
+    /// Active server context window (`n_ctx` from `/props` or `max_model_len` from `/v1/models`).
+    pub n_ctx: Option<usize>,
+    /// Exact parameter count from `/v1/models` `meta.n_params` when reported by llama.cpp.
+    pub n_params: Option<u64>,
+}
+
+/// Fast, bounded-latency probe of a local llama.cpp / ik_llama.cpp / vLLM / LM Studio server's
+/// active model ID, live context window (`n_ctx`), and parameter count (`meta.n_params`).
+pub async fn probe_local_server_metadata(base_url: &str) -> Option<LocalServerMetadata> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    static PROBE_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    let client = PROBE_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_millis(800))
+                .timeout(std::time::Duration::from_millis(1500))
+                .build()
+                .ok()
+        })
+        .as_ref()?;
+
+    let mut meta = LocalServerMetadata::default();
+
+    // Query `/props` (llama.cpp live `-c` n_ctx) and `/models` (API model `id`, `meta.n_params`)
+    // concurrently so Turn-1 local discovery completes in a single localhost RTT (~5-20ms).
+    let origin = trimmed
+        .strip_suffix("/v1")
+        .or_else(|| trimmed.strip_suffix("/openai"))
+        .unwrap_or(trimmed);
+    let props_url = format!("{origin}/props");
+    let models_url = format!("{trimmed}/models");
+
+    let (props_res, models_res) = tokio::join!(
+        async {
+            let resp = client.get(&props_url).send().await.ok()?;
+            resp.status()
+                .is_success()
+                .then_some(resp)?
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+        },
+        async {
+            let resp = client.get(&models_url).send().await.ok()?;
+            resp.status()
+                .is_success()
+                .then_some(resp)?
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+        }
+    );
+
+    if let Some(val) = props_res {
+        meta.n_ctx = val
+            .get("default_generation_settings")
+            .and_then(|s| s.get("n_ctx"))
+            .or_else(|| val.get("n_ctx"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize)
+            .filter(|&v| v >= 1024);
+        if let Some(m) = val
+            .get("model_alias")
+            .or_else(|| val.get("model_path"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            meta.model_id = Some(m.to_string());
+        }
+    }
+
+    if let Some(val) = models_res {
+        if let Some(first) = val
+            .get("data")
+            .and_then(|d| d.as_array())
+            .and_then(|a| a.first())
+        {
+            if let Some(id) = first
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                meta.model_id = Some(id.to_string());
+                if meta.n_ctx.is_none() {
+                    meta.n_ctx = extract_model_context_from_item(first, id).filter(|&c| c >= 1024);
+                }
+            }
+            meta.n_params = first
+                .get("meta")
+                .and_then(|m| m.get("n_params"))
+                .and_then(|v| v.as_u64())
+                .filter(|&p| p > 0);
+        }
+    }
+
+    if meta.model_id.is_some() || meta.n_ctx.is_some() || meta.n_params.is_some() {
+        Some(meta)
+    } else {
+        None
+    }
+}
+
+/// Fast, bounded-latency probe of a local server's active context window (`n_ctx`).
+#[allow(dead_code)]
+pub async fn probe_local_server_context_limit(base_url: &str) -> Option<usize> {
+    probe_local_server_metadata(base_url)
+        .await
+        .and_then(|m| m.n_ctx)
 }
 
 /// Resolves estimated max context window length using a 4-tier cascade:
@@ -611,7 +773,10 @@ pub fn get_model_context_limit(model: &str) -> usize {
     let is_local_model = lower.starts_with("ollama/")
         || lower.starts_with("localhost/")
         || lower.starts_with("localai/")
-        || lower.starts_with("lmstudio/");
+        || lower.starts_with("lmstudio/")
+        || lower.starts_with("llamacpp/")
+        || lower.starts_with("llama.cpp/")
+        || lower.ends_with(".gguf");
 
     if !is_local_model {
         if let Some(dev_ctx) = lookup_models_dev_context(model) {
@@ -1109,8 +1274,9 @@ impl ModelFetcher {
                 let url = custom_base_url.unwrap_or(crate::constants::VLLM_DEFAULT_BASE_URL);
                 self.fetch_openai_compatible_models(url, api_key).await
             }
-            "local" | "localhost" | "localai" | "llama.cpp" | "llamacpp" | "jan" => {
-                let url = custom_base_url.unwrap_or(crate::constants::LOCALAI_DEFAULT_BASE_URL);
+            "local" | "localhost" | "localai" | "llama.cpp" | "llamacpp" | "llama-server"
+            | "jan" => {
+                let url = custom_base_url.unwrap_or(crate::constants::LLAMACPP_DEFAULT_BASE_URL);
                 self.fetch_openai_compatible_models(url, api_key).await
             }
             _ => {
@@ -1149,6 +1315,7 @@ impl ModelFetcher {
                 | "localai"
                 | "llama.cpp"
                 | "llamacpp"
+                | "llama-server"
                 | "jan"
         );
         let has_explicit_custom_url = !is_local && custom_base_url.is_some();
@@ -1297,7 +1464,8 @@ impl ModelFetcher {
                         context_length: Some(128_000),
                         is_free: true,
                     }],
-                    "local" | "localhost" | "localai" | "llama.cpp" | "llamacpp" | "jan" => {
+                    "local" | "localhost" | "localai" | "llama.cpp" | "llamacpp"
+                    | "llama-server" | "jan" => {
                         vec![ModelInfo {
                             id: "local-model".to_string(),
                             name: "Localhost AI Model".to_string(),
@@ -2521,10 +2689,12 @@ fn extract_model_context_from_item(item: &serde_json::Value, id: &str) -> Option
     let direct = item
         .get("context_length")
         .or_else(|| item.get("context_window"))
+        .or_else(|| item.get("max_context_window"))
         .or_else(|| item.get("max_model_len"))
         .or_else(|| item.get("max_context_length"))
         .or_else(|| item.get("max_context_tokens"))
         .or_else(|| item.get("inputTokenLimit"))
+        .or_else(|| item.get("meta").and_then(|m| m.get("n_ctx_train")))
         .and_then(|v| {
             v.as_u64()
                 .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))

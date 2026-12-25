@@ -137,6 +137,7 @@ fn test_setup_wizard_provider_catalog_completeness() {
         ("together", "TOGETHER_API_KEY"),
         ("ollama", "OLLAMA_API_KEY"),
         ("lmstudio", "LMSTUDIO_API_KEY"),
+        ("llamacpp", "LLAMACPP_API_KEY"),
         ("vllm", "VLLM_API_KEY"),
         ("localhost", "LOCALHOST_API_KEY"),
     ];

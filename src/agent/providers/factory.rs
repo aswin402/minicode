@@ -313,11 +313,11 @@ pub fn create_provider_with_base_url(
                 Ok(Box::new(OpenAiCompatibleProvider::openai(api_key)))
             }
         }
-        "local" | "localhost" | "localai" | "llama.cpp" | "llamacpp" | "jan" => {
+        "local" | "localhost" | "localai" | "llama.cpp" | "llamacpp" | "llama-server" | "jan" => {
             Ok(Box::new(OpenAiCompatibleProvider::new(
                 provider_name,
                 if api_key.is_empty() { "none" } else { api_key },
-                custom_base_url.unwrap_or(crate::constants::LOCALAI_DEFAULT_BASE_URL),
+                custom_base_url.unwrap_or(crate::constants::LLAMACPP_DEFAULT_BASE_URL),
                 crate::constants::DEFAULT_LOCAL_MODEL_NAME,
             )))
         }

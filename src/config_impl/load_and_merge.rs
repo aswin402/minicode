@@ -423,6 +423,7 @@ impl Config {
             "KIMI_API_KEY" | "MOONSHOT_API_KEY" => Some("kimi"),
             "OLLAMA_API_KEY" => Some("ollama"),
             "LMSTUDIO_API_KEY" => Some("lmstudio"),
+            "LLAMACPP_API_KEY" => Some("llamacpp"),
             "VLLM_API_KEY" => Some("vllm"),
             "LOCALHOST_API_KEY" => Some("localhost"),
             _ => None,

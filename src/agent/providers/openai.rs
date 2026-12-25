@@ -420,6 +420,48 @@ fn extract_openai_usage_tokens(usage: &serde_json::Value) -> (usize, usize, usiz
     (prompt_tokens, completion_tokens, cached_prompt_tokens)
 }
 
+/// Enriches `(prompt_tokens, completion_tokens, cached_prompt_tokens)` using llama.cpp / ik_llama.cpp
+/// top-level `timings` (`cache_n`, or `n_past - predicted_n - prompt_n`) when `usage.prompt_tokens_details.cached_tokens`
+/// is 0 or absent on local servers.
+#[must_use]
+fn enrich_usage_with_llamacpp_timings(
+    root: &serde_json::Value,
+    mut prompt_tokens: usize,
+    completion_tokens: usize,
+    mut cached_prompt_tokens: usize,
+) -> (usize, usize, usize) {
+    if cached_prompt_tokens == 0 {
+        if let Some(timings) = root.get("timings") {
+            let from_cache_n = timings
+                .get("cache_n")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+                .unwrap_or(0);
+            let derived = if from_cache_n > 0 {
+                from_cache_n
+            } else {
+                let n_past = timings.get("n_past").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let prompt_n = timings
+                    .get("prompt_n")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(prompt_tokens as u64) as usize;
+                let pred_n = timings
+                    .get("predicted_n")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(completion_tokens as u64) as usize;
+                n_past.saturating_sub(prompt_n.saturating_add(pred_n))
+            };
+            if derived > 0 {
+                cached_prompt_tokens = derived;
+                if prompt_tokens < cached_prompt_tokens {
+                    prompt_tokens = prompt_tokens.saturating_add(cached_prompt_tokens);
+                }
+            }
+        }
+    }
+    (prompt_tokens, completion_tokens, cached_prompt_tokens)
+}
+
 /// Extracts an in-band API error from an OpenAI-compatible SSE chunk or HTTP-200 JSON body
 /// (including OpenRouter `{"error": ...}` and MiniMax `{"base_resp": {"status_code": != 0}}`).
 fn extract_openai_inline_error(val: &serde_json::Value) -> Option<crate::error::MinicodeError> {
@@ -523,6 +565,62 @@ impl ProviderCacheAffinityProfile {
         ),
         (
             "lmstudio",
+            Self {
+                emits_prompt_cache_key: false,
+                emits_cache_prompt_bool: true,
+                emits_session_header: true,
+            },
+        ),
+        (
+            "llamacpp",
+            Self {
+                emits_prompt_cache_key: false,
+                emits_cache_prompt_bool: true,
+                emits_session_header: true,
+            },
+        ),
+        (
+            "llama.cpp",
+            Self {
+                emits_prompt_cache_key: false,
+                emits_cache_prompt_bool: true,
+                emits_session_header: true,
+            },
+        ),
+        (
+            "llama-server",
+            Self {
+                emits_prompt_cache_key: false,
+                emits_cache_prompt_bool: true,
+                emits_session_header: true,
+            },
+        ),
+        (
+            "localhost",
+            Self {
+                emits_prompt_cache_key: false,
+                emits_cache_prompt_bool: true,
+                emits_session_header: true,
+            },
+        ),
+        (
+            "local",
+            Self {
+                emits_prompt_cache_key: false,
+                emits_cache_prompt_bool: true,
+                emits_session_header: true,
+            },
+        ),
+        (
+            "localai",
+            Self {
+                emits_prompt_cache_key: false,
+                emits_cache_prompt_bool: true,
+                emits_session_header: true,
+            },
+        ),
+        (
+            "jan",
             Self {
                 emits_prompt_cache_key: false,
                 emits_cache_prompt_bool: true,
@@ -1398,8 +1496,9 @@ impl OpenAiCompatibleProvider {
         }
 
         if let Some(usage) = val.get("usage") {
+            let (raw_prompt, completion_tokens, raw_cached) = extract_openai_usage_tokens(usage);
             let (prompt_tokens, completion_tokens, cached_prompt_tokens) =
-                extract_openai_usage_tokens(usage);
+                enrich_usage_with_llamacpp_timings(val, raw_prompt, completion_tokens, raw_cached);
             if prompt_tokens > 0 || completion_tokens > 0 || cached_prompt_tokens > 0 {
                 chunks.push(StreamChunk::Usage {
                     prompt_tokens,
@@ -1834,8 +1933,15 @@ impl Provider for OpenAiCompatibleProvider {
                                     }
 
                                     if let Some(usage) = val.get("usage") {
-                                        let (prompt_tokens, completion_tokens, cached_prompt_tokens) =
+                                        let (raw_prompt, completion_tokens, raw_cached) =
                                             extract_openai_usage_tokens(usage);
+                                        let (prompt_tokens, completion_tokens, cached_prompt_tokens) =
+                                            enrich_usage_with_llamacpp_timings(
+                                                &val,
+                                                raw_prompt,
+                                                completion_tokens,
+                                                raw_cached,
+                                            );
                                         if prompt_tokens > 0 || completion_tokens > 0 || cached_prompt_tokens > 0 {
                                             yield Ok(StreamChunk::Usage { prompt_tokens, completion_tokens, cached_prompt_tokens });
                                         } else {
@@ -1958,6 +2064,7 @@ fn find_inline_xml_tool_marker(text: &str) -> Option<usize> {
         "<minimax:tool_call",
         "<tool_call>",
         "<tool_use>",
+        "<function=",
         "<invoke name=\"",
         "<invoke name='",
     ]
@@ -1971,6 +2078,7 @@ fn extract_streaming_inline_tool_hint(text: &str) -> Option<(String, String)> {
         text.rfind("<minimax:tool_call"),
         text.rfind("<tool_call>"),
         text.rfind("<tool_use>"),
+        text.rfind("<function="),
         text.rfind("<invoke name=\""),
         text.rfind("<invoke name='"),
     ]
@@ -1978,6 +2086,18 @@ fn extract_streaming_inline_tool_hint(text: &str) -> Option<(String, String)> {
     .flatten()
     .max()?;
     let tail = &text[start_idx..];
+
+    // 0. LFM3 / Qwen3-Coder XML style: <function=read_file>
+    if let Some(pos) = tail.rfind("<function=") {
+        let after = &tail[pos + "<function=".len()..];
+        if let Some(end_gt) = after.find('>') {
+            let name = after[..end_gt].trim().trim_matches('"').trim_matches('\'');
+            if !name.is_empty() {
+                let preview: String = after[end_gt + 1..].chars().take(280).collect();
+                return Some((name.to_string(), preview));
+            }
+        }
+    }
 
     // 1. MiniMax / Anthropic XML style: <invoke name="write_file">
     for prefix in ["<invoke name=\"", "<invoke name='"] {
@@ -2483,6 +2603,84 @@ fn parse_invoke_tags(block: &str) -> Vec<ToolCall> {
     calls
 }
 
+/// Parses LFM3 / Qwen3-Coder / Nemotron XML tool calls:
+/// `<function=read_file>\n<parameter=path>\nCargo.toml\n</parameter>\n</function>`
+fn parse_eq_xml_function_calls(block: &str) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = block[pos..].find("<function=") {
+        let abs_start = pos + rel;
+        let after_eq = abs_start + "<function=".len();
+        let Some(gt_rel) = block[after_eq..].find('>') else {
+            break;
+        };
+        let tool_name = block[after_eq..after_eq + gt_rel]
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'');
+        let body_start = after_eq + gt_rel + 1;
+        let Some(close_rel) = block[body_start..].find("</function>") else {
+            break;
+        };
+        let body = &block[body_start..body_start + close_rel];
+
+        let mut map = serde_json::Map::new();
+        let mut repeated = std::collections::HashSet::new();
+        let mut ppos = 0usize;
+        while let Some(prel) = body[ppos..].find("<parameter=") {
+            let p_abs = ppos + prel + "<parameter=".len();
+            let Some(p_gt) = body[p_abs..].find('>') else {
+                break;
+            };
+            let key = body[p_abs..p_abs + p_gt]
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            let val_start = p_abs + p_gt + 1;
+            let Some(p_close) = body[val_start..].find("</parameter>") else {
+                break;
+            };
+            let raw_val = &body[val_start..val_start + p_close];
+            // Strip single leading/trailing template newline without destroying indented code blocks
+            let cleaned_val = raw_val
+                .strip_prefix("\r\n")
+                .or_else(|| raw_val.strip_prefix('\n'))
+                .unwrap_or(raw_val);
+            let cleaned_val = cleaned_val
+                .strip_suffix("\r\n")
+                .or_else(|| cleaned_val.strip_suffix('\n'))
+                .unwrap_or(cleaned_val);
+            if !key.is_empty() {
+                let parsed = parse_xml_scalar_value(cleaned_val);
+                insert_xml_child(&mut map, &mut repeated, key.to_string(), parsed);
+            }
+            ppos = val_start + p_close + "</parameter>".len();
+        }
+
+        // Also accept `<parameter name="...">` inside `<function=...>` if a model mixes styles
+        if map.is_empty() && body.contains("<parameter") {
+            let fallback = parse_xml_parameters(body);
+            if let serde_json::Value::Object(obj) = fallback {
+                map = obj;
+            }
+        }
+
+        if !tool_name.is_empty() {
+            let normalized = crate::agent::providers::normalize_xml_gateway_wrappers(
+                serde_json::Value::Object(map),
+            );
+            calls.push(ToolCall {
+                id: format!("call_{}", uuid::Uuid::new_v4().simple()),
+                name: tool_name.to_string(),
+                arguments: normalized,
+            });
+        }
+
+        pos = body_start + close_rel + "</function>".len();
+    }
+    calls
+}
+
 /// Parses tool calls from an XML wrapper like `<minimax:tool_call>...</minimax:tool_call>`
 /// or `<tool_use>...</tool_use>` or `<tool_call>...</tool_call>`.
 pub fn parse_xml_tool_call_block(block: &str) -> Vec<ToolCall> {
@@ -2493,6 +2691,14 @@ pub fn parse_xml_tool_call_block(block: &str) -> Vec<ToolCall> {
     if let Ok(val) = crate::agent::providers::parse_tool_args_preserving_duplicates(trimmed) {
         parse_tool_calls_from_value(&val, &mut calls);
         return calls;
+    }
+
+    // Check for LFM3 / Qwen3-Coder `<function=tool><parameter=k>v</parameter></function>` style
+    if trimmed.contains("<function=") {
+        let eq_calls = parse_eq_xml_function_calls(trimmed);
+        if !eq_calls.is_empty() {
+            return eq_calls;
+        }
     }
 
     // Check for MiniMax / Anthropic `<invoke name="...">...</invoke>` style inside wrapper
@@ -2633,6 +2839,25 @@ pub fn extract_inline_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
                 }
             }
             tool_calls.extend(invoke_calls);
+        }
+    }
+
+    // 3d. Standalone unframed LFM3 / Qwen3-Coder `<function=tool>...</function>` blocks
+    if cleaned.contains("<function=") && cleaned.contains("</function>") {
+        let eq_calls = parse_eq_xml_function_calls(&cleaned);
+        if !eq_calls.is_empty() {
+            let mut search_pos = 0usize;
+            while let Some(rel) = cleaned[search_pos..].find("<function=") {
+                let abs_start = search_pos + rel;
+                if let Some(close_rel) = cleaned[abs_start..].find("</function>") {
+                    cleaned
+                        .replace_range(abs_start..abs_start + close_rel + "</function>".len(), "");
+                    search_pos = abs_start;
+                } else {
+                    break;
+                }
+            }
+            tool_calls.extend(eq_calls);
         }
     }
 
@@ -3375,5 +3600,53 @@ Let me proceed."#;
             "cache_creation_input_tokens": 650
         });
         assert_eq!(extract_openai_usage_tokens(&anth), (15000, 120, 14000));
+    }
+
+    #[test]
+    fn test_extract_inline_lfm3_qwen3_eq_xml_tool_calls() {
+        let raw = "Let me edit that file.\n<tool_call>\n<function=patch_file>\n<parameter=path>\nmath_ops.py\n</parameter>\n<parameter=search_block>\n    return a - b\n</parameter>\n<parameter=updated_code>\n    return a + b\n</parameter>\n</function>\n</tool_call>";
+        let (cleaned, calls) = extract_inline_tool_calls(raw);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "patch_file");
+        assert_eq!(calls[0].arguments["path"], "math_ops.py");
+        assert_eq!(calls[0].arguments["search_block"], "    return a - b");
+        assert_eq!(calls[0].arguments["updated_code"], "    return a + b");
+        assert!(!cleaned.contains("<function="));
+    }
+
+    #[test]
+    fn test_llamacpp_cache_affinity_and_timings_kv_cache_extraction() {
+        for prov in [
+            "llamacpp",
+            "llama.cpp",
+            "llama-server",
+            "localhost",
+            "local",
+        ] {
+            let prof = ProviderCacheAffinityProfile::for_provider(prov);
+            assert!(
+                prof.emits_cache_prompt_bool,
+                "Local provider '{prov}' must emit cache_prompt: true"
+            );
+        }
+
+        // ik_llama.cpp timings fallback (`n_past - prompt_n - predicted_n`)
+        let root = serde_json::json!({
+            "usage": {"prompt_tokens": 44, "completion_tokens": 76, "prompt_tokens_details": {"cached_tokens": 0}},
+            "timings": {"prompt_n": 44, "predicted_n": 76, "n_past": 1956}
+        });
+        let (p, c, cached) = enrich_usage_with_llamacpp_timings(&root, 44, 76, 0);
+        assert_eq!(cached, 1836);
+        assert_eq!(p, 1880);
+        assert_eq!(c, 76);
+
+        // Standard llama.cpp `timings.cache_n`
+        let root2 = serde_json::json!({
+            "timings": {"cache_n": 720, "prompt_n": 50, "predicted_n": 20}
+        });
+        let (p2, c2, cached2) = enrich_usage_with_llamacpp_timings(&root2, 50, 20, 0);
+        assert_eq!(cached2, 720);
+        assert_eq!(p2, 770);
+        assert_eq!(c2, 20);
     }
 }

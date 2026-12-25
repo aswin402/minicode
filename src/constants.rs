@@ -808,6 +808,8 @@ pub const LMSTUDIO_DEFAULT_BASE_URL: &str = "http://localhost:1234/v1";
 pub const VLLM_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
 /// LocalAI / llama.cpp / Jan default OpenAI-compatible base URL
 pub const LOCALAI_DEFAULT_BASE_URL: &str = "http://localhost:8080/v1";
+/// llama.cpp / ik_llama.cpp `llama-server` default OpenAI-compatible base URL
+pub const LLAMACPP_DEFAULT_BASE_URL: &str = "http://localhost:8080/v1";
 /// Chrome DevTools Protocol loopback prefix
 pub const CDP_HOST_PREFIX: &str = "http://127.0.0.1:";
 
@@ -851,6 +853,7 @@ pub const SUPPORTED_PROVIDERS: &[&str] = &[
     "together",
     "ollama",
     "lmstudio",
+    "llamacpp",
     "vllm",
     "localhost",
 ];

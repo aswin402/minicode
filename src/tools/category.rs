@@ -472,6 +472,190 @@ pub fn cached_compacted_builtin_schema(name: &str) -> Option<ToolSchema> {
     Some(compacted)
 }
 
+/// O(1) raw built-in schema lookup table in TRUE original JSON Schema declaration order
+/// (reads directly from `cat.cached_schemas()` BEFORE `CacheAligner` alphabetical property sorting,
+/// so structural projection sees exact declaration indices before canonicalizing the projected output).
+fn cached_raw_declaration_order_builtin_map() -> &'static HashMap<&'static str, &'static ToolSchema>
+{
+    static RAW_DECL: OnceLock<HashMap<&'static str, &'static ToolSchema>> = OnceLock::new();
+    RAW_DECL.get_or_init(|| {
+        let mut map = HashMap::with_capacity(crate::constants::TOTAL_TOOL_COUNT);
+        for cat in ToolCategory::ALL {
+            for s in cat.cached_schemas() {
+                map.entry(s.name.as_str()).or_insert(s);
+            }
+        }
+        map
+    })
+}
+
+/// Projects and caches a single built-in tool schema to a deterministic quantized token budget
+/// (`per_tool_budget_tokens`) using pure JSON Schema Information-Gain Projection (zero hardcoded
+/// tool or parameter tables), projecting from true declaration order and normalizing via
+/// `CacheAligner` afterwards for 100% KV-cache prefix stability.
+#[must_use]
+pub fn cached_projected_builtin_schema(
+    name: &str,
+    per_tool_budget_tokens: usize,
+) -> Option<ToolSchema> {
+    if per_tool_budget_tokens >= 224 {
+        return cached_compacted_builtin_schema(name);
+    }
+    let bucket = ((per_tool_budget_tokens / 32) * 32).max(64);
+    static PROJECTED: OnceLock<RwLock<HashMap<(String, usize), ToolSchema>>> = OnceLock::new();
+    let cache = PROJECTED.get_or_init(|| RwLock::new(HashMap::with_capacity(64)));
+    if let Ok(guard) = cache.read() {
+        if let Some(hit) = guard.get(&(name.to_string(), bucket)) {
+            return Some(hit.clone());
+        }
+    }
+    let raw = cached_raw_declaration_order_builtin_map()
+        .get(name)
+        .copied()?;
+    let mut projected =
+        crate::tools::schema_compactor::ToolSchemaCompactor::project_schema_for_budget(raw, bucket);
+    crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(std::slice::from_mut(
+        &mut projected,
+    ));
+    if let Ok(mut guard) = cache.write() {
+        guard.insert((projected.name.clone(), bucket), projected.clone());
+    }
+    Some(projected)
+}
+
+/// Projects any candidate tool set (built-in and/or MCP) into a unified continuous token budget
+/// [`crate::context::budget::ContextCapacityModel`] using greedy utility-density knapsack selection
+/// over `tool-lattice` Goldilocks promotions and structural capability centrality.
+///
+/// Works identically for every model (350M local SLM through 1M-context frontier LLM):
+/// - Preserves high-centrality workspace primitives (`Files` / `Exec` / `Search`) and active
+///   `tool-lattice` semantic winners (e.g. `git_status`, `power_verify`, MCP tools).
+/// - Admits remaining candidates in descending utility density until `tool_schema_budget_tokens`
+///   and `max_active_tools` are satisfied.
+/// - Projects every selected schema smoothly to `per_tool_budget_tokens` and sorts by tool name
+///   for deterministic Zone-0 KV-cache prefix hashing.
+#[must_use]
+pub fn project_tools_for_capacity(
+    candidates: Vec<ToolSchema>,
+    capacity: crate::context::budget::ContextCapacityModel,
+    priority_promoted: &[String],
+    explicit_active: &HashSet<String>,
+) -> Vec<ToolSchema> {
+    let budget_tokens = capacity.tool_schema_budget_tokens;
+    let max_tools = capacity.max_active_tools.max(6);
+    let per_tool_budget = capacity.per_tool_budget_tokens;
+
+    // Fast path: ample frontier capacity (e.g. 128K+ cloud models) — keep candidate set intact
+    // so explicit category/MCP activations and DEFAULT_DYNAMIC_TOOL_BUDGET apply seamlessly.
+    if capacity.capacity_factor >= 0.85 {
+        return candidates;
+    }
+
+    // Preserve Goldilocks semantic rank ordering (Reciprocal Rank Decay) so top-1 domain hits
+    // (e.g. `git_status` on git queries) win admission at every scale while lower-rank companion
+    // tools smoothly enter as working-memory capacity rises.
+    let priority_ranks: HashMap<&str, usize> = priority_promoted
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| (name.as_str(), idx))
+        .collect();
+    let is_builtin = |name: &str| cached_raw_builtin_map().contains_key(name);
+
+    // Project each candidate to `per_tool_budget` and score by structural + semantic utility
+    let mut scored: Vec<(ToolSchema, f64, usize, bool)> = Vec::with_capacity(candidates.len());
+    for raw_schema in candidates {
+        let projected = if is_builtin(&raw_schema.name) {
+            cached_projected_builtin_schema(&raw_schema.name, per_tool_budget).unwrap_or(raw_schema)
+        } else {
+            let mut s =
+                crate::tools::schema_compactor::ToolSchemaCompactor::project_schema_for_budget(
+                    &raw_schema,
+                    per_tool_budget,
+                );
+            crate::context::budget::headroom::CacheAligner::normalize_tool_schemas(
+                std::slice::from_mut(&mut s),
+            );
+            s
+        };
+
+        let est_tokens = (projected.name.len()
+            + projected.description.len()
+            + serde_json::to_string(&projected.parameters)
+                .map(|s| s.len())
+                .unwrap_or(0)
+            + 32)
+            .div_ceil(4)
+            .max(1);
+
+        let cat = category_for_builtin_tool(&projected.name);
+        let is_core = crate::constants::CORE_ACTIVE_TOOL_NAMES.contains(&projected.name.as_str());
+        let is_workspace_primitive = is_core
+            && matches!(
+                cat,
+                Some(ToolCategory::Files | ToolCategory::Exec | ToolCategory::Search)
+            );
+        let is_explicit = explicit_active.contains(&projected.name);
+
+        let mandatory = is_workspace_primitive;
+        let utility = if is_explicit {
+            16.0
+        } else if let Some(&rank) = priority_ranks.get(projected.name.as_str()) {
+            14.0 / (1.0 + (rank as f64))
+        } else if is_workspace_primitive {
+            11.0
+        } else if is_core {
+            5.5
+        } else {
+            3.5
+        };
+
+        scored.push((projected, utility, est_tokens, mandatory));
+    }
+
+    let mut selected: Vec<ToolSchema> = Vec::with_capacity(max_tools);
+    let mut deferred: Vec<(ToolSchema, f64, usize)> = Vec::new();
+    let mut used_tokens: usize = 0;
+
+    // 1. Admit workspace primitives first (Files / Exec / Search)
+    for (schema, utility, toks, mandatory) in scored {
+        if mandatory {
+            used_tokens = used_tokens.saturating_add(toks);
+            selected.push(schema);
+        } else {
+            deferred.push((schema, utility, toks));
+        }
+    }
+
+    // 2. Greedily admit highest utility-per-token candidates (`tool-lattice` hits, explicit activations, core meta)
+    //    subject to the continuous VOI shadow price `capacity.tool_min_utility_density()` so low-relevance
+    //    unmatched tools do not stuff spare schema budget on smaller working-memory capacities.
+    let min_density = capacity.tool_min_utility_density();
+    deferred.sort_by(|a, b| {
+        let da = a.1 / (a.2 as f64);
+        let db = b.1 / (b.2 as f64);
+        db.partial_cmp(&da)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.name.cmp(&b.0.name))
+    });
+
+    for (schema, utility, toks) in deferred {
+        if selected.len() >= max_tools {
+            break;
+        }
+        let density = utility / (toks as f64).max(1.0);
+        if density < min_density {
+            break;
+        }
+        if used_tokens.saturating_add(toks) <= budget_tokens {
+            used_tokens = used_tokens.saturating_add(toks);
+            selected.push(schema);
+        }
+    }
+
+    selected.sort_by(|a, b| a.name.cmp(&b.name));
+    selected
+}
+
 /// Returns the minimal, highly-optimized Core tool schemas (`CORE_ACTIVE_TOOL_NAMES`: 10 tools)
 /// always exposed upfront in `Dynamic`, `Goldilocks`, and `CoreOnly` modes (compacted, cached &
 /// `CacheAligner`-normalized via `OnceLock`).

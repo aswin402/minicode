@@ -223,6 +223,8 @@ impl AgentLoop {
             self.prefix_ledger.reset();
             self.context_chunk_cache.clear_all_prefix_anchors();
             self.last_provider_call_at = None;
+            self.cached_live_param_billions = None;
+            self.cached_static_system_prompt = None;
         }
         self.compactor.update_model(
             &self.config.provider.model,
@@ -833,7 +835,19 @@ impl AgentLoop {
         out
     }
 
-    /// Rebuilds, optionally compacts, and deterministically sorts the active tool schema list.
+    /// Computes the continuous unified capacity envelope for the currently active model from
+    /// live context-window and parameter telemetry (single algorithm for every model scale).
+    pub(super) fn current_capacity_model(&self) -> crate::context::budget::ContextCapacityModel {
+        let param_billions = self.cached_live_param_billions.or_else(|| {
+            crate::agent::models::parse_parameter_billions_from_tag(&self.config.provider.model)
+        });
+        crate::context::budget::ContextCapacityModel::from_telemetry(
+            self.compactor.model_token_limit(),
+            param_billions,
+        )
+    }
+
+    /// Rebuilds, projects under unified continuous capacity, and deterministically sorts the active tool schema list.
     pub(super) fn rebuild_active_tools(
         &self,
         user_prompt: &str,
@@ -850,6 +864,7 @@ impl AgentLoop {
         // routing opportunistic auto-promotions through `auto_promoted_tools` so `Dynamic` mode
         // honors `DEFAULT_DYNAMIC_TOOL_BUDGET` (~18–25 razor-sharp tools) without prompt dilution.
         let mut auto_promoted_tools: Vec<String> = Vec::new();
+        let mut goldilocks_ready: Vec<String> = Vec::new();
         let mut push_auto = |name: String| {
             if !active_tool_names.contains(&name) && !auto_promoted_tools.contains(&name) {
                 auto_promoted_tools.push(name);
@@ -873,6 +888,7 @@ impl AgentLoop {
                 goldilocks_cap,
                 self.compactor.model_token_limit(),
             );
+            goldilocks_ready = goldilocks.ready_tools.clone();
             for ready_tool in goldilocks.ready_tools {
                 push_auto(ready_tool);
             }
@@ -965,7 +981,20 @@ impl AgentLoop {
             ))
             .unwrap_or(crate::agent::caveman::CavemanLevel::Off)
         };
-        if self.config.agent.compact_tool_schemas || active_caveman_level.is_enabled() {
+
+        // Unified continuous capacity projection (zero LLM/SLM fork; no-op at frontier capacity >= 0.85
+        // or when the user explicitly selected `ToolFilterMode::Full`).
+        let capacity = self.current_capacity_model();
+        if self.config.agent.tool_mode != crate::config::ToolFilterMode::Full
+            && capacity.capacity_factor < 0.85
+        {
+            tools = crate::tools::category::project_tools_for_capacity(
+                tools,
+                capacity,
+                &goldilocks_ready,
+                active_tool_names,
+            );
+        } else if self.config.agent.compact_tool_schemas || active_caveman_level.is_enabled() {
             tools =
                 crate::context::budget::headroom::CacheAligner::compact_tool_schemas_for_pressure(
                     &tools,

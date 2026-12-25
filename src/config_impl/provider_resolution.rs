@@ -84,6 +84,7 @@ impl Config {
                 | "vllm"
                 | "llama.cpp"
                 | "llamacpp"
+                | "llama-server"
                 | "jan"
                 | "text-generation-webui"
                 | "oobabooga"
@@ -128,9 +129,8 @@ impl Config {
                 Some(crate::constants::LMSTUDIO_DEFAULT_BASE_URL.to_string())
             }
             "vllm" => Some(crate::constants::VLLM_DEFAULT_BASE_URL.to_string()),
-            "local" | "localhost" | "localai" | "llama.cpp" | "llamacpp" | "jan" => {
-                Some(crate::constants::LOCALAI_DEFAULT_BASE_URL.to_string())
-            }
+            "local" | "localhost" | "localai" | "llama.cpp" | "llamacpp" | "llama-server"
+            | "jan" => Some(crate::constants::LLAMACPP_DEFAULT_BASE_URL.to_string()),
             "cloudflare" | "cloudflare-ai" | "workers-ai" => {
                 crate::agent::providers::factory::resolve_cloudflare_workers_ai_url()
             }
@@ -176,7 +176,8 @@ impl Config {
             "aihubmix" => crate::constants::AIHUBMIX_DEFAULT_MODEL,
             "kimi" | "moonshot" | "moonshotai" => crate::constants::KIMI_DEFAULT_MODEL,
             "ollama" => crate::constants::OLLAMA_DEFAULT_MODEL,
-            "lmstudio" | "lm-studio" | "vllm" | "local" | "localhost" | "localai" => "local-model",
+            "lmstudio" | "lm-studio" | "vllm" | "llamacpp" | "llama.cpp" | "llama-server"
+            | "local" | "localhost" | "localai" => "local-model",
             _ => "default-model",
         }
     }
@@ -226,6 +227,10 @@ impl Config {
             "lmstudio" | "lm-studio" => {
                 std::env::var("LMSTUDIO_BASE_URL").is_ok()
                     || std::env::var("LMSTUDIO_API_KEY").is_ok()
+            }
+            "llamacpp" | "llama.cpp" | "llama-server" => {
+                std::env::var("LLAMACPP_BASE_URL").is_ok()
+                    || std::env::var("LLAMACPP_API_KEY").is_ok()
             }
             _ => false,
         }
@@ -279,7 +284,7 @@ impl Config {
             }
         }
 
-        const LOCAL_PROVIDERS: [&str; 2] = ["ollama", "lmstudio"];
+        const LOCAL_PROVIDERS: [&str; 3] = ["ollama", "lmstudio", "llamacpp"];
         for &provider in &LOCAL_PROVIDERS {
             if self.is_local_provider_configured(provider) {
                 return Some((provider, self.resolve_configured_default_model(provider)));

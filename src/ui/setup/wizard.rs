@@ -143,6 +143,11 @@ impl SetupWizard {
                 "Local OpenAI server at localhost:1234",
             ),
             (
+                "llamacpp",
+                "llama.cpp / ik_llama (Local)",
+                "Local llama-server at localhost:8080 (GGUF / LFM3 / Qwen / Llama)",
+            ),
+            (
                 "vllm",
                 "vLLM (Local)",
                 "Local vLLM server at localhost:8000",
@@ -191,6 +196,7 @@ impl SetupWizard {
             "kimi" | "moonshot" | "moonshotai" => "KIMI_API_KEY",
             "ollama" => "OLLAMA_API_KEY",
             "lmstudio" => "LMSTUDIO_API_KEY",
+            "llamacpp" | "llama.cpp" | "llama-server" => "LLAMACPP_API_KEY",
             "vllm" => "VLLM_API_KEY",
             "localhost" => "LOCALHOST_API_KEY",
             _ => "",
@@ -822,7 +828,7 @@ impl SetupWizard {
             );
             let items = vec![
                 SelectorItem::new("available", "🌐 Available Providers")
-                    .with_hint("All 35 providers: ChatGPT Codex OAuth, Groq, Cerebras, SambaNova, LongCat, SiliconFlow, etc."),
+                    .with_hint("All 36 providers: ChatGPT Codex OAuth, Groq, Cerebras, SambaNova, LongCat, llama.cpp, etc."),
                 SelectorItem::new("custom", "🔌 Custom Provider")
                     .with_hint("OpenAI-compatible endpoints (vLLM, LM Studio, Ollama, proxies)"),
                 SelectorItem::new("back", "◄ Back").with_hint("Return to main menu"),

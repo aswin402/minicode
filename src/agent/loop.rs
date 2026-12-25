@@ -84,6 +84,8 @@ pub struct AgentLoop {
     pub last_seen_swarm_msg_id: Option<String>,
     /// Memoized Zone 1 static system prompt frozen at session start to preserve KV prefix cache across turns.
     cached_static_system_prompt: Option<String>,
+    /// Live server parameter count (billions) discovered from `/v1/models` `meta.n_params` on Turn 1.
+    cached_live_param_billions: Option<f64>,
     /// Active `(CavemanLevel, PonytailLevel)` baked into `cached_static_system_prompt`; changing either invalidates Zone 1.
     cached_prompt_modes: Option<(
         crate::agent::caveman::CavemanLevel,
@@ -271,6 +273,7 @@ impl AgentLoop {
             mailbox,
             last_seen_swarm_msg_id: None,
             cached_static_system_prompt: None,
+            cached_live_param_billions: None,
             cached_prompt_modes: None,
             baseline_static_skills: None,
             last_emitted_plan_sig: std::sync::Mutex::new(None),
@@ -640,15 +643,87 @@ impl AgentLoop {
             self.cached_prompt_modes = Some(live_modes);
         }
 
+        // Probe live local server telemetry (`model_id`, `n_ctx`, `n_params`) once on Turn 1 so
+        // any GGUF loaded in llama.cpp / ik_llama.cpp / LM Studio feeds exact objective parameters
+        // into the unified `ContextCapacityModel` without hardcoded model-name allowlists.
+        if turn_id == 1 && self.config.is_local_provider(&self.config.provider.default) {
+            if let Some(base_url) = self
+                .config
+                .get_provider_base_url(&self.config.provider.default)
+            {
+                if let Some(meta) =
+                    crate::agent::models::probe_local_server_metadata(&base_url).await
+                {
+                    let mut telemetry_changed = false;
+                    let is_placeholder_model = matches!(
+                        self.config
+                            .provider
+                            .model
+                            .trim()
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        "" | "local-model" | "default" | "default-model" | ":auto"
+                    );
+                    if is_placeholder_model {
+                        if let Some(live_model) = meta.model_id {
+                            tracing::info!(
+                                provider = %self.config.provider.default,
+                                model = %live_model,
+                                "Auto-discovered active local model from server /v1/models"
+                            );
+                            self.config.provider.model = live_model;
+                            telemetry_changed = true;
+                        }
+                    }
+                    if let Some(n_params) = meta.n_params {
+                        let billions = (n_params as f64) / 1e9;
+                        if billions.is_finite() && billions > 0.0 {
+                            self.cached_live_param_billions = Some(billions);
+                            telemetry_changed = true;
+                        }
+                    }
+                    if self.config.provider.context_window.is_none() {
+                        if let Some(live_ctx) = meta.n_ctx {
+                            self.compactor
+                                .update_model(&self.config.provider.model, Some(live_ctx));
+                            crate::context::budget::donut::set_active_context_limit(live_ctx);
+                            telemetry_changed = true;
+                        }
+                    }
+                    if telemetry_changed {
+                        self.cached_static_system_prompt = None;
+                    }
+                }
+            }
+        }
+
+        let capacity = self.current_capacity_model();
+        tracing::debug!(
+            model = %self.config.provider.model,
+            ctx = capacity.context_window,
+            params_b = ?capacity.param_billions,
+            cap = format_args!("{:.3}", capacity.capacity_factor),
+            zone0_budget = capacity.zone0_budget_tokens,
+            tool_budget = capacity.tool_schema_budget_tokens,
+            max_tools = capacity.max_active_tools,
+            per_tool_budget = capacity.per_tool_budget_tokens,
+            zone3_budget = capacity.zone3_budget_tokens,
+            "Resolved unified ContextCapacityModel for turn"
+        );
+
         if self.baseline_static_skills.is_none() {
-            self.baseline_static_skills = Some(
+            self.baseline_static_skills = Some(if capacity.zone0_budget_tokens < 2_400 {
+                Vec::new()
+            } else {
                 crate::vault::store::VaultStore::new(&ws_root)
-                    .collect_baseline_inlined_skill_names(),
-            );
+                    .collect_baseline_inlined_skill_names()
+            });
         }
         let raw_system_prompt = self
             .cached_static_system_prompt
-            .get_or_insert_with(|| PromptBuilder::build_static_system_prompt(&ws_root, None))
+            .get_or_insert_with(|| {
+                PromptBuilder::build_unified_system_prompt(&ws_root, None, capacity)
+            })
             .clone();
         let system_prompt = self
             .zone0_aligner
@@ -778,7 +853,10 @@ impl AgentLoop {
         let context_pressure_pct =
             ((active_context_tokens.saturating_mul(100)) / model_token_limit.max(1)).min(100) as u8;
 
-        let (raw_workflow_enrichment, newly_inlined_skills) =
+        let turn_zone3_budget = capacity.zone3_budget_for_energy(prompt_signal.task_energy());
+        let (raw_workflow_enrichment, newly_inlined_skills) = if turn_zone3_budget < 450 {
+            (None, Vec::new())
+        } else {
             crate::agent::orchestrator::WorkflowRouter::enrich_state_driven_context_with_delta(
                 &self.workspace_root,
                 user_prompt,
@@ -786,11 +864,13 @@ impl AgentLoop {
                 Some(live_available_tools.clone()),
                 Some(live_active_tools.clone()),
                 crate::agent::orchestrator::SessionContextDeltaOptions {
-                    omit_static_ui_warehouse,
+                    omit_static_ui_warehouse: omit_static_ui_warehouse
+                        || capacity.zone0_budget_tokens < 2_400,
                     context_pressure_pct: Some(context_pressure_pct),
                 },
             )
-            .await;
+            .await
+        };
 
         if raw_workflow_enrichment
             .as_deref()
@@ -845,7 +925,8 @@ impl AgentLoop {
             crate::tools::category::format_tool_registry_telemetry_block_with_detail(
                 &tools,
                 &mcp_tools_by_server,
-                prompt_signal.has_actionable_task_intent() || prompt_signal.is_meta_query,
+                capacity.zone3_budget_tokens >= 1_500
+                    && (prompt_signal.has_actionable_task_intent() || prompt_signal.is_meta_query),
             );
 
         let session_skills_pin = if prompt_signal.has_actionable_task_intent()
@@ -863,20 +944,6 @@ impl AgentLoop {
             String::new()
         };
 
-        let workflow_enrichment = Some({
-            let mut parts = Vec::new();
-            if let Some(enr) = raw_workflow_enrichment {
-                if !enr.trim().is_empty() {
-                    parts.push(enr.trim().to_string());
-                }
-            }
-            if !session_skills_pin.is_empty() {
-                parts.push(session_skills_pin);
-            }
-            parts.push(tool_registry_telemetry);
-            parts.join("\n\n")
-        });
-
         // Auto-initialize living IntentLedger only when prompt carries actionable task intent
         if self.config.agent.intent.enabled
             && self.intent_ledger.is_none()
@@ -888,8 +955,11 @@ impl AgentLoop {
             ));
         }
 
-        let recency_block = PromptBuilder::build_recency_context_with_signal(
+        let mut prompt_with_context = PromptBuilder::build_unified_turn_context(
             &self.workspace_root,
+            user_prompt,
+            turn_id,
+            !tools.is_empty(),
             if anchor_block.is_empty() {
                 None
             } else {
@@ -903,19 +973,20 @@ impl AgentLoop {
             } else {
                 None
             },
-            workflow_enrichment.as_deref(),
-            Some(prompt_signal),
+            raw_workflow_enrichment.as_deref(),
+            if session_skills_pin.is_empty() {
+                None
+            } else {
+                Some(&session_skills_pin)
+            },
+            if tool_registry_telemetry.trim().is_empty() {
+                None
+            } else {
+                Some(&tool_registry_telemetry)
+            },
+            prompt_signal,
+            capacity,
         );
-
-        let mut prompt_with_context = if recency_block.trim().is_empty() {
-            format!("<user_request>\n{}\n</user_request>", user_prompt.trim())
-        } else {
-            format!(
-                "{}\n\n<user_request>\n{}\n</user_request>",
-                recency_block.trim(),
-                user_prompt.trim()
-            )
-        };
 
         if !peer_messages_block.is_empty() {
             prompt_with_context =
@@ -1083,7 +1154,9 @@ impl AgentLoop {
             });
         }
 
-        let turn_active_skills = if prompt_signal.has_actionable_task_intent() {
+        let turn_active_skills = if capacity.zone0_budget_tokens >= 2_400
+            && prompt_signal.has_actionable_task_intent()
+        {
             let effective_ws: &[String] = if prompt_signal.has_code_exploration_intent()
                 || prompt_signal.has_plan_continuation_affinity()
             {
@@ -1270,10 +1343,12 @@ impl AgentLoop {
             self.config.provider.thinking_budget
         };
 
+        let effective_max_tokens = capacity.effective_max_tokens(self.config.provider.max_tokens);
+
         let mut options = CompletionOptions {
             model: self.config.provider.model.clone(),
             temperature: self.config.provider.temperature,
-            max_tokens: self.config.provider.max_tokens,
+            max_tokens: effective_max_tokens,
             system_instruction: Some(system_prompt),
             thinking_budget: effective_thinking_budget,
             reasoning_effort: self.config.provider.reasoning_effort.clone(),

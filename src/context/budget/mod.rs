@@ -15,6 +15,7 @@ pub mod log_pruner;
 pub mod micro_compact;
 pub mod observation_pruner;
 pub mod prefix_cache;
+pub mod prompt_knapsack;
 pub mod ssa;
 pub mod toon;
 pub mod trust_guard;
@@ -40,6 +41,10 @@ pub use prefix_cache::{
     align_tools_to_session_order, append_only_merge_tools, compute_kv_block_chain,
     diff_kv_block_chains, shared_subagent_prompt_cache_key, BlendDecision, ContextChunkCache,
     KvBlockChainReport, PrefixChunkLedger, PrefixMatchReport, StabilizedZone0, Zone0PrefixAligner,
+};
+#[allow(unused_imports)]
+pub use prompt_knapsack::{
+    ContextCapacityModel, KnapsackAllocation, PromptAtom, PromptKnapsackAssembler,
 };
 #[allow(unused_imports)]
 pub use ssa::{

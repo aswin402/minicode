@@ -86,7 +86,7 @@ pub fn get_schemas() -> Vec<ToolSchema> {
         },
         ToolSchema {
             name: "patch_file".to_string(),
-            description: "Apply precise code edits to a file via: (1) a compact unified diff (`path` + `unified_diff` with `@@ ... @@` hunks — lowest output tokens for multi-hunk edits), (2) search-and-replace (`path`, `search_block`, `updated_code`, or `updates` array for 2+ hunks), or (3) a content-addressed Hashline range (`start_line`, `end_line`, optional `start_hash`/`end_hash`, and `updated_code`).".to_string(),
+            description: "Apply precise code edits to an existing file. Modes: (1) search-and-replace (`path`, `search_block`, `updated_code`, or `updates` array for 2+ hunks), (2) compact unified diff (`path` + `unified_diff` with `@@ ... @@` hunks — lowest output tokens for multi-hunk edits), or (3) content-addressed Hashline range (`start_line`, `end_line`, optional `start_hash`/`end_hash`, and `updated_code`).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -218,13 +218,13 @@ pub fn get_schemas() -> Vec<ToolSchema> {
                         "type": "string",
                         "description": "The text content to write or append"
                     },
-                    "append": {
-                        "type": "boolean",
-                        "description": "If true, appends content to the existing file rather than overwriting it (essential for large files generated in sequential section chunks)"
-                    },
                     "overwrite": {
                         "type": "boolean",
                         "description": "If true, explicitly allows replacing the entire contents of an existing file. Required when modifying an existing non-empty file without appending."
+                    },
+                    "append": {
+                        "type": "boolean",
+                        "description": "Optional: if true, appends content to the existing file rather than overwriting it (essential for large files generated in sequential section chunks)"
                     }
                 },
                 "required": ["path", "content"]

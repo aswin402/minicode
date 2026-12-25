@@ -263,6 +263,17 @@ pub fn format_peer_messages_prompt(messages: &[crate::agent::swarm::bus::SwarmMe
     out
 }
 
+/// Minimal mandatory kernel shared by EVERY model (350M local SLMs through frontier cloud LLMs).
+/// Higher-level Tech-Lead principles, project rules, skills, and subsystem affordances compose
+/// smoothly around this kernel via [`crate::context::budget::PromptKnapsackAssembler`] (PACMS)
+/// rather than maintaining separate LLM/SLM prompt forks or slicing text mid-sentence.
+pub const UNIFIED_KERNEL_PROMPT: &str = r#"You are minicode, an autonomous software engineer.
+- Direct answers: reply without tools for greetings, math, or general questions.
+- Workspace-relative paths: always pass short relative paths (e.g. `src/main.rs`), never leading `/`.
+- Ground first: inspect files via `read_file`/`grep_search` before editing; never fabricate contents or output.
+- Edit & verify: edit via `patch_file` (`path`, unique multi-line `search_block`, `updated_code`) or `write_file` (`overwrite: true` to replace); run `exec_cmd` when verification is requested. Avoid `.unwrap()`/`.expect()` in production Rust.
+- Be concise; report exact verified facts and stop once the task is complete."#;
+
 #[allow(dead_code)]
 pub const DEFAULT_SYSTEM_PROMPT: &str = STATIC_SYSTEM_PROMPT;
 
@@ -413,6 +424,426 @@ impl PromptBuilder {
         }
 
         prompt
+    }
+
+    /// Unified Zone-0 system prompt assembler powered by PACMS Submodular Knapsack Selection.
+    ///
+    /// Replaces separate LLM vs SLM prompt forks and mid-sentence truncation with ONE continuous
+    /// capacity-aware allocator (`capacity.zone0_budget_tokens`):
+    /// - Always includes the mandatory `UNIFIED_KERNEL_PROMPT` (~155 tokens).
+    /// - Decomposes project rules (`.minicode/minicode.md`), extended Tech-Lead principles,
+    ///   subsystems catalog, baseline workflow skills, Ponytail/Caveman directives, MiniBlocks
+    ///   warehouse, and economy micro-skills into indivisible semantic `PromptAtom` units.
+    /// - Selects the highest marginal Value-of-Information subset under `capacity.zone0_budget_tokens`
+    ///   and emits selected atoms in deterministic `order_rank` order for 100% KV-cache prefix stability.
+    #[must_use]
+    pub fn build_unified_system_prompt(
+        workspace_dir: &Path,
+        custom_instructions: Option<&str>,
+        capacity: crate::context::budget::ContextCapacityModel,
+    ) -> String {
+        use crate::context::budget::{PromptAtom, PromptKnapsackAssembler};
+
+        // At full frontier capacity (>= 5,200 Zone-0 tokens), compose the complete canonical stack
+        // with full backward compatibility while still ensuring zero duplicate waste.
+        if capacity.zone0_budget_tokens >= 5_200 {
+            return Self::build_static_system_prompt(workspace_dir, custom_instructions);
+        }
+
+        let active_caveman_level = Self::resolve_caveman_level(workspace_dir);
+        let mut atoms: Vec<PromptAtom> = Vec::with_capacity(24);
+
+        // 0. Mandatory minimal kernel (shared identically by every model; shares the
+        //    `"core_principles"` redundancy group with `STATIC_SYSTEM_PROMPT` sections so PACMS
+        //    submodular diminishing returns avoids repeating overlapping editing/thought prose
+        //    under tight working-memory budgets while smoothly expanding on larger models).
+        atoms.push(PromptAtom::new(
+            "kernel",
+            0,
+            "core_principles",
+            100.0,
+            true,
+            UNIFIED_KERNEL_PROMPT,
+        ));
+
+        // 1. Canonical project rules (.minicode/minicode.md) split at Markdown heading boundaries
+        if let Some(content) =
+            crate::context::governance::dox::DoxEngine::read_canonical_root_rules(workspace_dir)
+        {
+            let effective =
+                crate::agent::caveman::compress_markdown_ast_auto(&content, active_caveman_level);
+            atoms.extend(PromptKnapsackAssembler::split_markdown_sections_into_atoms(
+                &effective,
+                "project_rules",
+                10,
+                "project_rules",
+                55.0,
+            ));
+        }
+
+        // 2. Explicit custom instructions (if any)
+        if let Some(custom) = custom_instructions {
+            if !custom.trim().is_empty() {
+                atoms.push(PromptAtom::new(
+                    "custom_instructions",
+                    30,
+                    "custom",
+                    65.0,
+                    false,
+                    format!("# Additional Instructions:\n{}", custom.trim()),
+                ));
+            }
+        }
+
+        // 3. Extended Tech-Lead principles from STATIC_SYSTEM_PROMPT (atomic sections, never sliced;
+        //    skip chunk 0 intro which overlaps mandatory `UNIFIED_KERNEL_PROMPT`)
+        let tech_atoms = PromptKnapsackAssembler::split_markdown_sections_into_atoms(
+            STATIC_SYSTEM_PROMPT,
+            "tech_lead",
+            40,
+            "core_principles",
+            42.0,
+        );
+        atoms.extend(tech_atoms.into_iter().skip(1));
+
+        // 4. Economy micro-skills (corroborated repository gotchas)
+        if let Some(micro_skills) =
+            crate::context::budget::economy::MiniEconomy::format_prompt_micro_skills(workspace_dir)
+        {
+            atoms.push(PromptAtom::new(
+                "micro_skills",
+                65,
+                "repo_memory",
+                36.0,
+                false,
+                micro_skills,
+            ));
+        }
+
+        // 5. Explicit Caveman / Ponytail mode directives (when enabled)
+        if active_caveman_level.is_enabled() {
+            atoms.push(PromptAtom::new(
+                "caveman_mode",
+                70,
+                "style",
+                44.0,
+                false,
+                crate::agent::caveman::build_caveman_system_block(
+                    true,
+                    active_caveman_level.as_str(),
+                ),
+            ));
+        }
+        let active_ponytail_level = crate::agent::ponytail::resolve_ponytail_level(workspace_dir);
+        if active_ponytail_level.is_enabled() {
+            atoms.push(PromptAtom::new(
+                "ponytail_mode",
+                75,
+                "style",
+                28.0,
+                false,
+                crate::agent::ponytail::build_ponytail_system_block(
+                    true,
+                    active_ponytail_level.as_str(),
+                ),
+            ));
+        }
+
+        // 6. Subsystem affordances & active vault skills (submodular diminishing returns;
+        //    pruned via continuous VOI shadow price upper bound so we avoid wasted disk scans
+        //    when an atom's maximum possible density cannot beat `min_voi_density`).
+        let min_voi_density = capacity.zone0_min_voi_density();
+        if min_voi_density < 0.18 {
+            atoms.push(PromptAtom::new(
+                "features_catalog",
+                80,
+                "subsystems",
+                22.0,
+                false,
+                crate::agent::features::format_features_catalog(),
+            ));
+
+            let vault_store = crate::vault::store::VaultStore::new(workspace_dir);
+            let (_, mut workspace_files, doc_files) =
+                crate::agent::orchestrator::WorkflowRouter::scan_repository_state(workspace_dir);
+            workspace_files.extend(doc_files);
+            let _ = vault_store.sync_project_active_skills(&workspace_files);
+            let skills_context =
+                vault_store.format_prompt_skills_context(None, None, &workspace_files);
+            if !skills_context.is_empty() {
+                let effective_skills = crate::agent::caveman::compress_markdown_ast_auto(
+                    &skills_context,
+                    active_caveman_level,
+                );
+                atoms.extend(PromptKnapsackAssembler::split_markdown_sections_into_atoms(
+                    &effective_skills,
+                    "vault_skill",
+                    90,
+                    "workflow_skills",
+                    24.0,
+                ));
+            }
+        }
+
+        let stack_info = crate::blocks::seed::ProjectStackInfo::detect(workspace_dir);
+        if stack_info.framework.is_some() {
+            let stack_directive = stack_info.format_prompt_directive();
+            atoms.push(PromptAtom::new(
+                "miniblocks_warehouse",
+                140,
+                "ui_warehouse",
+                32.0,
+                false,
+                format!(
+                    "<miniblocks_warehouse>\n  {}\n</miniblocks_warehouse>",
+                    stack_directive.trim()
+                ),
+            ));
+        }
+
+        let alloc = PromptKnapsackAssembler::assemble_with_min_density(
+            atoms,
+            capacity.zone0_budget_tokens,
+            min_voi_density,
+            "\n\n",
+        );
+        tracing::debug!(
+            zone0_budget = capacity.zone0_budget_tokens,
+            zone0_used = alloc.used_tokens,
+            min_voi_density = format_args!("{:.3}", min_voi_density),
+            selected = alloc.selected_ids.len(),
+            deferred = alloc.deferred_ids.len(),
+            "PACMS unified Zone-0 system prompt assembled"
+        );
+        alloc.text
+    }
+
+    /// Unified Zone-3 per-turn recency context assembler powered by PACMS Submodular Knapsack
+    /// Selection under `capacity.zone3_budget_for_energy(task_energy)`.
+    ///
+    /// Every model (cloud frontier LLM or compact local SLM) receives the highest-VOI recency
+    /// atoms fitting the turn's effective budget — preventing 1,200+ token deferred-tool dumps
+    /// from drowning out short queries while scaling up smoothly for complex multi-step builds.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn build_unified_turn_context(
+        workspace_dir: &Path,
+        user_prompt: &str,
+        turn_id: usize,
+        has_tools: bool,
+        memory_anchor: Option<&str>,
+        active_working_set: &[String],
+        git_status: Option<&crate::git::GitStatus>,
+        context_budget: Option<&crate::context::budget::ContextBudget>,
+        intent_ledger: Option<&crate::context::memory::intent::IntentLedger>,
+        raw_workflow_enrichment: Option<&str>,
+        session_skills_pin: Option<&str>,
+        tool_registry_telemetry: Option<&str>,
+        prompt_signal: crate::context::search::intent_filter::PromptSignalVector,
+        capacity: crate::context::budget::ContextCapacityModel,
+    ) -> String {
+        use crate::context::budget::{PromptAtom, PromptKnapsackAssembler};
+
+        let trimmed_req = user_prompt.trim();
+        let zone3_budget = capacity.zone3_budget_for_energy(prompt_signal.task_energy());
+
+        // High-capacity models use full signal-gated recency context (which already omits
+        // noise on low-energy greetings while keeping plan/blueprint/rules on continuations)
+        if capacity.zone3_budget_tokens >= 1_800 {
+            let workflow_enrichment = {
+                let mut parts = Vec::new();
+                if let Some(enr) = raw_workflow_enrichment {
+                    if !enr.trim().is_empty() {
+                        parts.push(enr.trim().to_string());
+                    }
+                }
+                if let Some(pin) = session_skills_pin {
+                    if !pin.trim().is_empty() {
+                        parts.push(pin.trim().to_string());
+                    }
+                }
+                if let Some(tel) = tool_registry_telemetry {
+                    if !tel.trim().is_empty() {
+                        parts.push(tel.trim().to_string());
+                    }
+                }
+                if parts.is_empty() {
+                    None
+                } else {
+                    Some(parts.join("\n\n"))
+                }
+            };
+            let recency = Self::build_recency_context_with_signal(
+                workspace_dir,
+                memory_anchor,
+                active_working_set,
+                git_status,
+                context_budget,
+                intent_ledger,
+                workflow_enrichment.as_deref(),
+                Some(prompt_signal),
+            );
+            return if recency.trim().is_empty() {
+                format!("<user_request>\n{trimmed_req}\n</user_request>")
+            } else {
+                format!(
+                    "{}\n\n<user_request>\n{trimmed_req}\n</user_request>",
+                    recency.trim()
+                )
+            };
+        }
+
+        let mut atoms: Vec<PromptAtom> = Vec::with_capacity(10);
+
+        // 1. Compact top-level workspace listing on Turn 1 when actionable tools are active
+        if turn_id == 1 && has_tools {
+            let mut entries: Vec<String> = std::fs::read_dir(workspace_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') || name == "target" || name == "node_modules" {
+                        return None;
+                    }
+                    let is_dir = e.file_type().ok().is_some_and(|ft| ft.is_dir());
+                    Some(if is_dir { format!("{name}/") } else { name })
+                })
+                .collect();
+            entries.sort();
+            entries.truncate(16);
+            if !entries.is_empty() {
+                atoms.push(PromptAtom::new(
+                    "workspace_files",
+                    10,
+                    "workspace",
+                    45.0,
+                    false,
+                    format!("[Workspace files: {}]", entries.join(", ")),
+                ));
+            }
+        }
+
+        // 2. Concise git status (higher VOI when dirty)
+        if let Some(gs) = git_status {
+            let dirty_count = gs.staged.len() + gs.unstaged.len() + gs.untracked.len();
+            if dirty_count > 0 {
+                atoms.push(PromptAtom::new(
+                    "git_status",
+                    20,
+                    "git",
+                    34.0,
+                    false,
+                    format!(
+                        "[Git: branch={} staged={} unstaged={} untracked={}]",
+                        gs.branch,
+                        gs.staged.len(),
+                        gs.unstaged.len(),
+                        gs.untracked.len()
+                    ),
+                ));
+            }
+        }
+
+        // 2b. Compact active plan anchor when continuing a multi-step plan
+        if prompt_signal.has_plan_continuation_affinity() {
+            let wm = crate::context::memory::working_memory::WorkingMemory::new(workspace_dir);
+            if let Some(summary) = wm.read_active_plan_summary() {
+                let step = summary
+                    .active_task
+                    .as_deref()
+                    .unwrap_or("verify and finalize");
+                atoms.push(PromptAtom::new(
+                    "active_plan",
+                    25,
+                    "plan",
+                    48.0,
+                    false,
+                    format!(
+                        "[Active plan ({}/{}): {} | Current step: {}]",
+                        summary.completed_tasks, summary.total_tasks, summary.phase_label, step
+                    ),
+                ));
+            }
+        }
+
+        // 3. Active working set & memory anchor (multi-turn continuity)
+        if !active_working_set.is_empty() {
+            let files: Vec<&str> = active_working_set
+                .iter()
+                .take(6)
+                .map(String::as_str)
+                .collect();
+            atoms.push(PromptAtom::new(
+                "working_set",
+                30,
+                "memory",
+                38.0,
+                false,
+                format!("[Recent files: {}]", files.join(", ")),
+            ));
+        }
+        if let Some(anchor) = memory_anchor {
+            if !anchor.trim().is_empty() {
+                atoms.push(PromptAtom::new(
+                    "memory_anchor",
+                    35,
+                    "memory",
+                    36.0,
+                    false,
+                    anchor.trim(),
+                ));
+            }
+        }
+
+        // 4. Active intent ledger (only when multi-step plan exists)
+        if let Some(ledger) = intent_ledger {
+            let block = ledger.to_prompt_block();
+            if !block.trim().is_empty() {
+                atoms.push(PromptAtom::new(
+                    "intent_ledger",
+                    40,
+                    "plan",
+                    30.0,
+                    false,
+                    block,
+                ));
+            }
+        }
+
+        // 5. Optional workflow enrichment & deferred tool telemetry (competing honestly by VOI density)
+        if let Some(enr) = raw_workflow_enrichment {
+            if !enr.trim().is_empty() {
+                atoms.push(PromptAtom::new(
+                    "workflow_enrichment",
+                    50,
+                    "workflow",
+                    22.0,
+                    false,
+                    enr.trim(),
+                ));
+            }
+        }
+        if let Some(tel) = tool_registry_telemetry {
+            if !tel.trim().is_empty() {
+                atoms.push(PromptAtom::new(
+                    "tool_telemetry",
+                    60,
+                    "deferred_tools",
+                    16.0,
+                    false,
+                    tel.trim(),
+                ));
+            }
+        }
+
+        let alloc = PromptKnapsackAssembler::assemble(atoms, zone3_budget, "\n");
+        if alloc.text.is_empty() {
+            trimmed_req.to_string()
+        } else {
+            format!("{}\n\n{trimmed_req}", alloc.text)
+        }
     }
 
     /// Builds the dynamic Zone 3 (Recency Zone) context injected into the conversation tail.
@@ -1589,5 +2020,120 @@ mod tests {
         ] {
             assert!(!SHARED_ENGINEERING_INVARIANTS.contains(forbidden));
         }
+    }
+
+    #[test]
+    fn test_unified_capacity_prompt_and_tool_projection_scales_smoothly() {
+        use crate::context::budget::ContextCapacityModel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let ws = temp.path();
+        std::fs::write(
+            ws.join("AGENTS.md"),
+            "# Build Rules\nUse `nice -n 19 forge test -j 1`.\n\n## Style\nNever use unwrap in production.\n",
+        )
+        .unwrap();
+
+        let cap_1_7b = ContextCapacityModel::from_telemetry(32_768, Some(1.73));
+        let cap_8b = ContextCapacityModel::from_telemetry(32_768, Some(8.0));
+        let cap_24b = ContextCapacityModel::from_telemetry(32_768, Some(24.0));
+        let cap_cloud = ContextCapacityModel::from_telemetry(200_000, None);
+
+        let sys_1_7b = PromptBuilder::build_unified_system_prompt(ws, None, cap_1_7b);
+        let sys_1_7b_repeat = PromptBuilder::build_unified_system_prompt(ws, None, cap_1_7b);
+        let sys_8b = PromptBuilder::build_unified_system_prompt(ws, None, cap_8b);
+        let sys_24b = PromptBuilder::build_unified_system_prompt(ws, None, cap_24b);
+        let sys_cloud = PromptBuilder::build_unified_system_prompt(ws, None, cap_cloud);
+
+        // 100% deterministic KV-cache prefix invariance
+        assert_eq!(sys_1_7b, sys_1_7b_repeat);
+        // Smooth monotonic scaling across model capacities without any LLM/SLM fork
+        assert!(sys_1_7b.len() <= sys_8b.len());
+        assert!(sys_8b.len() <= sys_24b.len());
+        assert!(sys_24b.len() <= sys_cloud.len());
+        // Mandatory unified kernel + whole project rule sections (no mid-sentence slicing!)
+        assert!(sys_1_7b
+            .to_ascii_lowercase()
+            .contains("workspace-relative paths"));
+        assert!(sys_1_7b.contains("forge test -j 1"));
+        assert!(
+            !sys_1_7b.contains(&ws.display().to_string()),
+            "Tight unified prompt must not leak raw absolute workspace paths"
+        );
+
+        // Unified tool projection honors `tool-lattice` priority promotions (e.g., `git_status`)
+        // without any hardcoded keyword matching or separate SLM tool assembler!
+        let mut candidates = crate::tools::category::get_core_schemas();
+        if let Some(git_s) = crate::tools::category::cached_compacted_builtin_schema("git_status") {
+            candidates.push(git_s);
+        }
+        let projected_1_7b = crate::tools::category::project_tools_for_capacity(
+            candidates,
+            cap_1_7b,
+            &["git_status".to_string()],
+            &std::collections::HashSet::new(),
+        );
+        let names: Vec<&str> = projected_1_7b.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"read_file"));
+        assert!(names.contains(&"patch_file"));
+        assert!(names.contains(&"exec_cmd"));
+        assert!(
+            names.contains(&"git_status"),
+            "tool-lattice priority promotion `git_status` must win capacity knapsack: {:?}",
+            names
+        );
+        assert!(projected_1_7b.len() <= cap_1_7b.max_active_tools);
+
+        // Unified Zone-3 turn context adds zero overhead on greetings and emits workspace files on Turn 1
+        std::fs::write(ws.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        let sig_hi = crate::context::search::intent_filter::IntentClassifier::analyze_signal(
+            "Hi! What is 2+2?",
+            None,
+        );
+        let turn_hi = PromptBuilder::build_unified_turn_context(
+            ws,
+            "Hi! What is 2+2?",
+            1,
+            false,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            sig_hi,
+            cap_1_7b,
+        );
+        assert_eq!(turn_hi, "Hi! What is 2+2?");
+
+        let sig_read = crate::context::search::intent_filter::IntentClassifier::analyze_signal(
+            "Read Cargo.toml",
+            None,
+        );
+        let turn_read = PromptBuilder::build_unified_turn_context(
+            ws,
+            "Read Cargo.toml",
+            1,
+            true,
+            None,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            sig_read,
+            cap_1_7b,
+        );
+        assert!(turn_read.contains("Cargo.toml"));
+
+        // Unopened pre-filled `</think>` stripping works cleanly
+        assert_eq!(
+            strip_thought_blocks("internal reasoning steps\n</think>\nFinal answer: 42"),
+            "Final answer: 42"
+        );
     }
 }

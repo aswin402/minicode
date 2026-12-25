@@ -219,7 +219,11 @@ impl ScopedCompiler {
 
     /// Runs `python3 -m py_compile <path>` to check for Python syntax errors.
     pub fn check_python(workspace_root: &Path, relative_path: &str) -> Option<String> {
-        let full_path = workspace_root.join(relative_path);
+        let full_path = crate::sandbox::path::validate_path_in_workspace(
+            workspace_root,
+            Path::new(relative_path),
+        )
+        .unwrap_or_else(|_| workspace_root.join(relative_path));
         let path_str = full_path.to_str()?;
         let mut cmd = Command::new("python3");
         cmd.args(["-m", "py_compile", path_str]);
